@@ -1,18 +1,22 @@
-[tool.poetry]
+[project]
 name = "another"
-version = "0.2.2"
+version = "0.3.0"
 description = ""
-authors = ["Vahid Al <thevahidal@gmail.com>"]
+authors = [{ name = "Vahid Al", email = "thevahidal@gmail.com" }]
 readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
 
-[tool.poetry.dependencies]
-python = "^3.10"
+[dependency-groups]
+dev = [
+    "granian>=0.2.1",
+    "uvicorn>=0.20.0",
+    "pytest>=8.0.0",
+]
 
-
-[tool.poetry.group.dev.dependencies]
-granian = "^0.2.1"
-uvicorn = "^0.20.0"
+[tool.uv.build-backend]
+module-root = ""
 
 [build-system]
-requires = ["poetry-core"]
-build-backend = "poetry.core.masonry.api"
+requires = ["uv_build>=0.9.26,<0.10"]
+build-backend = "uv_build"

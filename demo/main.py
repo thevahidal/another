@@ -1,15 +1,17 @@
 import logging
 
-from another import Another, Status, Request, Response
+from another import Another, HTTPException, Request, Response, Status
 
 
 app = Another()
+logger = logging.getLogger(__name__)
 
 
 @app.use()
-def log_request_middleware(req: Request, res: Response):
-	print("LOGGER", req.method, req.path)
+def log_request_middleware(req: Request):
+	logger.info("%s %s", req.method, req.path)
 	return req
+
 
 @app.get("/route")
 def get_route(req: Request):
@@ -27,3 +29,11 @@ def hellow_another(req: Request):
         "message": "Hello!",
         "extra": req.query
     }, status=Status.HTTP_200_OK)
+
+
+@app.get("/users/{id}")
+def get_user(req: Request):
+	if req.params["id"] == "0":
+		raise HTTPException(Status.HTTP_404_NOT_FOUND, "User not found")
+
+	return Response({"id": req.params["id"]}, status=Status.HTTP_200_OK)

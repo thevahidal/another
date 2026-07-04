@@ -1,31 +1,50 @@
 import json
+from urllib.parse import parse_qsl
+
+from .exceptions import HTTPException
+from .status import Status
 
 
 class Request():
-    method: str 
+    method: str
     query: dict
     body: dict
     params: dict
     path: str
-    
+    headers: dict
+
     def __init__(self, scope, message) -> None:
-        self.query = Request.parse_query(scope['query_string'].decode())
-        if message.get('body') != b'':
-            body = json.loads(message.get('body').decode())
-            self.body = body
-        self.path = scope['path']
         self.method = scope['method']
-    
+        self.path = scope['path']
+        self.params = {}
+        self.headers = Request.parse_headers(scope.get('headers', []))
+        self.query = Request.parse_query(scope['query_string'].decode())
+        self.body = Request.parse_body(message.get('body', b''), self.headers)
+
     @staticmethod
-    def parse_query(raw_query: str):
+    def parse_headers(raw_headers) -> dict:
+        return {
+            key.decode().lower(): value.decode()
+            for key, value in raw_headers
+        }
+
+    @staticmethod
+    def parse_query(raw_query: str) -> dict:
         if raw_query == '':
             return {}
-        
-        queries = raw_query.split("&")
-        parsed = {}
 
-        for query in queries:
-            parsed[query.split("=")[0]] = query.split("=")[1]
-            
-        return parsed
-            
+        return dict(parse_qsl(raw_query, keep_blank_values=True))
+
+    @staticmethod
+    def parse_body(raw_body: bytes, headers: dict) -> dict:
+        if not raw_body:
+            return {}
+
+        content_type = headers.get('content-type', '')
+        if 'application/json' not in content_type:
+            return {}
+
+        try:
+            return json.loads(raw_body.decode())
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise HTTPException(Status.HTTP_400_BAD_REQUEST, "Invalid JSON body")

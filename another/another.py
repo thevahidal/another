@@ -1,11 +1,14 @@
+import inspect
 import json
+import logging
 from enum import Enum
 
+from .exceptions import HTTPException
 from .request import Request
 from .response import Response
+from .routing import Router
 from .status import Status
 
-GLOBAL_ORDER = 0
 
 class Verb(Enum):
     GET = "GET"
@@ -16,137 +19,112 @@ class Verb(Enum):
     OPTIONS = "OPTIONS"
     HEAD = "HEAD"
 
-HANDLERS = {
-    Verb.GET.value: {},
-    Verb.POST.value: {},
-    Verb.PUT.value: {},
-    Verb.PATCH.value: {},
-    Verb.DELETE.value: {},
-    Verb.OPTIONS.value: {},
-    Verb.HEAD.value: {},
-}
-
-MIDDLEWARES = []
-
 
 class Another():
     def __init__(self) -> None:
-        pass
-    
+        self.router = Router()
+        self.middlewares = []
+        self.logger = logging.getLogger("another")
+
     async def __call__(self, scope, receive, send):
+        if scope['type'] == 'lifespan':
+            await self.handle_lifespan(receive=receive, send=send)
+            return
+
         assert scope['type'] == 'http'
-        
+
         try:
-            method = scope['method']
-            url = scope['path']
-            handler, order = HANDLERS[method][url]
-            
-            before_middlewares = [_middleware for _middleware, _order in MIDDLEWARES if _order < order ]
-            after_middlewares = [_middleware for _middleware, _order in MIDDLEWARES if _order > order ]
-            
+            handler, params = self.router.match(scope['method'], scope['path'])
+
             message = await receive()
             request = Request(scope=scope, message=message)
-            
-            
-            for middleware in before_middlewares:
-                request = middleware(request, None)
-            
-            response = handler(request)
-            
-            for middleware in after_middlewares:
-                response = middleware(None, response)
-            
-            await self.handle_response(send=send, response=response)
-        except KeyError:
-            await self.handle_response(send=send, response=Response(status=Status.HTTP_400_BAD_REQUEST))
-            
-        except Exception as e:
-            print("error", e)
-            await self.handle_response(send=send, response=Response(status=Status.HTTP_400_BAD_REQUEST))
-            
-       
-    
+            request.params = params
+
+            request = await self.run_middlewares(request)
+            if isinstance(request, Response):
+                await self.handle_response(send=send, response=request)
+                return
+
+            response = await self.call_maybe_async(handler, request)
+        except HTTPException as e:
+            response = Response({"error": e.message}, status=e.status)
+        except Exception:
+            self.logger.exception("Unhandled exception while handling %s %s", scope['method'], scope['path'])
+            response = Response({"error": "Internal Server Error"}, status=Status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        await self.handle_response(send=send, response=response)
+
+    async def handle_lifespan(self, receive, send):
+        while True:
+            message = await receive()
+
+            if message['type'] == 'lifespan.startup':
+                await send({'type': 'lifespan.startup.complete'})
+            elif message['type'] == 'lifespan.shutdown':
+                await send({'type': 'lifespan.shutdown.complete'})
+                return
+
+    async def run_middlewares(self, request: Request):
+        for middleware in self.middlewares:
+            request = await self.call_maybe_async(middleware, request)
+            if isinstance(request, Response):
+                return request
+
+        return request
+
+    @staticmethod
+    async def call_maybe_async(callback, *args):
+        result = callback(*args)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
+
     def use(self):
-        global GLOBAL_ORDER
-        GLOBAL_ORDER += 1
         def wrapped(callback):
-            MIDDLEWARES.append((callback, GLOBAL_ORDER))
+            self.middlewares.append(callback)
             return callback
-        
-        return wrapped
-    
-    def get(self, route):
-        global GLOBAL_ORDER
-        GLOBAL_ORDER += 1
-        def wrapped(callback):
-            HANDLERS[Verb.GET.value][route] = (callback, GLOBAL_ORDER)
-            return callback
-        
+
         return wrapped
 
+    def _route(self, verb: Verb, route: str):
+        def wrapped(callback):
+            self.router.add(verb.value, route, callback)
+            return callback
+
+        return wrapped
+
+    def get(self, route):
+        return self._route(Verb.GET, route)
+
     def post(self, route):
-        global GLOBAL_ORDER
-        GLOBAL_ORDER += 1
-        def wrapped(callback):
-            HANDLERS[Verb.POST.value][route] = (callback, GLOBAL_ORDER)
-            return callback
-        
-        return wrapped
-    
+        return self._route(Verb.POST, route)
+
     def put(self, route):
-        global GLOBAL_ORDER
-        GLOBAL_ORDER += 1
-        def wrapped(callback):
-            HANDLERS[Verb.PUT.value][route] = (callback, GLOBAL_ORDER)
-            return callback
-        
-        return wrapped
+        return self._route(Verb.PUT, route)
+
     def patch(self, route):
-        global GLOBAL_ORDER
-        GLOBAL_ORDER += 1
-        def wrapped(callback):
-            HANDLERS[Verb.PATCH.value][route] = (callback, GLOBAL_ORDER)
-            return callback
-        
-        return wrapped
-    
+        return self._route(Verb.PATCH, route)
+
     def delete(self, route):
-        global GLOBAL_ORDER
-        GLOBAL_ORDER += 1
-        def wrapped(callback):
-            HANDLERS[Verb.DELETE.value][route] = (callback, GLOBAL_ORDER)
-            return callback
-        
-        return wrapped
-    
+        return self._route(Verb.DELETE, route)
+
     def options(self, route):
-        global GLOBAL_ORDER
-        GLOBAL_ORDER += 1
-        def wrapped(callback):
-            HANDLERS[Verb.OPTIONS.value][route] = (callback, GLOBAL_ORDER)
-            return callback
-        
-        return wrapped
-    
+        return self._route(Verb.OPTIONS, route)
+
     def head(self, route):
-        global GLOBAL_ORDER
-        GLOBAL_ORDER += 1
-        def wrapped(callback):
-            HANDLERS[Verb.HEAD.value][route] = (callback, GLOBAL_ORDER)
-            return callback
-        
-        return wrapped
-    
+        return self._route(Verb.HEAD, route)
+
     async def handle_response(self, send, response: Response):
+        headers = [[b'content-type', b'application/json']]
+        for key, value in response.headers.items():
+            headers.append([key.encode(), str(value).encode()])
+
         await send({
             'type': 'http.response.start',
-            'status': response.status,
-            'headers': [
-                [b'content-type', b'application/json'],
-            ],
+            'status': int(response.status),
+            'headers': headers,
         })
         await send({
             'type': 'http.response.body',
             'body': json.dumps(response.data or {}).encode(),
         })
-    
