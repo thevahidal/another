@@ -1,6 +1,6 @@
 # Syntax for 0.5
 
-A proposal. Nothing here is built yet. It replaces the handler syntax of 0.4 and needs Python 3.14.
+A proposal, partly approved. Nothing here is built yet. It replaces the handler syntax of 0.4 and needs Python 3.14.
 
 ```python
 from dataclasses import dataclass
@@ -36,13 +36,12 @@ def profile(id: int) -> Profile:
 A handler is a typed function from inputs to output. It has no request, no response object and no
 numbered SQL parameters. An unknown user is a 404 without writing anything.
 
-## Decisions to confirm
+## Decisions
 
-1. **Drop the ASGI mode.** The engine becomes the only way to run an app, and a normal dependency of `another`.
-2. **`one` answers 404 when there is no row.** `maybe` returns `None` instead.
-3. **A handler that is not GET is one transaction**, and `abort` rolls it back. There is nothing to write.
-
-The reasons are below. The rest follows from these.
+1. **The engine runs every handler; uvicorn and granian stay as optional servers in front of it.**
+   Pending: the user decides. See [Servers](#servers).
+2. **`one` answers 404 when there is no row**, and `maybe` returns `None` instead. Approved.
+3. **A handler that is not GET is one transaction**, and `abort` rolls it back. GET is read-only. Approved.
 
 ## Inputs
 
@@ -64,7 +63,7 @@ The return type is required, and the returned value is the JSON body.
 | `T \| None` | the value or `null` |
 | `None` | 204 without a body |
 
-JSON is compact UTF-8: `{"name":"Zoë"}`. Without a Python server to match, spaces and `\u` escapes have no purpose.
+JSON is compact UTF-8: `{"name":"Zoë"}`. Without Python's `json.dumps` to match, spaces and `\u` escapes have no purpose.
 
 Status and headers belong to the route, because they are part of its contract:
 
@@ -205,14 +204,30 @@ with TestClient(app, database=url) as client:
 - `database` is only needed if the app has queries.
 - A breakpoint inside a handler is never hit, and calling `profile(1)` yourself raises `RuntimeError` at the first query.
 
-## Why the ASGI mode should go
+## Servers
 
-The idea of the project is that Python describes the app and never runs it. The ASGI mode is a second
-implementation of every rule, and several bugs found in review of 0.4 were differences between the two.
-With `one`, transactions and typed rows it would also need its own Postgres driver and type conversions.
+Proposed, pending the user.
 
-The cost: middleware, `async` handlers and arbitrary Python are gone, until 0.6 and the plugins of 1.0 cover the
-common cases. Platforms without an engine wheel, such as Windows, cannot run an app at all.
+| Command | HTTP | Handlers |
+|---|---|---|
+| `python -m another run main:app` | engine | engine |
+| `uvicorn main:app`, `granian --interface asgi main:app` | that server | engine |
+
+The app stays an ASGI app. For each request it passes the method, path, query, headers and body to the same
+in-process call that `TestClient` uses, and sends back the result. That keeps these servers for what they are good
+at, such as TLS or an existing deployment, without a second implementation of the rules.
+
+- It is slower than the engine's own server, because Python handles each request.
+- The call needs an async form, so that waiting for Postgres does not block the server's event loop.
+- The app is compiled and the queries are checked in the ASGI lifespan startup, so a mistake still stops the server.
+- The engine is a normal dependency of `another`. Platforms without a wheel, such as Windows, must build it or cannot
+  run an app.
+- ASGI middleware can wrap the app from outside. `@app.use()` goes, until 0.6 covers the common cases.
+
+What goes is running handlers as Python, with `async` and arbitrary code. The idea of the project is that Python
+describes the app and never runs it. Today's ASGI mode is a second implementation of every rule, and several bugs
+found in review of 0.4 were differences between the two. With `one`, transactions and typed rows it would also need
+its own Postgres driver and type conversions. If the user wants to keep it, that is the price.
 
 We also lose Python as the reference to test against. Handlers stay valid Python, so our own tests can still call
 them with fake `one`, `maybe`, `many`, `execute` and `abort`, and compare with the engine.
@@ -237,7 +252,7 @@ that are not used, but the SQL can no longer be pasted into `psql`.
 
 ## What was checked
 
-A prototype of the API with typed signatures, and an app using the main forms above. `TestClient`, the engine and the IR were not prototyped.
+A prototype of the API with typed signatures, and an app using the main forms above. `TestClient`, the ASGI adapter, the engine and the IR were not prototyped.
 
 - Python 3.14 accepts it.
 - Pyright 1.1.414 (strict), mypy 2.4.1 (strict) and ty 1.3.0 report nothing.
@@ -288,15 +303,18 @@ So `where author = {user.id}` costs a second round trip, and `where author = {id
   last one if nothing after it can abort.
 - **Startup checks** on columns, types and `not null`.
 - **Nested input**: read JSON into lists and objects, with the path for errors.
-- **An in-process call** for `TestClient`, sharing everything behind the HTTP parser.
+- **An in-process call** for `TestClient` and the ASGI adapter, sharing everything behind the HTTP parser. It has a
+  blocking and an async form.
 
 ## Steps
 
 Each can be merged by itself, with tests and the blog example updated. The 0.4 handler syntax keeps working on the
-engine until step 8. Only step 2 takes something away before its replacement exists: middleware and `async`.
+engine until step 8. Only step 2 takes something away before its replacement exists: `@app.use()`, `async` and
+handlers that run as Python.
 
-1. **Engine call for tests.** `TestClient` runs on the engine.
-2. **Python 3.14 only**, the engine as a normal dependency, and the ASGI mode removed.
+1. **Engine call for tests.** `TestClient` runs on the engine. Waits for decision 1.
+2. **Python 3.14 only**, the engine as a normal dependency, and the ASGI app as an adapter on the engine call.
+   Waits for decision 1.
 3. **Typed output.** No `req` and `Response`: return types, nested dataclasses, `status=`, `abort`. IR version 5.
 4. **`one`, `maybe` and `many`** with t-strings, independent queries only, checked against dataclasses at startup.
 5. **Dependent queries.** Resumable handlers and fetching together. The largest engine step.
