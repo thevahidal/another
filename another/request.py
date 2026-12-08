@@ -46,7 +46,7 @@ class Request():
 
         try:
             return json.loads(raw_body.decode(), parse_constant=reject_constant if strict else None)
-        except ValueError:
+        except (ValueError, RecursionError):
             raise HTTPException(Status.HTTP_400_BAD_REQUEST, "Invalid JSON body")
 
 
