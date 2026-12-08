@@ -1,5 +1,6 @@
 import functools
 import json
+import socket
 import sys
 from types import SimpleNamespace
 
@@ -7,7 +8,7 @@ import pytest
 
 from another import Another, HTTPException, Request, Response, Status
 from another.__main__ import main
-from another.compiler import CompileError, compile_app
+from another.compiler import MAX_NESTED_IFS, CompileError, compile_app
 from another.testclient import TestClient
 
 MESSAGE = "hello"
@@ -483,6 +484,77 @@ def test_surrogate_in_data_matches_python():
         return Response({"text": "\ud800"})
 
     assert_matches_python(app, "/")
+
+
+def generated_app(tmp_path, lines):
+    file = tmp_path / "generated.py"
+    file.write_text("\n".join(["def handler(req):", *lines, "    return Response({})"]))
+    namespace = {"Response": Response}
+    exec(compile(file.read_text(), str(file), "exec"), namespace)
+
+    app = Another()
+    app.get("/{id}")(namespace["handler"])
+    return app
+
+
+def nested_ifs(count):
+    lines = [" " * (4 + i) + f'if req.params["id"] != "{i}":' for i in range(count)]
+    return [*lines, " " * (4 + count) + "return Response({'deepest': 1})"]
+
+
+def elif_chain(count, falls_through):
+    lines = []
+    for i in range(count):
+        lines.append(f'    {"elif" if i else "if"} req.params["id"] == "{i}":')
+        if falls_through:
+            lines.append('        if req.params["id"] == "x":')
+        lines.append(f"            return Response({{'branch': {i}}})")
+    return lines
+
+
+def assert_engine_accepts(app):
+    engine = pytest.importorskip("another_engine")
+    # The engine reads the IR before it binds, so a taken port means the IR was accepted.
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        with pytest.raises(OSError):
+            engine.serve(compile_app(app), "127.0.0.1", taken.getsockname()[1])
+
+
+def test_deepest_allowed_nesting(tmp_path):
+    app = generated_app(tmp_path, nested_ifs(MAX_NESTED_IFS))
+
+    assert_matches_python(app, "/x")
+    assert_matches_python(app, f"/{MAX_NESTED_IFS - 1}")
+    assert_engine_accepts(app)
+
+
+def test_deepest_allowed_elif_chain_that_falls_through(tmp_path):
+    app = generated_app(tmp_path, elif_chain(MAX_NESTED_IFS - 1, falls_through=True))
+
+    assert_matches_python(app, "/x")
+    assert_engine_accepts(app)
+
+
+def test_long_elif_chain_that_returns(tmp_path):
+    app = generated_app(tmp_path, elif_chain(300, falls_through=False))
+
+    assert_matches_python(app, "/299")
+    assert_matches_python(app, "/x")
+    assert_engine_accepts(app)
+
+
+@pytest.mark.parametrize("lines, line, reason", [
+    (nested_ifs(MAX_NESTED_IFS + 1), MAX_NESTED_IFS + 2, "nested `if`s"),
+    (elif_chain(45, falls_through=True), 3 * MAX_NESTED_IFS, "nested `if`s"),
+    (elif_chain(1000, falls_through=False), 1, "too long or too deeply nested"),
+])
+def test_too_much_nesting_is_rejected(tmp_path, lines, line, reason):
+    app = generated_app(tmp_path, lines)
+
+    with pytest.raises(CompileError, match=reason) as caught:
+        compile_app(app)
+
+    assert (caught.value.file, caught.value.line) == (str(tmp_path / "generated.py"), line)
 
 
 def test_middleware_is_rejected():

@@ -16,6 +16,7 @@ from .status import Status
 HEADER_NAME = re.compile(r"[\w!#$%&'*+.^`|~-]+", re.ASCII)
 SERVER_HEADERS = {"connection", "content-length", "date", "transfer-encoding"}
 MAX_PARAMS = 16  # Same as MAX_PARAMS in engine/src/compiler.rs.
+MAX_NESTED_IFS = 32  # The engine rejects JSON nested 128 levels deep; each `if` adds 3.
 PARAM_MARK = uuid4().hex
 
 
@@ -37,11 +38,11 @@ def compile_app(app) -> str:
     routes = []
     for route in app.router.routes:
         check_path(route)
-        routes.append({
-            "method": route.method,
-            "path": route.path,
-            "code": HandlerCompiler(route).compile(),
-        })
+        try:
+            code = HandlerCompiler(route).compile()
+        except RecursionError:
+            raise error_at(route.handler, "handler is too long or too deeply nested") from None
+        routes.append({"method": route.method, "path": route.path, "code": code})
 
     return json.dumps({"version": 2, "routes": routes})
 
@@ -102,14 +103,14 @@ class HandlerCompiler:
     def error(self, node, reason: str) -> CompileError:
         return CompileError(self.handler.__code__.co_filename, node.lineno, reason)
 
-    def block(self, statements) -> list:
+    def block(self, statements, depth: int = 0) -> list:
         code = []
         for statement in statements:
             if always_returns(code):
                 raise self.error(statement, "this code can never run")
 
             if isinstance(statement, ast.If):
-                code += self.if_statement(statement)
+                code += self.if_statement(statement, depth)
             elif isinstance(statement, ast.Return):
                 code.append(self.return_statement(statement))
             elif isinstance(statement, ast.Raise):
@@ -118,7 +119,10 @@ class HandlerCompiler:
                 raise self.error(statement, "handler may only contain `if`, `return` and `raise`")
         return code
 
-    def if_statement(self, node) -> list:
+    def if_statement(self, node, depth: int) -> list:
+        if depth == MAX_NESTED_IFS:
+            raise self.error(node, f"more than {MAX_NESTED_IFS} nested `if`s (`elif` counts if an earlier branch may not return)")
+
         test = node.test
         if not isinstance(test, ast.Compare) or len(test.ops) != 1 or not isinstance(test.ops[0], (ast.Eq, ast.NotEq)):
             raise self.error(test, "condition must be a single `==` or `!=`")
@@ -127,8 +131,8 @@ class HandlerCompiler:
         right = self.operand(test.comparators[0])
         op, opposite = ("==", "!=") if isinstance(test.ops[0], ast.Eq) else ("!=", "==")
 
-        then = self.block(node.body)
-        otherwise = self.block(node.orelse)
+        then = self.block(node.body, depth + 1)
+        otherwise = self.block(node.orelse, depth if always_returns(then) else depth + 1)
         code = [{"if": {"left": left, "op": op, "right": right, "then": then}}]
 
         # The IR has no else: what follows an `if` that returns already is one.
