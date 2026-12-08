@@ -1,9 +1,12 @@
 import json
 import os
 import signal
+import socket
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import quote
 
@@ -166,8 +169,8 @@ def get(path):
 
 
 class Engine:
-    def __init__(self, database, pool=2, role="test"):
-        url = database.url.replace("test@", f"{role}@")
+    def __init__(self, database, pool=2, role="test", port=None):
+        url = f"postgres://{role}@127.0.0.1:{port or database.port}/postgres"
         env = CLEAN_ENV | {"DATABASE_URL": url, "DATABASE_POOL": str(pool)}
         self.process, self.port = start_engine(workers=1, ir=IR, env=env)
 
@@ -412,6 +415,34 @@ def test_reconnects_after_a_drop(database, start):
 
 def test_connection_lost_during_a_query(database, start):
     engine = start()
+    with Client(engine.port) as client:
+        client.send(get("/sleep-long"))
+        time.sleep(0.5)
+        database.sql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE '%pg_sleep(1.8)%' AND pid <> pg_backend_pid()")
+        assert client.receive()[0] == 500
+        assert client.request(get("/one/1"))[0] == 200
+
+
+def test_killed_connection_that_closes_late_is_not_reused(database, start):
+    # Postgres reports the kill before it closes the socket. This proxy delays the close.
+    def forward(source, target):
+        with suppress(OSError):
+            while data := source.recv(65536):
+                target.sendall(data)
+        time.sleep(1)
+        with suppress(OSError):
+            target.shutdown(socket.SHUT_RDWR)
+
+    def accept():
+        while True:
+            near, _ = proxy.accept()
+            far = socket.create_connection(("127.0.0.1", database.port))
+            for pair in [(near, far), (far, near)]:
+                threading.Thread(target=forward, args=pair, daemon=True).start()
+
+    proxy = socket.create_server(("127.0.0.1", 0))
+    threading.Thread(target=accept, daemon=True).start()
+    engine = start(pool=1, port=proxy.getsockname()[1])
     with Client(engine.port) as client:
         client.send(get("/sleep-long"))
         time.sleep(0.5)
