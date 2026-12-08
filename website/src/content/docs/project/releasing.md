@@ -26,10 +26,11 @@ To choose a version yourself, such as 1.0.0, put `Release-As: 1.0.0` in the body
 
 ## Publishing setup
 
-This is already in place. You only need it if publishing stops working or the repository moves.
+Check these if publishing stops working or the repository moves.
 
 - **GitHub, pull requests.** Settings → Actions → General → Workflow permissions has "Allow GitHub Actions to create and approve pull requests" ticked.
 - **GitHub, environment.** Settings → Environments has one named `pypi`. Both packages are published from it.
+- **GitHub, docs site.** Settings → Pages → Source is "GitHub Actions". `.github/workflows/docs.yml` needs it to deploy this site.
 - **PyPI.** `another` and `another-engine` each have a GitHub publisher under Manage → Publishing, with the same values:
 
   | Field | Value |

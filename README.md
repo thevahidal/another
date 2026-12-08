@@ -51,9 +51,11 @@ This is an early version, and the way handlers are written will change in 0.5. O
 If your handlers need ordinary Python, run the app on an ASGI server instead. Nothing is compiled there, and `db` is not available.
 
 ```bash
-pip install another uvicorn   # or granian
+pip install another uvicorn
 uvicorn main:app
 ```
+
+[Granian](https://thevahidal.github.io/another/guides/asgi/) works too.
 
 ## Contributing
 
