@@ -134,6 +134,7 @@ IR = {"version": 3, "routes": [
     ]),
     handler("GET", "/sleep", respond(result(0)), queries=[sleep(0.5)]),
     handler("GET", "/sleep-twice", respond(result(0)), queries=[sleep(0.5), sleep(0.5)]),
+    handler("GET", "/sleep-long-twice", respond(result(0)), queries=[sleep(3.5), sleep(3.5)]),
     handler("GET", "/sleep-long", respond(result(0)), queries=[sleep(1.8)]),
     handler("GET", "/sleep-forever", respond(result(0)), queries=[sleep(60)]),
     handler("GET", "/many", respond(result(15)), queries=[query(f"SELECT {n} AS n") for n in range(16)]),
@@ -316,6 +317,14 @@ def test_role_with_one_connection(start):
     with ThreadPoolExecutor(8) as threads:
         answers = list(threads.map(engine.get, ["/users/1"] * 100))
     assert {status for status, _ in answers} == {200}
+
+
+def test_time_limit_is_per_query(start):
+    engine = start(pool=1)
+    status, _, seconds = engine.timed_get("/sleep-long-twice")
+
+    assert status == 200
+    assert 7 <= seconds < 8
 
 
 def test_slow_query_is_a_logged_500(database, start):

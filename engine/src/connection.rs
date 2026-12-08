@@ -115,6 +115,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                             self.flush().await?;
                             outcome = database.run(queries, &params, &mut results).await;
                             date = context.clock.date();
+                            self.deadline = Instant::now() + REQUEST_TIMEOUT;
                         }
                         match outcome {
                             Ok(()) => router.run(route, &params, &results, &mut body),

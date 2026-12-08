@@ -4,10 +4,11 @@ use std::pin::pin;
 use std::time::Duration;
 
 use bytes::BytesMut;
-use futures_util::TryStreamExt;
-use futures_util::future::join_all;
+use futures_util::stream::FuturesUnordered;
+use futures_util::{StreamExt, TryStreamExt};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::task::JoinHandle;
+use tokio::time::error::Elapsed;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tokio_postgres::types::{FromSql, IsNull, ToSql, Type};
 use tokio_postgres::{Client, Config, NoTls, Row, Statement};
@@ -165,7 +166,7 @@ impl Pool {
             return Err(Response::error(503));
         };
         let work = execute(&mut leases, queries, params, results);
-        let Ok(succeeded) = timeout(ANSWER_TIMEOUT, work).await else {
+        let Ok(succeeded) = work.await else {
             // The connections may still be busy, so they are not reused.
             log(&queries[0].route, "Postgres did not answer in time");
             return Err(Response::error(500));
@@ -255,38 +256,44 @@ impl Pool {
     }
 }
 
-/// Runs all queries at once, sharing the connections. Returns whether all succeeded.
+/// Runs all queries at once, sharing the connections. Returns whether all succeeded,
+/// or `Elapsed` when Postgres stopped answering.
 async fn execute(
     leases: &mut [Lease<'_>],
     queries: &[Query],
     params: &Params<'_>,
     results: &mut Results,
-) -> bool {
+) -> Result<bool, Elapsed> {
     let count = leases.len();
     for (index, query) in queries.iter().enumerate() {
-        if let Err(error) = leases[index % count].connection.prepare(query).await {
+        let prepare = leases[index % count].connection.prepare(query);
+        if let Err(error) = timeout(ANSWER_TIMEOUT, prepare).await? {
             log(&query.route, &error);
-            return false;
+            return Ok(false);
         }
     }
 
-    let running = queries.iter().zip(results).enumerate();
-    let outcomes = join_all(running.map(|(index, (query, json))| {
+    let mut running = FuturesUnordered::new();
+    for (index, (query, json)) in queries.iter().zip(results).enumerate() {
         let connection = &leases[index % count].connection;
-        connection.run(query, params, json)
-    }))
-    .await;
+        running.push(async move { (index, connection.run(query, params, json).await) });
+    }
 
-    let mut succeeded = true;
-    for (index, (query, outcome)) in queries.iter().zip(outcomes).enumerate() {
+    // Queries can be waiting for each other, so the limit restarts after each one.
+    let mut failed = Vec::new();
+    while let Some((index, outcome)) = timeout(ANSWER_TIMEOUT, running.next()).await? {
         if let Err(error) = outcome {
-            log(&query.route, &describe(&error));
-            // Preparing again recovers from a changed table.
-            leases[index % count].connection.prepared[query.id] = None;
-            succeeded = false;
+            log(&queries[index].route, &describe(&error));
+            failed.push(index);
         }
     }
-    succeeded
+    drop(running);
+
+    for &index in &failed {
+        // Preparing again recovers from a changed table.
+        leases[index % count].connection.prepared[queries[index].id] = None;
+    }
+    Ok(failed.is_empty())
 }
 
 struct Connection {
