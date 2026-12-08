@@ -1,0 +1,246 @@
+use std::cell::Cell;
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::time::{Instant, timeout, timeout_at};
+
+use crate::clock::{Clock, Date};
+use crate::http::{self, MAX_HEAD, Method};
+use crate::response::{Connection as ConnectionHeader, Response};
+use crate::router::Router;
+
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const LINGER_TIMEOUT: Duration = Duration::from_secs(2);
+const OUTPUT_SIZE: usize = 16 * 1024;
+
+/// What all connections of one worker share.
+pub struct Context {
+    pub router: Arc<Router>,
+    pub clock: Clock,
+    /// Connections in the middle of a request, which a shutdown waits for.
+    pub busy: Cell<usize>,
+}
+
+/// Serves requests until the client leaves, misbehaves or times out.
+pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(stream: S, context: &Context) {
+    let mut connection = Connection {
+        stream,
+        input: Vec::with_capacity(MAX_HEAD),
+        output: Vec::with_capacity(OUTPUT_SIZE),
+        deadline: Instant::now(),
+    };
+    context.busy.update(|busy| busy + 1);
+    let _ = connection.run(context).await;
+    context.busy.update(|busy| busy - 1);
+}
+
+struct Connection<S> {
+    stream: S,
+    input: Vec<u8>,
+    output: Vec<u8>,
+    deadline: Instant,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
+    async fn run(&mut self, context: &Context) -> io::Result<()> {
+        let mut scratch = Vec::new();
+
+        loop {
+            if self.input.is_empty() {
+                self.deadline = Instant::now() + IDLE_TIMEOUT;
+                context.busy.update(|busy| busy - 1);
+                let result = self.read().await;
+                context.busy.update(|busy| busy + 1);
+                result?;
+                self.deadline = Instant::now() + REQUEST_TIMEOUT;
+            } else {
+                self.read().await?;
+            }
+
+            let mut date = context.clock.date();
+            let mut used = 0;
+            loop {
+                let request = match http::parse(&self.input[used..]) {
+                    Ok(Some(request)) => request,
+                    Ok(None) => break,
+                    Err(status) => {
+                        let response = Response::error(status);
+                        self.send(&response, &date, ConnectionHeader::Close, false)
+                            .await?;
+                        return self.close().await;
+                    }
+                };
+
+                let path = http::decode_path(request.path, &mut scratch);
+                let response = context.router.find(request.method, path);
+                let head_only = request.method == Method::Head;
+                let header = match (request.keep_alive, request.http10) {
+                    (false, _) => ConnectionHeader::Close,
+                    (true, true) => ConnectionHeader::KeepAlive,
+                    (true, false) => ConnectionHeader::Default,
+                };
+                let body_len = request.body_len;
+                let expect_continue = request.expect_continue;
+
+                used += request.head_len;
+                if body_len <= self.input.len() - used {
+                    used += body_len;
+                } else {
+                    used = self.skip_body(used, body_len, expect_continue).await?;
+                    date = context.clock.date();
+                }
+
+                self.send(response, &date, header, head_only).await?;
+                if header == ConnectionHeader::Close {
+                    return self.close().await;
+                }
+            }
+
+            self.flush().await?;
+            if used > 0 {
+                self.input.drain(..used);
+                self.deadline = Instant::now() + REQUEST_TIMEOUT;
+            }
+        }
+    }
+
+    /// Discards a body that has not fully arrived. Returns where it ends in `input`.
+    async fn skip_body(
+        &mut self,
+        start: usize,
+        length: usize,
+        expect_continue: bool,
+    ) -> io::Result<usize> {
+        let arrived = self.input.len() - start;
+        if expect_continue && arrived == 0 {
+            self.output
+                .extend_from_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
+        }
+        self.flush().await?;
+
+        let mut missing = length - arrived;
+        self.input.clear();
+        self.read().await?;
+        while missing > self.input.len() {
+            missing -= self.input.len();
+            self.input.clear();
+            self.read().await?;
+        }
+        Ok(missing)
+    }
+
+    async fn read(&mut self) -> io::Result<()> {
+        match timeout_at(self.deadline, self.stream.read_buf(&mut self.input)).await?? {
+            0 => Err(io::ErrorKind::UnexpectedEof.into()),
+            _ => Ok(()),
+        }
+    }
+
+    async fn send(
+        &mut self,
+        response: &Response,
+        date: &Date,
+        header: ConnectionHeader,
+        head_only: bool,
+    ) -> io::Result<()> {
+        let body: &[u8] = if head_only { &[] } else { &response.body };
+        response.write_head(&mut self.output, date, header);
+        if self.output.len() + body.len() <= OUTPUT_SIZE {
+            self.output.extend_from_slice(body);
+            return Ok(());
+        }
+        self.flush().await?;
+        timeout_at(self.deadline, self.stream.write_all(body)).await?
+    }
+
+    async fn flush(&mut self) -> io::Result<()> {
+        timeout_at(self.deadline, self.stream.write_all(&self.output)).await??;
+        self.output.clear();
+        Ok(())
+    }
+
+    /// Closing with unread input would reset the connection and could lose the response.
+    async fn close(&mut self) -> io::Result<()> {
+        self.flush().await?;
+        self.stream.shutdown().await?;
+        timeout(LINGER_TIMEOUT, async {
+            loop {
+                self.input.clear();
+                if self.stream.read_buf(&mut self.input).await? == 0 {
+                    return Ok(());
+                }
+            }
+        })
+        .await?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{DuplexStream, duplex};
+    use tokio::task::LocalSet;
+
+    const GET: &[u8] = b"GET /x HTTP/1.1\r\nHost: a\r\n\r\n";
+
+    /// Runs `client` against a connection, on a clock that skips ahead when idle.
+    async fn with_client<F: Future>(client: impl FnOnce(DuplexStream) -> F) -> F::Output {
+        let ir = r#"{"version": 1, "routes": [
+            {"method": "GET", "path": "/x", "response": {"status": 200, "headers": [], "body": "hi"}}]}"#;
+        let context = Context {
+            router: Arc::new(Router::from_ir(ir).unwrap()),
+            clock: Clock::new(),
+            busy: Cell::new(0),
+        };
+        let (near, far) = duplex(64 * 1024);
+        LocalSet::new()
+            .run_until(async move {
+                tokio::task::spawn_local(async move { serve(far, &context).await });
+                client(near).await
+            })
+            .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closes_idle_connections() {
+        with_client(|mut stream| async move {
+            let start = Instant::now();
+            assert_eq!(stream.read(&mut [0; 16]).await.unwrap(), 0);
+            assert_eq!(start.elapsed().as_secs(), IDLE_TIMEOUT.as_secs());
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn trickling_a_request_does_not_extend_its_deadline() {
+        with_client(|mut stream| async move {
+            let start = Instant::now();
+            for byte in &GET[..GET.len() - 1] {
+                if stream.write_all(&[*byte]).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            assert_eq!(stream.read(&mut [0; 16]).await.unwrap(), 0);
+            assert!(start.elapsed() < REQUEST_TIMEOUT + Duration::from_secs(10));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stays_open_between_requests() {
+        with_client(|mut stream| async move {
+            for _ in 0..3 {
+                stream.write_all(GET).await.unwrap();
+                let mut response = [0; 256];
+                let length = stream.read(&mut response).await.unwrap();
+                assert!(response[..length].ends_with(b"\r\n\r\nhi"));
+                tokio::time::sleep(IDLE_TIMEOUT - Duration::from_secs(1)).await;
+            }
+        })
+        .await;
+    }
+}
