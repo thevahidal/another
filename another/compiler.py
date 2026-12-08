@@ -15,6 +15,7 @@ from .status import Status
 
 HEADER_NAME = re.compile(r"[\w!#$%&'*+.^`|~-]+", re.ASCII)
 SERVER_HEADERS = {"connection", "content-length", "date", "transfer-encoding"}
+MAX_PARAMS = 16  # Same as MAX_PARAMS in engine/src/compiler.rs.
 PARAM_MARK = uuid4().hex
 
 
@@ -55,10 +56,18 @@ def error_at(target, reason: str) -> CompileError:
 def check_path(route) -> None:
     if not route.path.startswith("/"):
         raise error_at(route.handler, f"path {route.path!r} must start with '/'")
+    if not is_valid_unicode(route.path):
+        raise error_at(route.handler, f"path {route.path!r} is not valid Unicode")
+    if len(route.param_names) > MAX_PARAMS:
+        raise error_at(route.handler, f"path {route.path!r} has more than {MAX_PARAMS} parameters")
 
     for segment in route.path.split("/"):
         if ("{" in segment or "}" in segment) and not PARAM_PATTERN.fullmatch(segment):
             raise error_at(route.handler, f"path {route.path!r}: a parameter must be a whole segment, like '/{{name}}'")
+
+
+def is_valid_unicode(text: str) -> bool:
+    return not any("\ud800" <= character <= "\udfff" for character in text)
 
 
 class HandlerCompiler:
@@ -134,10 +143,8 @@ class HandlerCompiler:
 
         if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
             raise self.error(node, 'only req.params["name"] and string literals can be compared')
-        try:
-            node.value.encode()
-        except UnicodeEncodeError:
-            raise self.error(node, "string is not valid Unicode") from None
+        if not is_valid_unicode(node.value):
+            raise self.error(node, "string is not valid Unicode")
         return {"lit": node.value}
 
     def param_name(self, node):
