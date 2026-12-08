@@ -101,3 +101,29 @@ def test_body_sent_in_several_messages_is_read_completely():
 
     assert messages[0]["status"] == Status.HTTP_200_OK
     assert messages[1]["body"] == b'{"hello": "world"}'
+
+
+def test_very_deeply_nested_json_body_returns_400():
+    depth = 200_000
+    body = b"[" * depth + b"]" * depth
+
+    async def receive():
+        return {"type": "http.request", "body": body}
+
+    messages = []
+
+    async def send(message):
+        messages.append(message)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/echo-body",
+        "query_string": b"",
+        "headers": [[b"content-type", b"application/json"]],
+    }
+
+    asyncio.run(build_app()(scope, receive, send))
+
+    assert messages[0]["status"] == Status.HTTP_400_BAD_REQUEST
+    assert messages[1]["body"] == b'{"error": "Invalid JSON body"}'
