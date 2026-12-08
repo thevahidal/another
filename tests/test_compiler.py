@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from another import Another, HTTPException, Request, Response, Status
+from another import Another, HTTPException, Request, Response, Status, db
 from another.__main__ import main
 from another.compiler import MAX_NESTED_IFS, CompileError, compile_app
 from another.testclient import TestClient
@@ -42,23 +42,42 @@ def build_app():
     return app
 
 
-def run_ir(code, params):
-    """Evaluates compiled code the way the engine does."""
+def run_ir(route, params):
+    """Evaluates a compiled route the way the engine does."""
     def text(operand):
         return params[operand["param"]] if "param" in operand else operand["lit"]
 
-    for statement in code:
-        if "return" in statement:
-            result = statement["return"]
-            body = "".join(json.dumps(text(p)) if "param" in p else p["lit"] for p in result["body"])
-            return result["status"], dict(result["headers"]), body.encode()
+    results = [
+        getattr(db, query["mode"])(query["sql"], *[text(arg) for arg in query["args"]])
+        for query in route["queries"]
+    ]
 
-        test = statement["if"]
-        if (text(test["left"]) == text(test["right"])) == (test["op"] == "=="):
-            result = run_ir(test["then"], params)
-            if result is not None:
-                return result
-    return None
+    def is_true(test):
+        if "is_none" in test:
+            return (results[test["is_none"]] is None) != test["negate"]
+        return (text(test["left"]) == text(test["right"])) == (test["op"] == "==")
+
+    def write(part):
+        if "query" in part:
+            return json.dumps(results[part["query"]])
+        return json.dumps(params[part["param"]]) if "param" in part else part["lit"]
+
+    def run(code):
+        for statement in code:
+            if "return" in statement:
+                result = statement["return"]
+                body = "".join(write(part) for part in result["body"])
+                if body in ("null", "[]"):
+                    body = "{}"
+                return result["status"], dict(result["headers"]), body.encode()
+
+            if is_true(statement["if"]):
+                result = run(statement["if"]["then"])
+                if result is not None:
+                    return result
+        return None
+
+    return run(route["code"])
 
 
 def assert_matches_python(app, path):
@@ -66,7 +85,7 @@ def assert_matches_python(app, path):
     for route, compiled in zip(app.router.routes, json.loads(compile_app(app))["routes"]):
         params = route.match(path)
         if params is not None:
-            assert run_ir(compiled["code"], params) == (expected.status_code, expected.headers, expected.body)
+            assert run_ir(compiled, params) == (expected.status_code, expected.headers, expected.body)
             return
     pytest.fail(f"no route for {path}")
 
@@ -80,7 +99,7 @@ def compile_one(handler, path="/"):
 def test_ir_shape_and_route_order():
     ir = json.loads(compile_app(build_app()))
 
-    assert ir["version"] == 2
+    assert ir["version"] == 3
     assert [(r["method"], r["path"]) for r in ir["routes"]] == [
         ("GET", "/"), ("POST", "/users/{id}"), ("GET", "/empty"), ("GET", "/text"),
     ]
@@ -98,7 +117,7 @@ def test_compiled_responses_match_the_python_framework():
     for route in json.loads(compile_app(app))["routes"]:
         expected = client.request(route["method"], route["path"].replace("{id}", "42"))
 
-        assert run_ir(route["code"], {"id": "42"}) == (expected.status_code, expected.headers, expected.body)
+        assert run_ir(route, {"id": "42"}) == (expected.status_code, expected.headers, expected.body)
 
 
 def test_contract_example():
@@ -368,6 +387,110 @@ def rejected_handlers():
     def surrogate_header(req):
         return Response({}, headers={"x-a": "\ud800"})
 
+    def query_after_if(req):
+        if req.params["id"] == "1":
+            return Response({})
+        user = db.one("SELECT 1")
+        return Response(user)
+
+    def query_without_name(req):
+        db.one("SELECT 1")
+        return Response({})
+
+    def query_in_response(req):
+        return Response(db.one("SELECT 1"))
+
+    def two_targets(req):
+        a = b = db.one("SELECT 1")
+        return Response([a, b])
+
+    def plain_assignment(req):
+        user = "1"
+        return Response(user)
+
+    def other_db_function(req):
+        user = db.execute("SELECT 1")
+        return Response(user)
+
+    def dynamic_sql(req):
+        user = db.one(f"SELECT {MESSAGE}")
+        return Response(user)
+
+    def surrogate_sql(req):
+        user = db.one("SELECT '\ud800'")
+        return Response(user)
+
+    def int_argument(req):
+        user = db.one("SELECT $1", 1)
+        return Response(user)
+
+    def query_as_argument(req):
+        user = db.one("SELECT 1")
+        post = db.one("SELECT $1", user)
+        return Response(post)
+
+    def keyword_argument(req):
+        user = db.one(sql="SELECT 1")
+        return Response(user)
+
+    def unknown_param_in_query(req):
+        user = db.one("SELECT $1", req.params["nope"])
+        return Response(user)
+
+    def reused_name(req):
+        user = db.one("SELECT 1")
+        user = db.one("SELECT 2")
+        return Response(user)
+
+    def replaced_request(req):
+        req = db.one("SELECT 1")
+        return Response(req)
+
+    def replaced_response(req):
+        Response = db.one("SELECT 1")
+        return Response({})
+
+    def shadowed_db(db):
+        user = db.one("SELECT 1")
+        return Response(user)
+
+    def all_is_none(req):
+        users = db.all("SELECT 1")
+        if users is None:
+            return Response({})
+        return Response(users)
+
+    def param_is_none(req):
+        if req.params["id"] is None:
+            return Response({})
+        return Response({})
+
+    def query_equals(req):
+        user = db.one("SELECT 1")
+        if user == "1":
+            return Response({})
+        return Response({})
+
+    def query_field(req):
+        user = db.one("SELECT 1 AS id")
+        return Response(user["id"])
+
+    def query_as_key(req):
+        user = db.one("SELECT 1")
+        return Response({user: 1})
+
+    def unpacked_query(req):
+        user = db.one("SELECT 1")
+        return Response({**user})
+
+    def unpacked_list(req):
+        users = db.all("SELECT 1")
+        return Response([*users])
+
+    def query_in_header(req):
+        user = db.one("SELECT 1")
+        return Response({}, headers={"x-user": user})
+
     def other_exception(req):
         raise ValueError("no")
 
@@ -424,12 +547,36 @@ def rejected_handlers():
         (other_params, "literal"),
         (missing_return, "every path"),
         (after_complete_if, "never run"),
-        (int_comparison, "can be compared"),
+        (int_comparison, "string literal"),
         (chained_comparison, "single"),
         (less_than, "single"),
         (truthy_condition, "single"),
         (surrogate, "Unicode"),
         (surrogate_header, "invalid value"),
+        (query_after_if, "before any other statement"),
+        (query_without_name, "may only contain"),
+        (query_in_response, "literal"),
+        (two_targets, "can be assigned"),
+        (plain_assignment, "can be assigned"),
+        (other_db_function, "can be assigned"),
+        (dynamic_sql, "can be assigned"),
+        (surrogate_sql, "Unicode"),
+        (int_argument, "string literal"),
+        (query_as_argument, "string literal"),
+        (keyword_argument, "can be assigned"),
+        (unknown_param_in_query, "no parameter 'nope'"),
+        (reused_name, "already used"),
+        (replaced_request, "already used"),
+        (replaced_response, "direct call"),
+        (shadowed_db, "can be assigned"),
+        (all_is_none, "never None"),
+        (param_is_none, "is None"),
+        (query_equals, "string literal"),
+        (query_field, "literal"),
+        (query_as_key, "literal"),
+        (unpacked_query, "literal"),
+        (unpacked_list, "literal"),
+        (query_in_header, "literal"),
         (other_exception, "HTTPException"),
         (exception_class, "HTTPException"),
         (exception_cause, "HTTPException"),
@@ -484,6 +631,75 @@ def test_surrogate_in_data_matches_python():
         return Response({"text": "\ud800"})
 
     assert_matches_python(app, "/")
+
+
+def test_step_3_contract_example():
+    app = Another()
+
+    @app.get("/users/{id}")
+    def get_user(req):
+        user = db.one("SELECT id, name FROM users WHERE id = $1", req.params["id"])
+        posts = db.all("SELECT title FROM posts WHERE user_id = $1", "7")
+        if user is None:
+            raise HTTPException(404, "User not found")
+        return Response({"user": user, "posts": posts})
+
+    route = json.loads(compile_app(app))["routes"][0]
+    headers = [["content-type", "application/json"]]
+    assert route["queries"] == [
+        {"sql": "SELECT id, name FROM users WHERE id = $1", "mode": "one", "args": [{"param": "id"}]},
+        {"sql": "SELECT title FROM posts WHERE user_id = $1", "mode": "all", "args": [{"lit": "7"}]},
+    ]
+    assert route["code"] == [
+        {"if": {"is_none": 0, "negate": False, "then": [
+            {"return": {"status": 404, "headers": headers, "body": [{"lit": '{"error": "User not found"}'}]}},
+        ]}},
+        {"return": {"status": 200, "headers": headers, "body": [
+            {"lit": '{"user": '}, {"query": 0}, {"lit": ', "posts": '}, {"query": 1}, {"lit": "}"},
+        ]}},
+    ]
+
+
+@pytest.mark.parametrize("id", ["1", "2", "3"])
+def test_queries_match_python(monkeypatch, id):
+    users = {"1": {"id": 1, "name": "é"}, "2": {"id": 2, "name": None}}
+    monkeypatch.setattr(db, "one", lambda sql, id: users.get(id))
+    monkeypatch.setattr(db, "all", lambda sql, id: [users[id]] if id in users else [])
+    app = Another()
+
+    @app.get("/one/{id}")
+    def one(req):
+        """Docstrings may come before queries."""
+        user = db.one("SELECT $1", req.params["id"])
+        return Response(user)
+
+    @app.get("/all/{id}")
+    def all_users(req):
+        users = db.all("SELECT $1", req.params["id"])
+        return Response(users)
+
+    @app.get("/branches/{id}")
+    def branches(req):
+        user = db.one("SELECT $1", req.params["id"])
+        first = db.one("SELECT $1", "1")
+        if user is not None:
+            if req.params["id"] == "1":
+                return Response([user, {"again": user}, req.params["id"]])
+        else:
+            if first is None:
+                raise HTTPException(500)
+            return Response({"missing": user, "first": first})
+        return Response({"user": user}, status=201)
+
+    assert_matches_python(app, f"/one/{id}")
+    assert_matches_python(app, f"/all/{id}")
+    assert_matches_python(app, f"/branches/{id}")
+
+
+@pytest.mark.parametrize("function", [db.one, db.all])
+def test_db_needs_the_engine(function):
+    with pytest.raises(RuntimeError, match="native engine"):
+        function("SELECT 1")
 
 
 def generated_app(tmp_path, lines):
