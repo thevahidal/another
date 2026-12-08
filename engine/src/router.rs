@@ -3,16 +3,19 @@ use std::ops::Range;
 use memchr::memchr;
 use rustc_hash::FxHashMap;
 
-use crate::compiler::{Compiler, Handler, MAX_PARAMS, Params, Results};
+use crate::compiler::{Compiler, Handler, Results};
 use crate::database::{Argument, Query};
 use crate::http::Method;
+use crate::inputs::{Input, MAX_INPUTS, MAX_PARAMS, Scalars};
 use crate::ir;
 use crate::response::Response;
+use crate::scalar::Scalar;
 
 pub struct Route {
     method: Method,
     pattern: Pattern,
     handler: Handler,
+    pub inputs: Vec<Input>,
     queries: Range<usize>,
 }
 
@@ -40,7 +43,7 @@ impl Router {
     pub fn from_ir(json: &str) -> Result<Self, String> {
         let app: ir::App =
             serde_json::from_str(json).map_err(|error| format!("invalid IR: {error}"))?;
-        if app.version != 3 {
+        if app.version != 4 {
             return Err(format!("unsupported IR version {}", app.version));
         }
 
@@ -58,11 +61,12 @@ impl Router {
         let routes: Vec<Route> = parts
             .into_iter()
             .zip(handlers)
-            .map(|((method, pattern, queries), handler)| Route {
-                method,
-                pattern,
+            .map(|(route, handler)| Route {
+                method: route.method,
+                pattern: route.pattern,
                 handler,
-                queries,
+                inputs: route.inputs,
+                queries: route.queries,
             })
             .collect();
 
@@ -80,7 +84,8 @@ impl Router {
             .iter()
             .filter_map(|route| route.pattern.as_exact())
             .map(|path| {
-                let matches = Method::ALL.map(|method| router.scan(method, path, &mut [""; _]));
+                let matches =
+                    Method::ALL.map(|method| router.scan(method, path, &mut [Scalar::Null; _]));
                 (path.to_string(), matches)
             })
             .collect();
@@ -90,23 +95,23 @@ impl Router {
         Ok(router)
     }
 
-    /// Finds the route and its `params`, or the error response.
+    /// Finds the route and its path params, or the error response.
     pub fn find<'a>(
         &self,
         method: Method,
         path: &'a str,
-        params: &mut Params<'a>,
+        scalars: &mut Scalars<'a>,
     ) -> Result<&Route, &Response> {
         let found = match self.exact.get(path) {
             Some(by_method) => {
                 let found = by_method[method as usize];
                 // An earlier route with parameters can win over an exact one.
                 if let Match::Route(index) = found {
-                    self.routes[index].pattern.matches(path, params);
+                    self.routes[index].pattern.matches(path, scalars);
                 }
                 found
             }
-            None => self.scan(method, path, params),
+            None => self.scan(method, path, scalars),
         };
         match found {
             Match::Route(index) => Ok(&self.routes[index]),
@@ -123,19 +128,19 @@ impl Router {
     pub fn run(
         &self,
         route: &Route,
-        params: &Params<'_>,
+        scalars: &Scalars<'_>,
         results: &Results,
         body: &mut Vec<u8>,
     ) -> &Response {
-        let response = (route.handler)(params, results, body);
+        let response = (route.handler)(scalars, results, body);
         &self.responses[response as usize]
     }
 
-    fn scan<'a>(&self, method: Method, path: &'a str, params: &mut Params<'a>) -> Match {
+    fn scan<'a>(&self, method: Method, path: &'a str, scalars: &mut Scalars<'a>) -> Match {
         let mut missing = Match::NotFound;
         for &index in &self.dynamic {
             let route = &self.routes[index];
-            if route.pattern.matches(path, params) {
+            if route.pattern.matches(path, scalars) {
                 if route.method == method {
                     return Match::Route(index);
                 }
@@ -146,24 +151,45 @@ impl Router {
     }
 }
 
+/// A route whose handler is still being compiled.
+struct PendingRoute {
+    method: Method,
+    pattern: Pattern,
+    inputs: Vec<Input>,
+    queries: Range<usize>,
+}
+
 fn add_route(
     compiler: &mut Compiler,
     queries: &mut Vec<Query>,
     name: &str,
     route: ir::Route,
-) -> Result<(Method, Pattern, Range<usize>), String> {
+) -> Result<PendingRoute, String> {
     let method = Method::from_bytes(route.method.as_bytes());
     if method == Method::Other {
         return Err("unsupported method".to_string());
     }
     let (pattern, param_names) = Pattern::new(&route.path)?;
-    compiler.add(&route.code, &param_names, &route.queries)?;
+    if route.inputs.len() > MAX_INPUTS {
+        return Err(format!("more than {MAX_INPUTS} inputs"));
+    }
+    let kinds: Vec<_> = route.inputs.iter().map(|input| input.kind).collect();
+    let inputs = route
+        .inputs
+        .into_iter()
+        .map(|input| Input::new(input, &param_names))
+        .collect::<Result<_, _>>()?;
+    compiler.add(&route.code, &param_names, kinds.len(), &route.queries)?;
 
     let first = queries.len();
     for query in route.queries {
         let args = query.args.into_iter().map(|arg| match arg {
-            ir::Text::Lit(text) => Ok(Argument::Lit(text)),
-            ir::Text::Param(name) => param_names
+            ir::Operand::Lit(literal) => Ok(Argument::Lit(literal)),
+            ir::Operand::Input(index) => kinds
+                .get(index)
+                .map(|&kind| Argument::Input(index, kind))
+                .ok_or_else(|| format!("unknown input {index}")),
+            ir::Operand::Param(name) => param_names
                 .iter()
                 .position(|known| *known == name)
                 .map(Argument::Param)
@@ -178,7 +204,12 @@ fn add_route(
             types: Vec::new(),
         });
     }
-    Ok((method, pattern, first..queries.len()))
+    Ok(PendingRoute {
+        method,
+        pattern,
+        inputs,
+        queries: first..queries.len(),
+    })
 }
 
 /// The text around each `{name}` segment: `/a/{x}/b` is `["/a/", "/b"]`.
@@ -222,11 +253,11 @@ impl Pattern {
         }
     }
 
-    fn matches<'a>(&self, path: &'a str, params: &mut Params<'a>) -> bool {
+    fn matches<'a>(&self, path: &'a str, scalars: &mut Scalars<'a>) -> bool {
         let Some(mut rest) = path.strip_prefix(self.literals[0].as_str()) else {
             return false;
         };
-        for (param, literal) in params.iter_mut().zip(&self.literals[1..]) {
+        for (param, literal) in scalars.iter_mut().zip(&self.literals[1..]) {
             let end = memchr(b'/', rest.as_bytes()).unwrap_or(rest.len());
             let (value, after) = rest.split_at(end);
             let Some(after) = after.strip_prefix(literal.as_str()) else {
@@ -235,7 +266,7 @@ impl Pattern {
             if value.is_empty() {
                 return false;
             }
-            *param = value;
+            *param = Scalar::Text(value);
             rest = after;
         }
         rest.is_empty()
@@ -257,7 +288,7 @@ mod tests {
     const NOT_ALLOWED: &str = r#"{"error": "Method Not Allowed"}"#;
 
     fn route(method: &str, path: &str, code: Value) -> Value {
-        json!({"method": method, "path": path, "queries": [], "code": code})
+        json!({"method": method, "path": path, "inputs": [], "queries": [], "code": code})
     }
 
     fn respond(body: Value) -> Value {
@@ -269,12 +300,12 @@ mod tests {
     }
 
     fn build(routes: Value) -> Result<Router, String> {
-        Router::from_ir(&json!({"version": 3, "routes": routes}).to_string())
+        Router::from_ir(&json!({"version": 4, "routes": routes}).to_string())
     }
 
     fn body(router: &Router, method: Method, path: &str) -> String {
         let mut written = Vec::new();
-        let mut params = [""; _];
+        let mut params = [Scalar::Null; _];
         let response = match router.find(method, path, &mut params) {
             Ok(route) => router.run(route, &params, &Results::default(), &mut written),
             Err(response) => response,
@@ -303,9 +334,10 @@ mod tests {
         ];
         for (pattern, path, expected) in cases {
             let (compiled, names) = Pattern::new(pattern).unwrap();
-            let mut params = [""; MAX_PARAMS];
+            let mut params = [Scalar::Null; _];
             let found = compiled.matches(path, &mut params);
             let captured = found.then(|| params[..names.len()].to_vec());
+            let expected = expected.map(|texts| texts.into_iter().map(Scalar::Text).collect());
             assert_eq!(captured, expected, "{pattern} {path}");
         }
     }
@@ -360,8 +392,8 @@ mod tests {
             "GET",
             "/",
             json!([
-                {"if": {"is_none": 0, "negate": false, "then": lit("none")}},
-                {"if": {"is_none": 1, "negate": true, "then": [respond(json!([{"query": 0}, {"query": 2}]))]}},
+                {"if": {"is_none": {"query": 0}, "negate": false, "then": lit("none")}},
+                {"if": {"is_none": {"query": 1}, "negate": true, "then": [respond(json!([{"query": 0}, {"query": 2}]))]}},
                 respond(json!([{"query": 2}])),
             ]),
         );
@@ -380,7 +412,7 @@ mod tests {
                 *result = text.into();
             }
             let mut written = Vec::new();
-            let mut params = [""; _];
+            let mut params = [Scalar::Null; _];
             let route = router.find(Method::Get, "/", &mut params).ok().unwrap();
             let response = router.run(route, &params, &results, &mut written);
             let body = response.body.as_deref().unwrap_or(&written);
@@ -393,7 +425,8 @@ mod tests {
         let one = json!({"sql": "", "mode": "one", "args": []});
         let all = json!({"sql": "", "mode": "all", "args": []});
         let unknown = json!({"sql": "", "mode": "one", "args": [{"param": "x"}]});
-        let is_none = json!([{"if": {"is_none": 0, "negate": false, "then": []}}, lit("")[0]]);
+        let is_none =
+            json!([{"if": {"is_none": {"query": 0}, "negate": false, "then": []}}, lit("")[0]]);
         let cases = [
             (json!([unknown]), lit(""), "unknown param"),
             (json!([]), is_none.clone(), "unknown query"),
@@ -442,6 +475,6 @@ mod tests {
             assert!(error.contains(expected), "{error}");
         }
         assert!(Router::from_ir("{").is_err());
-        assert!(Router::from_ir(r#"{"version": 2, "routes": []}"#).is_err());
+        assert!(Router::from_ir(r#"{"version": 3, "routes": []}"#).is_err());
     }
 }

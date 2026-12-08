@@ -2,6 +2,7 @@ use std::io::Write;
 
 use crate::clock::Date;
 use crate::http::{is_header_value, is_token};
+use crate::json;
 
 const SERVER_HEADERS: [&str; 4] = ["connection", "content-length", "date", "transfer-encoding"];
 
@@ -68,7 +69,10 @@ impl Response {
 
     pub fn error_message(status: u16, message: &str) -> Self {
         let headers = [("content-type".to_string(), "application/json".to_string())];
-        let body = format!("{{\"error\": \"{message}\"}}");
+        let mut body = b"{\"error\": ".to_vec();
+        json::write_string(&mut body, message);
+        body.push(b'}');
+        let body = String::from_utf8(body).expect("JSON is UTF-8");
         Response::new(status, &headers, Some(&body)).expect("error responses are valid")
     }
 

@@ -30,6 +30,7 @@ INSERT INTO users VALUES
 CREATE TABLE odd (id uuid, price numeric);
 CREATE TABLE changing (id int, value int);
 INSERT INTO changing VALUES (1, 7);
+CREATE TABLE saved (value int);
 CREATE ROLE limited LOGIN CONNECTION LIMIT 1;
 GRANT SELECT ON users TO limited;
 """
@@ -94,11 +95,15 @@ def sleep(seconds):
 
 
 def is_none(index, *then, negate=False):
-    return {"if": {"is_none": index, "negate": negate, "then": then}}
+    return {"if": {"is_none": result(index), "negate": negate, "then": then}}
+
+
+def typed(name, kind, source="query", nullable=False):
+    return {"in": source, "name": name, "type": kind, "nullable": nullable, "required": not nullable, "default": None}
 
 
 ALL_USERS = "SELECT * FROM users ORDER BY id"
-IR = {"version": 3, "routes": [
+IR = {"version": 4, "routes": [
     route("GET", "/hello", '"hello"'),
     handler(
         "GET", "/users/{id}",
@@ -137,6 +142,21 @@ IR = {"version": 3, "routes": [
     handler("GET", "/sleep-long-twice", respond(result(0)), queries=[sleep(3.5), sleep(3.5)]),
     handler("GET", "/sleep-long", respond(result(0)), queries=[sleep(1.8)]),
     handler("GET", "/sleep-forever", respond(result(0)), queries=[sleep(60)]),
+    handler(
+        "GET", "/typed", respond(result(0)),
+        inputs=[
+            typed("small", "int", nullable=True), typed("big", "int", nullable=True),
+            typed("flag", "bool", nullable=True), typed("text", "str", nullable=True), typed("number", "str", nullable=True),
+        ],
+        queries=[query(
+            "SELECT $1::int2 AS small, $2::int8 AS big, $3::bool AS flag, $4::text AS text, $5::int4 AS number",
+            *[{"input": n} for n in range(5)],
+        )],
+    ),
+    handler(
+        "POST", "/saved", respond(result(0), status=201), inputs=[typed("value", "int", "body")],
+        queries=[query("INSERT INTO saved VALUES ($1) RETURNING value", {"input": 0})],
+    ),
     handler("GET", "/many", respond(result(15)), queries=[query(f"SELECT {n} AS n") for n in range(16)]),
 ]}
 
@@ -400,6 +420,51 @@ def test_connection_lost_during_a_query(database, start):
         assert client.request(get("/one/1"))[0] == 200
 
 
+def test_typed_arguments(engine):
+    empty = {"small": None, "big": None, "flag": None, "text": None, "number": None}
+
+    def ask(query):
+        status, body = engine.get(f"/typed?{query}")
+        return status, json.loads(body)
+
+    assert ask("") == (200, empty)
+    assert ask(f"small=-32768&big={2**63 - 1}&flag=false&text=%C3%A9+%27&number=12") == (
+        200, {"small": -32768, "big": 2**63 - 1, "flag": False, "text": "é '", "number": 12},
+    )
+    assert ask("text=") == (200, empty | {"text": ""})
+    for query in ("small=32768", "text=%00", "number=x", "number="):
+        assert ask(query) == (422, {"error": "Invalid parameter"})
+    assert ask("small=x") == (422, {"error": "query.small: expected int"})
+
+
+def test_invalid_input_runs_no_query(database, engine):
+    def post(body):
+        head = f"POST /saved HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
+        return (head + body).encode()
+
+    with Client(engine.port) as client:
+        client.send(post('{"value": "1"}') + post("{") + post('{"value": 5}'))
+        assert [client.receive()[::2] for _ in range(3)] == [
+            (422, '{"error": "body.value: expected int"}'),
+            (400, '{"error": "Invalid JSON body"}'),
+            (201, '{"value": 5}'),
+        ]
+    assert database.sql("SELECT value FROM saved") == "5\n"
+
+
+@pytest.mark.parametrize("kind, sql, message", [
+    ("int", "SELECT $1::text AS x", r"\$1 is text, but the input is int"),
+    ("int", "SELECT $1::bool AS x", r"\$1 is bool, but the input is int"),
+    ("bool", "SELECT $1::int4 AS x", r"\$1 is int4, but the input is bool"),
+])
+def test_input_of_the_wrong_type_stops_the_server(database, monkeypatch, kind, sql, message):
+    monkeypatch.setenv("DATABASE_URL", database.url)
+    broken = handler("GET", "/broken", respond(result(0)), inputs=[typed("x", kind)], queries=[query(sql, {"input": 0})])
+
+    with pytest.raises(ValueError, match=f"GET /broken: .*{message}"):
+        another_engine.serve(json.dumps({"version": 4, "routes": [broken]}), "127.0.0.1", free_port())
+
+
 @pytest.mark.parametrize("broken, message", [
     (query("SELEC 1"), "syntax error"),
     (query("SELECT * FROM missing"), 'relation "missing" does not exist'),
@@ -413,7 +478,7 @@ def test_connection_lost_during_a_query(database, start):
 ])
 def test_bad_queries_stop_the_server(database, monkeypatch, broken, message):
     monkeypatch.setenv("DATABASE_URL", database.url)
-    ir = {"version": 3, "routes": [handler("GET", "/broken", respond(result(0)), queries=[broken])]}
+    ir = {"version": 4, "routes": [handler("GET", "/broken", respond(result(0)), queries=[broken])]}
 
     with pytest.raises(ValueError, match=f"GET /broken: .*{message}"):
         another_engine.serve(json.dumps(ir), "127.0.0.1", free_port())

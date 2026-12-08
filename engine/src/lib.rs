@@ -3,10 +3,12 @@ mod compiler;
 mod connection;
 mod database;
 mod http;
+mod inputs;
 mod ir;
 mod json;
 mod response;
 mod router;
+mod scalar;
 mod server;
 
 use std::os::fd::AsRawFd;

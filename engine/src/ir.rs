@@ -1,5 +1,7 @@
 use serde::Deserialize;
 
+use crate::scalar::{Kind, Literal};
+
 #[derive(Deserialize)]
 pub struct App {
     pub version: u32,
@@ -10,6 +12,7 @@ pub struct App {
 pub struct Route {
     pub method: String,
     pub path: String,
+    pub inputs: Vec<Input>,
     pub queries: Vec<Query>,
     pub code: Vec<Statement>,
 }
@@ -18,7 +21,27 @@ pub struct Route {
 pub struct Query {
     pub sql: String,
     pub mode: Mode,
-    pub args: Vec<Text>,
+    pub args: Vec<Operand>,
+}
+
+#[derive(Deserialize)]
+pub struct Input {
+    #[serde(rename = "in")]
+    pub source: Source,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: Kind,
+    pub nullable: bool,
+    pub required: bool,
+    pub default: Option<Literal>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Path,
+    Query,
+    Body,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
@@ -47,12 +70,12 @@ pub enum Statement {
 #[serde(untagged)]
 pub enum Condition {
     Compare {
-        left: Text,
+        left: Operand,
         op: Operator,
-        right: Text,
+        right: Operand,
     },
     IsNone {
-        is_none: usize,
+        is_none: Nullable,
         negate: bool,
     },
 }
@@ -67,14 +90,25 @@ pub enum Operator {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Text {
+pub enum Operand {
     Param(String),
-    Lit(String),
+    Input(usize),
+    Lit(Literal),
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(rename_all = "lowercase")]
+pub enum Nullable {
+    Query(usize),
+    Input(usize),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Part {
-    Text(Text),
-    Query { query: usize },
+    /// Already JSON.
+    Lit(String),
+    Param(String),
+    Input(usize),
+    Query(usize),
 }
