@@ -89,7 +89,7 @@ jobs:
   publish-engine:
     needs: [build-another, build-engine, build-engine-sdist]
     runs-on: ubuntu-24.04
-    environment: pypi-engine
+    environment: pypi
     permissions:
       id-token: write
     steps:

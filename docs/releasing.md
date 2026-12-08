@@ -26,7 +26,7 @@ To choose a version yourself, such as 1.0.0, put `Release-As: 1.0.0` in the body
 Do this before merging the first release pull request. Step 1 is needed before the workflow first runs on `main`.
 
 1. **GitHub, pull requests.** In the repository, open Settings → Actions → General → Workflow permissions, tick "Allow GitHub Actions to create and approve pull requests" and save.
-2. **GitHub, environments.** Open Settings → Environments → New environment. Create two, `pypi` and `pypi-engine`. In both, under deployment branches, allow only `main`. Add yourself as a required reviewer if you want to approve each upload.
+2. **GitHub, environment.** Open Settings → Environments → New environment and name it `pypi`. Under deployment branches, allow only `main`. Add yourself as a required reviewer if you want to approve each upload.
 3. **PyPI, `another`.** Open Your projects → `another` → Manage → Publishing and add a GitHub publisher:
 
    | Field | Value |
@@ -36,7 +36,7 @@ Do this before merging the first release pull request. Step 1 is needed before t
    | Workflow name | `release.yml` |
    | Environment name | `pypi` |
 
-4. **PyPI, `another-engine`.** The project does not exist yet, so open Publishing in your account sidebar and add a pending publisher with project name `another-engine`, the same owner, repository and workflow, and environment name `pypi-engine`. The first release creates the project. The name is not reserved until then.
+4. **PyPI, `another-engine`.** The project does not exist yet, so open Publishing in your account sidebar and add a pending publisher with project name `another-engine` and the same four values. The first release creates the project. The name is not reserved until then.
 
 No PyPI token is stored anywhere.
 
