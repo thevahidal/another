@@ -364,6 +364,9 @@ def rejected_handlers():
             return Response({})
         return Response({})
 
+    def surrogate_header(req):
+        return Response({}, headers={"x-a": "\ud800"})
+
     def other_exception(req):
         raise ValueError("no")
 
@@ -425,6 +428,7 @@ def rejected_handlers():
         (less_than, "single"),
         (truthy_condition, "single"),
         (surrogate, "Unicode"),
+        (surrogate_header, "invalid value"),
         (other_exception, "HTTPException"),
         (exception_class, "HTTPException"),
         (exception_cause, "HTTPException"),
@@ -446,13 +450,39 @@ def test_unsupported_handler_is_rejected(handler, reason):
         compile_one(handler, "/{id}")
 
 
-@pytest.mark.parametrize("path", ["/files/{name}.txt", "/{a}{b}", "/{not-a-param}", "users"])
-def test_unsupported_path_is_rejected(path):
+@pytest.mark.parametrize("path, reason", [
+    ("/files/{name}.txt", "whole segment"),
+    ("/{a}{b}", "whole segment"),
+    ("/{not-a-param}", "whole segment"),
+    ("users", "must start with"),
+    ("/\ud800", "not valid Unicode"),
+    ("".join(f"/{{p{i}}}" for i in range(17)), "more than 16 parameters"),
+])
+def test_unsupported_path_is_rejected(path, reason):
     def handler(req):
         return Response({})
 
-    with pytest.raises(CompileError, match="path"):
+    with pytest.raises(CompileError, match=reason) as caught:
         compile_one(handler, path)
+
+    assert (caught.value.file, caught.value.line) == (__file__, handler.__code__.co_firstlineno)
+
+
+def test_sixteen_params_are_allowed():
+    def handler(req):
+        return Response({"last": req.params["p15"]})
+
+    compile_one(handler, "".join(f"/{{p{i}}}" for i in range(16)))
+
+
+def test_surrogate_in_data_matches_python():
+    app = Another()
+
+    @app.get("/")
+    def handler(req):
+        return Response({"text": "\ud800"})
+
+    assert_matches_python(app, "/")
 
 
 def test_middleware_is_rejected():
