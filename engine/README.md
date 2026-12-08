@@ -33,3 +33,5 @@ uv run pytest
 | Finishing open requests at shutdown | 5 s |
 
 Request bodies are read and discarded. `Transfer-Encoding` is rejected with 501.
+
+Request bodies are not validated as JSON, unlike the Python framework: constant handlers never read them.
