@@ -705,7 +705,7 @@ def test_db_needs_the_engine(function):
 def generated_app(tmp_path, lines):
     file = tmp_path / "generated.py"
     file.write_text("\n".join(["def handler(req):", *lines, "    return Response({})"]))
-    namespace = {"Response": Response}
+    namespace = {"Response": Response, "db": db}
     exec(compile(file.read_text(), str(file), "exec"), namespace)
 
     app = Another()
@@ -773,6 +773,16 @@ def test_too_much_nesting_is_rejected(tmp_path, lines, line, reason):
     assert (caught.value.file, caught.value.line) == (str(tmp_path / "generated.py"), line)
 
 
+def test_query_limit(tmp_path):
+    lines = [f'    q{i} = db.one("SELECT {i}")' for i in range(17)]
+    compile_app(generated_app(tmp_path, lines[:16]))
+
+    with pytest.raises(CompileError, match="more than 16 queries") as caught:
+        compile_app(generated_app(tmp_path, lines))
+
+    assert (caught.value.file, caught.value.line) == (str(tmp_path / "generated.py"), 18)
+
+
 def test_middleware_is_rejected():
     app = build_app()
 
@@ -804,6 +814,18 @@ def test_run_passes_the_compiled_app_to_the_engine(monkeypatch):
     main()
 
     assert calls == [(compile_app(app), "127.0.0.1", 9000, 0)]
+
+
+def test_run_reports_engine_startup_errors(monkeypatch):
+    def serve(*args):
+        raise ValueError("GET /: bad SQL")
+
+    monkeypatch.setitem(sys.modules, "another_engine", SimpleNamespace(serve=serve))
+    monkeypatch.setitem(sys.modules, "fake_app", SimpleNamespace(app=build_app()))
+    monkeypatch.setattr(sys, "argv", ["another", "run", "fake_app:app"])
+
+    with pytest.raises(SystemExit, match="Cannot serve fake_app:app\nGET /: bad SQL"):
+        main()
 
 
 def test_run_reports_compile_errors(monkeypatch):
