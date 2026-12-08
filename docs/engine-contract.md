@@ -164,14 +164,18 @@ def create_post(req, id: int, body: NewPost, draft: bool = False):
     return Response({"post": post, "note": body.note}, status=201)
 ```
 
-Arguments after `req` are inputs, and each needs a type hint:
+Arguments after `req` with a type hint are inputs:
 
 - A name that is in the path is a path param. It has no default.
-- A dataclass is the JSON body. At most one, with any name and no default.
+- A dataclass is the JSON body. At most one, with any name and no default. It must not define `__init__`,
+  `__post_init__` or other code that runs when it is created or read, because the engine would skip it.
 - Anything else is a query param. Without a default it is required.
 
 Types are `str`, `int` (64-bit) and `bool`. A body field, or a query param whose default is `None`,
 may also be `T | None`. Nested objects, lists, floats and custom validation come later.
+
+An argument without a hint is ignored if it has a default, and so is one bound with `functools.partial`.
+Anything else that is not supported is a `CompileError` when the route is registered, also without the engine.
 
 An input is written `id` or `body.title`, and can be used as:
 

@@ -578,7 +578,7 @@ def rejected_handlers():
         (param_as_key, "literal"),
         (param_in_header, "literal"),
         (param_in_f_string, "literal"),
-        (other_params, "type hint"),
+        (other_params, "literal"),
         (missing_return, "every path"),
         (after_complete_if, "never run"),
         (int_comparison, "cannot compare str with int"),
@@ -867,4 +867,15 @@ def test_run_reports_compile_errors(monkeypatch):
     monkeypatch.setitem(sys.modules, "fake_app", SimpleNamespace(app=None))
 
     with pytest.raises(SystemExit, match="Cannot compile fake_app:app"):
+        main()
+
+
+def test_run_reports_unsupported_signatures(monkeypatch, tmp_path):
+    (tmp_path / "bad_signature.py").write_text(
+        "from another import Another\napp = Another()\n@app.get('/')\ndef handler(req, page: float): pass\n"
+    )
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["another", "run", "bad_signature:app"])
+
+    with pytest.raises(SystemExit, match=r"Cannot compile bad_signature:app\n.*bad_signature.py:3: query input 'page'"):
         main()

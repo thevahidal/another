@@ -83,7 +83,7 @@ class Another():
         return request
 
     @staticmethod
-    async def call_maybe_async(callback, *args, **kwargs):
+    async def call_maybe_async(callback, /, *args, **kwargs):
         result = callback(*args, **kwargs)
         if inspect.isawaitable(result):
             result = await result

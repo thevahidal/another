@@ -9,8 +9,8 @@ from uuid import uuid4
 
 from . import db
 from .another import Another
-from .exceptions import HTTPException
-from .inputs import InputError, is_valid_literal, is_valid_unicode
+from .exceptions import CompileError, HTTPException, error_at
+from .inputs import is_valid_literal, is_valid_unicode
 from .response import Response
 from .routing import PARAM_PATTERN
 from .status import Status
@@ -25,14 +25,6 @@ REQUEST_HINTS = {
     "query": "add a typed argument to the handler, like `page: int = 1`",
     "body": "add an argument to the handler whose type is a dataclass, like `body: NewPost`",
 }
-
-
-class CompileError(Exception):
-    def __init__(self, file: str, line: int, reason: str) -> None:
-        self.file = file
-        self.line = line
-        self.reason = reason
-        super().__init__(f"{file}:{line}: {reason}")
 
 
 def compile_app(app) -> str:
@@ -54,13 +46,6 @@ def compile_app(app) -> str:
     return json.dumps({"version": 4, "routes": routes})
 
 
-def error_at(target, reason: str) -> CompileError:
-    code = getattr(target, "__code__", None) or getattr(type(target).__call__, "__code__", None)
-    if code is None:
-        return CompileError("<unknown>", 0, reason)
-    return CompileError(code.co_filename, code.co_firstlineno, reason)
-
-
 def check_path(route) -> None:
     if not route.path.startswith("/"):
         raise error_at(route.handler, f"path {route.path!r} must start with '/'")
@@ -76,8 +61,8 @@ def check_path(route) -> None:
 
 class HandlerCompiler:
     def __init__(self, route) -> None:
-        self.route = route
         self.handler = route.handler
+        self.inputs = route.inputs
         self.path = route.path
         self.param_names = route.param_names
         self.queries = []
@@ -94,10 +79,6 @@ class HandlerCompiler:
 
         if self.request_name() is None:
             raise error_at(handler, "handler must accept the request as its first argument")
-        try:
-            self.inputs = self.route.inputs
-        except InputError as e:
-            raise error_at(handler, str(e)) from None
 
         body = function.body
         if ast.get_docstring(function) is not None:

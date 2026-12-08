@@ -20,11 +20,10 @@ def main() -> None:
     if not module_name or not app_name:
         parser.error("app must look like module:app")
 
-    module = importlib.import_module(module_name)
-    if not hasattr(module, app_name):
-        parser.error(f"module {module_name!r} has no attribute {app_name!r}")
-
     try:
+        module = importlib.import_module(module_name)
+        if not hasattr(module, app_name):
+            parser.error(f"module {module_name!r} has no attribute {app_name!r}")
         ir = compile_app(getattr(module, app_name))
     except CompileError as e:
         sys.exit(f"Cannot compile {args.app}\n{e}")
