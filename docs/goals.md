@@ -1,34 +1,33 @@
 # Goals
 
-Fast and efficient on real workloads, not on hello world.
+Extreme: no one has to use it, but it should be significant. Contain what 80% of backends
+need; reach the other 20% through plugins. Fast and efficient on real workloads, not hello world.
+
+## Rules
+
+- One milestone at a time. Done means built, tested, reviewed and documented.
+- One example app grows with every milestone. If it can't be written, the milestone isn't done.
+- Pieces are compiled into the handler, checked at startup and measured against a realistic alternative.
+- No language model on the request path.
+
+## Milestones
+
+| Version | Contents |
+|---|---|
+| 0.4 Read | routing, typed input, Postgres reads, releases |
+| 0.5 Write | transactions, lists and nested data, comparisons and arithmetic, typed queries checked at startup |
+| 0.6 Protect | auth, rate limits, CORS, timeouts |
+| 0.7 Operate | logs, metrics, health checks, `another describe` and `another check` |
+| 1.0 Connect | outbound HTTP, background jobs, plugin interface (native Rust) |
+
+Auth and rate limiting use the plugin interface internally, to prove it.
+
+## After 1.0
+
+- Built-in database: in memory, write-ahead log, transactions, indexes
+- Replication: read replicas, writes confirmed by a follower, Raft failover
+- Routes as MCP tools, request replay
 
 ## What we measure
 
-- CPU time per request and peak memory, not only requests per second.
-- p99 latency at a fixed load, the same for every server compared.
-- From step 3: a scenario with auth, validation, database queries and JSON.
-
-## Order
-
-1. Constant responses
-2. Path params, `if`, errors
-3. Database (Postgres)
-4. Validation and JSON from type hints
-5. Type safety: typed queries (`db.one(User, ...)` only), columns and arguments checked against
-   Postgres at startup, unhandled `None` and wrong return types refused
-6. Built-in database: in memory, then write-ahead log, transactions, indexes
-7. Replication: read replicas, then writes confirmed by a follower, then Raft failover
-8. Safety limits and metrics
-9. Cache, rate limiting, auth
-10. Background jobs
-
-The write-ahead log is designed from the start to be what replicas receive.
-
-## Agent native
-
-Agents should be able to write, inspect and operate an app. No language model on the request path.
-
-1. `another describe`: routes, inputs, errors and queries as one machine-readable file
-2. `another check`: compile errors as JSON, with what to write instead
-3. Routes served as MCP tools; writes only when explicitly allowed
-4. Replay and explain a failed request
+CPU time per request, peak memory, and p99 latency at a fixed load equal for every server compared.
