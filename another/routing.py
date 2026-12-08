@@ -1,8 +1,7 @@
 import re
-from functools import cached_property
 
-from .exceptions import HTTPException
-from .inputs import Inputs
+from .exceptions import HTTPException, error_at
+from .inputs import InputError, Inputs
 from .status import Status
 
 PARAM_PATTERN = re.compile(r"\{(\w+)\}")
@@ -31,10 +30,10 @@ class Route():
         self.path = path
         self.handler = handler
         self.regex, self.param_names = compile_path(path)
-
-    @cached_property
-    def inputs(self) -> Inputs:
-        return Inputs(self.handler, self.param_names)
+        try:
+            self.inputs = Inputs(handler, self.param_names)
+        except InputError as e:
+            raise error_at(handler, str(e)) from None
 
     def match(self, path: str):
         result = self.regex.fullmatch(path)

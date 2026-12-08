@@ -1,9 +1,11 @@
 import dataclasses
 import inspect
 import re
+import sys
 import types
 import typing
 from dataclasses import dataclass
+from functools import partial
 
 from .exceptions import HTTPException
 from .status import Status
@@ -99,30 +101,42 @@ class Inputs:
 
 
 def input_parameters(handler) -> list:
-    # A handler that only takes the request may have hints that do not resolve.
-    code = getattr(handler, "__code__", None)
-    if code and code.co_argcount + code.co_kwonlyargcount <= 1:
-        return []
+    options = {}
+    if sys.version_info >= (3, 14):
+        from annotationlib import Format
+        # Hints that do not resolve, such as the request's, only matter on inputs.
+        options["annotation_format"] = Format.FORWARDREF
 
     try:
-        parameters = list(inspect.signature(handler, follow_wrapped=False).parameters.values())[1:]
-    except NameError as e:
-        raise InputError(f"cannot read the type hints: {e}") from None
+        parameters = list(inspect.signature(handler, follow_wrapped=False, **options).parameters.values())[1:]
+    except ValueError:
+        # Some callables written in C have no signature.
+        return []
 
-    parameters = [p for p in parameters if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+    bound = handler.keywords if isinstance(handler, partial) else {}
+    inputs = []
     for parameter in parameters:
+        has_hint = parameter.annotation is not parameter.empty
+        has_default = parameter.default is not parameter.empty
+        is_variadic = parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD)
+        if is_variadic or parameter.name in bound or (has_default and not has_hint):
+            continue
+        if not has_hint:
+            raise InputError(f"input {parameter.name!r} needs a type hint")
         if parameter.kind is parameter.POSITIONAL_ONLY:
             raise InputError(f"input {parameter.name!r} cannot be positional-only")
-        if parameter.annotation is parameter.empty:
-            raise InputError(f"input {parameter.name!r} needs a type hint")
-    return parameters
+        inputs.append(parameter)
+    return inputs
 
 
 def read_hint(handler, parameter):
-    if not isinstance(parameter.annotation, str):
-        return parameter.annotation
+    hint = parameter.annotation
+    if isinstance(hint, typing.ForwardRef):
+        hint = hint.__forward_arg__
+    if not isinstance(hint, str):
+        return hint
     try:
-        return eval(parameter.annotation, getattr(handler, "__globals__", {}))
+        return eval(hint, getattr(handler, "__globals__", {}))
     except Exception as e:
         raise InputError(f"cannot read the type hint of {parameter.name!r}: {e}") from None
 
@@ -135,8 +149,8 @@ def body_inputs(body_class) -> list:
     except NameError as e:
         raise InputError(f"cannot read the type hints of {body_class.__name__}: {e}") from None
 
-    is_plain = sorted(arguments) == sorted(field.name for field in fields) and not hasattr(body_class, "__post_init__")
-    if not fields or not is_plain:
+    has_all_fields = sorted(arguments) == sorted(field.name for field in fields)
+    if not fields or not has_all_fields or has_custom_code(body_class):
         raise InputError(f"{body_class.__name__} must be a plain dataclass with at least one field")
 
     items = []
@@ -146,6 +160,17 @@ def body_inputs(body_class) -> list:
         default = [] if field.default is dataclasses.MISSING else [field.default]
         items.append(make_input("body", field.name, hints[field.name], *default))
     return items
+
+
+def has_custom_code(body_class) -> bool:
+    """Whether creating an object or reading its fields runs code the engine would skip."""
+    for name in ("__new__", "__init__", "__setattr__", "__getattribute__"):
+        method = getattr(body_class, name)
+        # Methods written by @dataclass come from a string, not from a file.
+        is_generated = getattr(getattr(method, "__code__", None), "co_filename", None) == "<string>"
+        if method is not getattr(object, name) and not is_generated:
+            return True
+    return hasattr(body_class, "__post_init__")
 
 
 def make_input(source: str, name: str, hint, *default) -> Input:

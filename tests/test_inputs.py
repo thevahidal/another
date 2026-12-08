@@ -1,7 +1,7 @@
 import asyncio
 import json
-import logging
 from dataclasses import InitVar, dataclass, field
+from functools import partial
 from typing import Optional
 
 import pytest
@@ -240,6 +240,31 @@ def rejected_handlers():
             self.title = "changed"
 
     @dataclass
+    class CustomInit:
+        title: str
+
+        def __init__(self, title):
+            self.title = title.upper()
+
+    class InheritedInit(NewPost):
+        def __init__(self, title, views=0, pinned=False, note=None):
+            super().__init__(title.upper())
+
+    @dataclass
+    class CustomSetattr:
+        title: str
+
+        def __setattr__(self, name, value):
+            super().__setattr__(name, value.upper())
+
+    @dataclass
+    class CustomGetattribute:
+        title: str
+
+        def __getattribute__(self, name):
+            return "changed"
+
+    @dataclass
     class Extra:
         title: str
         extra: InitVar[int]
@@ -300,6 +325,18 @@ def rejected_handlers():
     def post_init(req, body: PostInit):
         return Response({})
 
+    def custom_init(req, body: CustomInit):
+        return Response(body.title)
+
+    def inherited_init(req, body: InheritedInit):
+        return Response(body.title)
+
+    def custom_setattr(req, body: CustomSetattr):
+        return Response(body.title)
+
+    def custom_getattribute(req, body: CustomGetattribute):
+        return Response(body.title)
+
     def extra(req, body: Extra):
         return Response({})
 
@@ -325,6 +362,10 @@ def rejected_handlers():
         (nested, "str, int or bool"),
         (factory, "default_factory"),
         (post_init, "plain dataclass"),
+        (custom_init, "plain dataclass"),
+        (inherited_init, "plain dataclass"),
+        (custom_setattr, "plain dataclass"),
+        (custom_getattribute, "plain dataclass"),
         (extra, "plain dataclass"),
         (many_fields, "more than 32"),
     ]
@@ -409,10 +450,57 @@ def test_unsupported_handler_is_rejected(handler, reason):
 
 
 @pytest.mark.parametrize("handler, reason", SIGNATURE_ERRORS)
-def test_unsupported_signature_is_a_logged_500_in_python(handler, reason, caplog):
-    app = Another()
-    app.post("/{id}")(handler)
+def test_unsupported_signature_fails_at_registration(handler, reason):
+    with pytest.raises(CompileError, match=reason) as caught:
+        Another().post("/{id}")(handler)
 
-    with caplog.at_level(logging.ERROR, logger="another"):
-        assert TestClient(app).post("/1").status_code == 500
-    assert "InputError" in caplog.text
+    assert caught.value.line == handler.__code__.co_firstlineno
+
+
+def test_extra_arguments_without_a_hint_are_ignored():
+    app = Another()
+
+    @app.get("/default")
+    def default(req: "Missing", limit=10):
+        return Response({"limit": limit})
+
+    def typed(req, limit: int, service: object):
+        return Response({"limit": limit})
+
+    app.get("/partial")(partial(typed, limit=10, service=object()))
+
+    for path in ("/default", "/partial"):
+        assert TestClient(app).get(path, query={"limit": "99"}).json() == {"limit": 10}
+
+
+def test_ignored_argument_compiles_unless_it_is_used():
+    def unused(req, limit=10):
+        return Response({})
+
+    def used(req, limit=10):
+        return Response(limit)
+
+    assert compile_one(unused)["inputs"] == []
+    with pytest.raises(CompileError, match="response data"):
+        compile_one(used)
+
+
+def test_input_named_callback():
+    app = Another()
+
+    @app.get("/")
+    def handler(req, callback: str):
+        return Response({"callback": callback})
+
+    assert TestClient(app).get("/", query={"callback": "x"}).json() == {"callback": "x"}
+
+
+def test_generated_dataclass_methods_are_allowed():
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Frozen:
+        title: str = "x"
+
+    def handler(req, body: Frozen):
+        return Response(body.title)
+
+    assert len(compile_one(handler)["inputs"]) == 1
