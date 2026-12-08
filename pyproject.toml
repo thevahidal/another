@@ -7,12 +7,20 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
+[project.optional-dependencies]
+native = [
+    "another-engine==0.3.0", # x-release-please-version
+]
+
 [dependency-groups]
 dev = [
     "granian>=0.2.1",
     "uvicorn>=0.20.0",
     "pytest>=8.0.0",
 ]
+
+[tool.uv.sources]
+another-engine = { path = "engine" }
 
 [tool.uv.build-backend]
 module-root = ""
