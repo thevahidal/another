@@ -48,7 +48,7 @@ numbered SQL parameters. An unknown user is a 404 without writing anything.
 As in 0.4, without `req`: a name in the path is a path param, a dataclass is the JSON body, and anything else
 is a query param. Every argument needs a type hint, and a default makes it optional.
 
-New in 0.5: body fields can be dataclasses and lists, at any depth. Errors name the place:
+New in 0.5: body fields can be dataclasses and lists. A dataclass that contains itself is refused. Errors name the place:
 `{"error": "body.lines[2].quantity: expected int"}`.
 
 ## Output
@@ -100,8 +100,23 @@ post = maybe(Post, t"select * from posts where id = {id}") or abort(404, "No suc
 - `T` is a dataclass, or a scalar such as `int` for a single column: `total = one(int, t"select count(*) from posts")`.
 - `one` and `maybe` with more than one row is a logged 500. Write `limit 1` if you mean the first.
 - `{...}` is always a value sent beside the SQL, never text in it. An f-string is a type error.
-  The same expression used twice is one parameter.
+- A query stands alone after `=` or `return`, or as a statement for `execute`. Only `or abort(...)` may follow it.
 - `!r` and `:format` in a t-string are errors.
+
+### Optional filters
+
+```python
+@app.get("/posts")
+def list_posts(tag: str | None = None) -> list[Post]:
+    return many(Post, t"select * from posts where {tag} is null or tag = {tag}")
+```
+
+Each `{...}` is its own parameter, also if the expression is the same, and Postgres infers its type from where it
+stands. It cannot for `{tag} is null`. Only for such a parameter, startup declares the type from Python and prepares
+the query again, so no cast is needed.
+
+Declaring every type from Python does not work: Postgres then refuses a `str` for an enum column and an `int` for a
+function that takes int4.
 
 ### Checked at startup
 
@@ -109,9 +124,14 @@ Each query is prepared before the server accepts requests. Startup fails, naming
 
 - the SQL is wrong, or a parameter has the wrong type;
 - a field of `T` has no column with its name, or one of another type;
-- a parameter is inside quotes, as in `'%{search}%'`, because Postgres then reports fewer parameters.
+- `{...}` is inside quotes or a comment, as in `'%{search}%'`. The compiler finds these itself, because Postgres does
+  not always notice. Write `'%' || {search} || '%'`.
 
-Columns that `T` does not have are ignored, so `select *` keeps working after a migration.
+Columns that `T` does not have are ignored.
+
+A migration on a running server makes Postgres refuse a prepared `select *` ("cached plan must not change result
+type"). The engine then prepares the query again, repeats the checks above and retries once. In a transaction it rolls
+back and retries the whole handler once. If `T` no longer fits, the request is a logged 500.
 
 Postgres does not say whether a result can be null. For a plain column we look up `not null` in its table, and
 **warn** if a field without `| None` reads a nullable one. It cannot be an error: `where published is not null`
@@ -133,18 +153,16 @@ def create_order(body: NewOrder) -> Order:
 
 @app.delete("/posts/{id}")
 def delete_post(id: int) -> None:
-    if not execute(t"delete from posts where id = {id}"):
+    deleted = execute(t"delete from posts where id = {id}")
+    if not deleted:
         abort(404)
 ```
 
 - `execute` also takes a generator of one t-string over a list. The engine sends all rows in one batch, so there
-  are no loops in the language and no round trip per row.
-- **Transactions.** A GET handler is read-only. `execute`, or SQL that starts with a write, is an error at startup,
-  and Postgres refuses any other write with a logged 500. Any other handler is one
-  transaction: it commits before the response is sent, and `abort`, a missing row or a failure rolls it back.
-  The engine leaves out `BEGIN` when a single statement is enough, which cannot be observed.
-- **Constraints.** A unique, foreign key or exclusion violation is 409 `Conflict`. A `not null` or check violation
-  is 422 `Invalid input`. For your own message, let SQL decide:
+  are no loops in the language and no round trip per row. A list of more than 10,000 items is a 422.
+- **Constraints.** A unique, foreign key or exclusion violation is 409 `Conflict`, also when it only appears at
+  `COMMIT`. A `not null` or check violation, or text that is too long for its column, is 422 `Invalid input`.
+  For your own message, let SQL decide:
 
 ```python
 @app.post("/users", status=201)
@@ -154,9 +172,27 @@ def sign_up(name: str) -> User:
     """) or abort(409, "Name is taken")
 ```
 
+### Transactions
+
+A GET handler is read-only. `execute`, or SQL that starts with a write, is an error at startup, and Postgres refuses any
+other write with a logged 500, because connections are read-only by default. Its queries do not share a snapshot: a
+change made between two of them can be visible in the second only.
+
+Any other handler with queries is one read-write transaction:
+
+- It always starts with `BEGIN`, also for a single statement.
+- `COMMIT` is sent only after the response body is built, because building it can still fail. The response is sent
+  after Postgres confirms the commit.
+- `abort`, a missing row or any failure rolls everything back.
+- A deadlock is a logged 500.
+- A connection lost during `COMMIT` is a logged 500 and is never retried, because nobody knows if it was saved.
+
+A handler has 10 seconds in total, waiting for a connection included. After that it is rolled back and a logged 500.
+
 ## Inside a handler
 
-Statements: `name = expression` (each name once), `if`/`elif`/`else`, `return`, `abort(...)` and `execute(...)`.
+Statements: `name = expression`, `if`/`elif`/`else`, `return`, `abort(...)` and `execute(...)`.
+A name is assigned once on each path, so both branches of an `if` may assign the same one, with the same type.
 
 Expressions:
 
@@ -190,19 +226,28 @@ A `timestamp` without time zone is refused at startup, with a hint to use `times
 
 ## Testing
 
-Handlers never run as Python. `TestClient` compiles the app and calls the engine in the same process, without a port:
+Handlers never run as Python. `TestClient` compiles the app once and talks to the engine in the same process, through
+the real HTTP code over a stream in memory:
 
 ```python
 with TestClient(app, database=url) as client:
-    assert client.post("/users", query={"name": "Ada"}).status == 201
-    assert client.get("/users/1").json()["user"]["name"] == "Ada"
+    user = client.post("/users", query={"name": "Ada"}).json()
+    profile = client.get(f"/users/{user['id']}").json()
+    assert profile["user"]["name"] == "Ada"
 ```
 
-- A test gets exactly what production does: the same validation, SQL checks, errors and bytes.
-- Everything inside the `with` is one database transaction that is rolled back at the end. Tests need no cleanup
-  and see their own writes. A handler's own transaction becomes a savepoint.
-- `database` is only needed if the app has queries.
-- A breakpoint inside a handler is never hit, and calling `profile(1)` yourself raises `RuntimeError` at the first query.
+Validation, SQL checks, errors and bytes are those of production. Everything inside the `with` is one database
+transaction that is rolled back at the end, so tests need no cleanup and see their own writes. A handler's own
+transaction becomes a savepoint. That makes a few things different from production:
+
+- Sequences are not rolled back, so ids differ from run to run. Use the id from a response, never `1`.
+- `now()` is the same for the whole `with`, so two rows created in it have the same time.
+- Nothing is really committed. Deferred constraints are checked with `set constraints all immediate` at the end of each
+  handler, and stay immediate for the rest of the `with`. A later handler that relies on deferring fails there.
+- Other connections do not see the writes, and deadlocks and races cannot be tested.
+
+`database` is only needed if the app has queries. A breakpoint inside a handler is never hit, and calling `profile(1)`
+yourself raises `RuntimeError` at the first query.
 
 ## Servers
 
@@ -213,12 +258,12 @@ Proposed, pending the user.
 | `python -m another run main:app` | engine | engine |
 | `uvicorn main:app`, `granian --interface asgi main:app` | that server | engine |
 
-The app stays an ASGI app. For each request it passes the method, path, query, headers and body to the same
-in-process call that `TestClient` uses, and sends back the result. That keeps these servers for what they are good
+The app stays an ASGI app. For each request it passes the method, path, query, headers and body to the engine in the
+same process, behind its HTTP parser, and sends back the result. That keeps these servers for what they are good
 at, such as TLS or an existing deployment, without a second implementation of the rules.
 
 - It is slower than the engine's own server, because Python handles each request.
-- The call needs an async form, so that waiting for Postgres does not block the server's event loop.
+- The call must be async, so that waiting for Postgres does not block the server's event loop.
 - The app is compiled and the queries are checked in the ASGI lifespan startup, so a mistake still stops the server.
 - The engine is a normal dependency of `another`. Platforms without a wheel, such as Windows, must build it or cannot
   run an app.
@@ -238,7 +283,7 @@ them with fake `one`, `maybe`, `many`, `execute` and `abort`, and compare with t
 |---|---|---|
 | `one(User, ...) or abort(404)` | `one(User, ...)` | It is by far the most common case. With `one` returning `T \| None`, `insert ... returning` and `count(*)` also need an `or` that never happens. |
 | | `maybe(...) or abort(403, "...")` | Keeps the explicit form when the answer is not a plain 404. |
-| `execute(...) or abort(404)` | `if not execute(...): abort(404)` | Pyright reports the first as an unused expression. |
+| `execute(...) or abort(404)` | `deleted = execute(...)`, then `if not deleted: abort(404)` | Pyright reports the first as an unused expression, and a query after `=` keeps waiting points simple. |
 
 Considered and rejected:
 
@@ -252,14 +297,20 @@ that are not used, but the SQL can no longer be pasted into `psql`.
 
 ## What was checked
 
-A prototype of the API with typed signatures, and an app using the main forms above. `TestClient`, the ASGI adapter, the engine and the IR were not prototyped.
+A prototype of the API with typed signatures, and an app using the main forms above.
+`TestClient`, the ASGI adapter, the engine and the IR were not prototyped.
 
 - Python 3.14 accepts it.
 - Pyright 1.1.414 (strict), mypy 2.4.1 (strict) and ty 1.3.0 report nothing.
 - All three reject a `maybe` result used without a check, `many(User, ...)` where `list[Post]` is expected,
   a misspelled `{user.idd}` inside a t-string, and an f-string instead of a t-string.
-- Postgres 17 prepares all its queries, rendered as described here, and infers every parameter type.
-  For `'%{search}%'` it reports no parameters.
+- Postgres 17 prepares all its queries.
+
+On Postgres 17 we also tried the parameter types, the refused `select *` after a migration, text that is too long, a
+write on a connection that is read-only by default, and the differences listed under [Testing](#testing). With one shared
+number for equal expressions, Postgres accepts `name like '%{s}%' or name = {s}`. With separate numbers it accepts
+`name = {s} or name like '%{s}%'`, but reports one parameter too few. The check in the compiler covers both and can say
+what is wrong.
 
 Type checkers do not read SQL, so columns are only checked at startup.
 
@@ -269,61 +320,69 @@ Values become expression trees, and rows have types.
 
 ```json
 {"version": 5,
- "types": {"User": [["id", "int"], ["name", "str"], ["bio", {"optional": "str"}]]},
- "routes": [{"method": "GET", "path": "/users/{id}", "status": 200, "headers": [], "write": false,
+ "types": [
+   {"name": "User", "fields": [["id", "int"], ["name", "str"], ["bio", {"optional": "str"}]]},
+   {"name": "Post", "fields": [["id", "int"], ["author", "int"], ["title", "str"]]},
+   {"name": "Profile", "fields": [["user", {"type": 0}], ["posts", {"list": {"type": 1}}]]}],
+ "routes": [{"method": "GET", "path": "/users/{id}", "status": 200, "headers": [],
   "inputs": [{"in": "path", "name": "id", "type": "int"}],
   "code": [
-    {"fetch": [{"local": 0, "mode": "one", "row": "User", "sql": "select * from users where id = $1",
-                "args": [{"input": 0}], "at": "app.py:27"}]},
-    {"fetch": [{"local": 1, "mode": "many", "row": "Post", "sql": "select * from posts where author = $1 limit 10",
-                "args": [{"field": [{"local": 0}, "id"]}], "at": "app.py:28"}]},
-    {"return": {"new": "Profile", "values": [{"local": 0}, {"local": 1}]}}]}]}
+    {"fetch": [{"local": 0, "mode": "one", "row": {"type": 0}, "sql": "select * from users where id = $1",
+                "args": [{"value": {"input": 0}, "type": "int"}], "at": "app.py:27"}]},
+    {"fetch": [{"local": 1, "mode": "many", "row": {"type": 1},
+                "sql": "select * from posts where author = $1 limit 10",
+                "args": [{"value": {"field": [{"local": 0}, 0]}, "type": "int"}], "at": "app.py:28"}]},
+    {"return": {"new": 2, "values": [{"local": 0}, {"local": 1}]}}]}]}
 ```
 
+- Types and fields are referred to by number, because two modules can both have a `User`.
 - Statements: `fetch`, `let`, `if` with `else`, `return` and `abort`.
 - `fetch` is the only place where a handler waits. The compiler, not the engine, decides what is fetched together.
+- An argument's `type` is its Python type, for checks and for parameters that Postgres cannot infer.
 - `at` lets the engine's startup errors name the file and line.
 
 ### Dependent queries
 
-In a GET handler, queries that do not need each other are fetched together, even if an `abort` stands between them:
-reads have no effects, so an unused result is dropped. A failed query only counts if the code reaches it.
-Queries inside an `if` are not moved out of it. In other handlers the order is kept.
+Only queries that directly follow each other, in a GET handler, and do not use each other's results are fetched
+together. An `if` or an `abort(...)` between them always ends the group, so a query never runs that the code does not
+reach, except after a missing row of `one` in the same group. If several queries in a group fail or miss their row, the
+first in the source decides the response. In other handlers queries run one by one, in order.
 
 So `where author = {user.id}` costs a second round trip, and `where author = {id}` does not.
 
 ## Engine
 
-- **Resumable handlers.** Today all queries run before the compiled code. Now the code is split at each `fetch`.
-  A compiled function returns "respond" or "fetch n", and the engine calls the next part when the rows are there.
-  Values that outlive a fetch are kept in a frame that the connection reuses.
+- **Resumable handlers.** Today all queries run before the compiled code. Now each handler is one compiled function that
+  takes a resume number and jumps to the code after that `fetch`. It returns "respond" or "fetch n".
+- **A frame** owns every value that outlives a fetch, so nothing points into a buffer that the next fetch reuses.
+  The client connection reuses the frame.
 - **Typed rows.** A result is now JSON text. Fields that the code reads must be decoded as values. A result that is
   only returned can still go straight from Postgres to JSON, which should stay the fast path.
-- **One connection per write handler**, with `BEGIN` sent along with the first query. `COMMIT` can go along with the
-  last one if nothing after it can abort.
+- **One database connection per handler**, for GET too. A group of queries is sent on it without waiting in between.
+  Today a request can use several, so queries in a group no longer run in parallel inside Postgres.
+- **A connection returns to the pool only when its transaction has certainly ended.** Otherwise it is closed.
+- **A time limit for the whole handler**, beside the one for each query.
 - **Startup checks** on columns, types and `not null`.
 - **Nested input**: read JSON into lists and objects, with the path for errors.
-- **An in-process call** for `TestClient` and the ASGI adapter, sharing everything behind the HTTP parser. It has a
-  blocking and an async form.
+- **A stream in memory** for `TestClient`, and an async call behind the HTTP parser for the ASGI adapter.
 
 ## Steps
 
-Each can be merged by itself, with tests and the blog example updated. The 0.4 handler syntax keeps working on the
-engine until step 8. Only step 2 takes something away before its replacement exists: `@app.use()`, `async` and
-handlers that run as Python.
+Each can be merged by itself, with tests and the blog example updated.
 
-1. **Engine call for tests.** `TestClient` runs on the engine. Waits for decision 1.
-2. **Python 3.14 only**, the engine as a normal dependency, and the ASGI app as an adapter on the engine call.
-   Waits for decision 1.
-3. **Typed output.** No `req` and `Response`: return types, nested dataclasses, `status=`, `abort`. IR version 5.
-4. **`one`, `maybe` and `many`** with t-strings, independent queries only, checked against dataclasses at startup.
-5. **Dependent queries.** Resumable handlers and fetching together. The largest engine step.
-6. **Expressions.** Comparisons, `and`/`or`/`not`, arithmetic, names, constants, `min`, `max`, `len`.
-7. **Writes.** `execute`, transactions, constraint errors, rollback in `TestClient`.
-8. **Remove the 0.4 syntax**, and rewrite the README and `engine-contract.md`.
-9. **Nested and list input**, and `execute` over a list.
-10. **More types.** Dates, `UUID`, `Decimal`, `float`, `Literal`, arrays.
-11. **Measure** against the same app on another stack, with dependent queries and writes, then release.
+1. **One implementation.** Python 3.14 only, the engine as a normal dependency, `TestClient` on the engine, and the ASGI
+   app as an adapter. Waits for decision 1. This removes `@app.use()`, `async` and handlers that run as Python.
+2. **Typed output.** No `req` and `Response`: return types, nested dataclasses, `status=` and `abort`, with the
+   conditions that 0.4 has. IR version 5.
+3. **Read.** `one`, `maybe` and `many` with t-strings, independent queries only, checked against dataclasses at startup.
+   They are refused outside GET until step 6. The 0.4 syntax is removed for GET handlers.
+4. **Expressions.** Comparisons, `and`/`or`/`not`, arithmetic, names, constants, `min`, `max` and `len`.
+5. **Dependent queries.** Resumable handlers, the frame and grouping. The largest engine step. Measure here, against
+   0.4 and the same app on another stack, before building on it.
+6. **Write.** `execute`, transactions, constraint errors and rollback in `TestClient`. The rest of the 0.4 syntax is
+   removed, and the README and `engine-contract.md` are rewritten.
+7. **Nested and list input**, and `execute` over a list.
+8. **More types.** Dates, `UUID`, `Decimal`, `float`, `Literal` and arrays.
 
 ## Open
 
