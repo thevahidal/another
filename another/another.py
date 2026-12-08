@@ -36,8 +36,8 @@ class Another():
         try:
             route, params = self.router.match(scope['method'], scope['path'])
 
-            message = await receive()
-            request = Request(scope=scope, message=message, strict_json=route.inputs.body_class is not None)
+            body = await self.read_body(receive)
+            request = Request(scope=scope, message={'body': body}, strict_json=route.inputs.body_class is not None)
             request.params = params
 
             request = await self.run_middlewares(request)
@@ -53,6 +53,16 @@ class Another():
             response = Response({"error": "Internal Server Error"}, status=Status.HTTP_500_INTERNAL_SERVER_ERROR)
 
         await self.handle_response(send=send, response=response)
+
+    @staticmethod
+    async def read_body(receive) -> bytes:
+        chunks = []
+        more_body = True
+        while more_body:
+            message = await receive()
+            chunks.append(message.get('body', b''))
+            more_body = message.get('more_body', False)
+        return b''.join(chunks)
 
     async def handle_lifespan(self, receive, send):
         while True:

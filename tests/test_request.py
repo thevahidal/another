@@ -72,3 +72,32 @@ def test_malformed_json_body_returns_400():
 
     start = next(m for m in messages if m["type"] == "http.response.start")
     assert start["status"] == Status.HTTP_400_BAD_REQUEST
+
+
+def test_body_sent_in_several_messages_is_read_completely():
+    incoming = iter([
+        {"type": "http.request", "body": b'{"hello": ', "more_body": True},
+        {"type": "http.request", "more_body": True},
+        {"type": "http.request", "body": b'"world"}'},
+    ])
+
+    async def receive():
+        return next(incoming)
+
+    messages = []
+
+    async def send(message):
+        messages.append(message)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/echo-body",
+        "query_string": b"",
+        "headers": [[b"content-type", b"application/json"]],
+    }
+
+    asyncio.run(build_app()(scope, receive, send))
+
+    assert messages[0]["status"] == Status.HTTP_200_OK
+    assert messages[1]["body"] == b'{"hello": "world"}'
