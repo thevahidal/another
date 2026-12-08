@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from another import Another, Request, Response, Status
+from another import Another, HTTPException, Request, Response, Status
 from another.__main__ import main
 from another.compiler import CompileError, compile_app
 from another.testclient import TestClient
@@ -41,6 +41,35 @@ def build_app():
     return app
 
 
+def run_ir(code, params):
+    """Evaluates compiled code the way the engine does."""
+    def text(operand):
+        return params[operand["param"]] if "param" in operand else operand["lit"]
+
+    for statement in code:
+        if "return" in statement:
+            result = statement["return"]
+            body = "".join(json.dumps(text(p)) if "param" in p else p["lit"] for p in result["body"])
+            return result["status"], dict(result["headers"]), body.encode()
+
+        test = statement["if"]
+        if (text(test["left"]) == text(test["right"])) == (test["op"] == "=="):
+            result = run_ir(test["then"], params)
+            if result is not None:
+                return result
+    return None
+
+
+def assert_matches_python(app, path):
+    expected = TestClient(app).get(path)
+    for route, compiled in zip(app.router.routes, json.loads(compile_app(app))["routes"]):
+        params = route.match(path)
+        if params is not None:
+            assert run_ir(compiled["code"], params) == (expected.status_code, expected.headers, expected.body)
+            return
+    pytest.fail(f"no route for {path}")
+
+
 def compile_one(handler, path="/"):
     app = Another()
     app.get(path)(handler)
@@ -50,15 +79,15 @@ def compile_one(handler, path="/"):
 def test_ir_shape_and_route_order():
     ir = json.loads(compile_app(build_app()))
 
-    assert ir["version"] == 1
+    assert ir["version"] == 2
     assert [(r["method"], r["path"]) for r in ir["routes"]] == [
         ("GET", "/"), ("POST", "/users/{id}"), ("GET", "/empty"), ("GET", "/text"),
     ]
-    assert ir["routes"][1]["response"] == {
+    assert ir["routes"][1]["code"] == [{"return": {
         "status": 201,
         "headers": [["content-type", "application/json"], ["X-Version", "2"]],
-        "body": '{"ok": true}',
-    }
+        "body": [{"lit": '{"ok": true}'}],
+    }}]
 
 
 def test_compiled_responses_match_the_python_framework():
@@ -67,11 +96,103 @@ def test_compiled_responses_match_the_python_framework():
 
     for route in json.loads(compile_app(app))["routes"]:
         expected = client.request(route["method"], route["path"].replace("{id}", "42"))
-        compiled = route["response"]
 
-        assert compiled["status"] == expected.status_code
-        assert dict(compiled["headers"]) == expected.headers
-        assert compiled["body"].encode() == expected.body
+        assert run_ir(route["code"], {"id": "42"}) == (expected.status_code, expected.headers, expected.body)
+
+
+def test_contract_example():
+    app = Another()
+
+    @app.get("/users/{id}")
+    def get_user(req):
+        if req.params["id"] == "0":
+            raise HTTPException(Status.HTTP_404_NOT_FOUND, "User not found")
+
+        return Response({"id": req.params["id"]})
+
+    headers = [["content-type", "application/json"]]
+    assert json.loads(compile_app(app))["routes"][0]["code"] == [
+        {"if": {"left": {"param": "id"}, "op": "==", "right": {"lit": "0"}, "then": [
+            {"return": {"status": 404, "headers": headers, "body": [{"lit": '{"error": "User not found"}'}]}},
+        ]}},
+        {"return": {"status": 200, "headers": headers, "body": [{"lit": '{"id": '}, {"param": "id"}, {"lit": "}"}]}},
+    ]
+
+
+@pytest.mark.parametrize("value", ["42", 'a"b\\c', "héllo 😀", "\x01\x7f\t", "{}"])
+def test_params_in_data_match_python(value):
+    app = Another()
+
+    @app.get("/data/{a}/{b}")
+    def data(request):
+        return Response({
+            "a": 1,
+            "list": [request.params["b"], (request.params["a"], "é")],
+            2: {"nested": request.params["b"]},
+            "a": request.params["a"],
+        }, status=201)
+
+    @app.get("/{only}")
+    def only(req):
+        return Response(req.params["only"])
+
+    assert_matches_python(app, f"/data/{value}/other")
+    assert_matches_python(app, f"/data/other/{value}")
+    assert_matches_python(app, f"/{value}")
+
+
+@pytest.mark.parametrize("a", ["0", "1", "2", "3", "é"])
+@pytest.mark.parametrize("b", ["0", "1", "2"])
+def test_branches_match_python(a, b):
+    app = Another()
+
+    @app.get("/chain/{a}/{b}")
+    def chain(req):
+        if req.params["a"] == "0":
+            return Response({"branch": "if"})
+        elif "1" == req.params["a"]:
+            raise HTTPException(418)
+        elif req.params["a"] != req.params["b"]:
+            return Response({"branch": "different"})
+        else:
+            raise HTTPException(409, "")
+
+    @app.get("/nested/{a}/{b}")
+    def nested(req):
+        if req.params["a"] == "1":
+            if req.params["b"] == "1":
+                return Response({"branch": "both"})
+        elif req.params["a"] != "2":
+            if req.params["b"] == "0":
+                return Response({"branch": "not two, zero"})
+        else:
+            return Response({"branch": "two"})
+
+        if req.params["b"] != "2":
+            return Response({"branch": "after"})
+        return Response({"branch": "end"})
+
+    @app.get("/unicode/{a}/{b}")
+    def unicode(req):
+        if req.params["a"] == "é":
+            return Response({"branch": "é"})
+        return Response({"b": req.params["b"]})
+
+    assert_matches_python(app, f"/chain/{a}/{b}")
+    assert_matches_python(app, f"/nested/{a}/{b}")
+    assert_matches_python(app, f"/unicode/{a}/{b}")
+
+
+def test_one_handler_on_two_routes():
+    app = Another()
+
+    @app.get("/one/{id}")
+    @app.get("/two/{other}/{id}")
+    def handler(req):
+        return Response({"id": req.params["id"]})
+
+    assert_matches_python(app, "/one/1")
+    assert_matches_python(app, "/two/2/3")
 
 
 def test_handlers_are_never_called(monkeypatch):
@@ -187,6 +308,77 @@ def rejected_handlers():
     def no_argument():
         return Response({})
 
+    def unknown_param(req):
+        return Response(req.params["nope"])
+
+    def unknown_param_in_condition(req):
+        if req.params["nope"] == "1":
+            return Response({})
+        return Response({})
+
+    def param_as_key(req):
+        return Response({req.params["id"]: 1})
+
+    def param_in_header(req):
+        return Response({}, headers={"x-id": req.params["id"]})
+
+    def param_in_f_string(req):
+        return Response({"id": f"user {req.params['id']}"})
+
+    def other_params(req, other=None):
+        return Response(other.params["id"])
+
+    def missing_return(req):
+        if req.params["id"] == "1":
+            return Response({})
+
+    def after_complete_if(req):
+        if req.params["id"] == "1":
+            return Response({})
+        else:
+            return Response({})
+        yield
+
+    def int_comparison(req):
+        if req.params["id"] == 1:
+            return Response({})
+        return Response({})
+
+    def chained_comparison(req):
+        if "1" == req.params["id"] == "1":
+            return Response({})
+        return Response({})
+
+    def less_than(req):
+        if req.params["id"] < "1":
+            return Response({})
+        return Response({})
+
+    def truthy_condition(req):
+        if req.params["id"]:
+            return Response({})
+        return Response({})
+
+    def surrogate(req):
+        if req.params["id"] == "\ud800":
+            return Response({})
+        return Response({})
+
+    def other_exception(req):
+        raise ValueError("no")
+
+    def exception_class(req):
+        raise HTTPException
+
+    def exception_cause(req):
+        raise HTTPException(400, "no") from None
+
+    def shadowed_exception(HTTPException):
+        raise HTTPException(400, "no")
+
+    def param_in_message(req):
+        raise HTTPException(400, req.params["id"])
+
     class Methods:
         def method(self, req):
             return Response({})
@@ -216,10 +408,28 @@ def rejected_handlers():
         (header_name, "invalid header name"),
         (server_header, "set by the server"),
         (extra_statement, "may only contain"),
-        (unreachable_statement, "may only contain"),
-        (only_docstring, "must return"),
+        (unreachable_statement, "never run"),
+        (only_docstring, "every path"),
         (plain_dict, "direct call"),
         (no_argument, "one argument"),
+        (unknown_param, "no parameter 'nope'"),
+        (unknown_param_in_condition, "no parameter 'nope'"),
+        (param_as_key, "literal"),
+        (param_in_header, "literal"),
+        (param_in_f_string, "literal"),
+        (other_params, "literal"),
+        (missing_return, "every path"),
+        (after_complete_if, "never run"),
+        (int_comparison, "can be compared"),
+        (chained_comparison, "single"),
+        (less_than, "single"),
+        (truthy_condition, "single"),
+        (surrogate, "Unicode"),
+        (other_exception, "HTTPException"),
+        (exception_class, "HTTPException"),
+        (exception_cause, "HTTPException"),
+        (shadowed_exception, "HTTPException"),
+        (param_in_message, "literal"),
         (lambda req: Response({}), "`def`"),
         (Methods().method, "plain function"),
         (Methods(), "plain function"),
@@ -233,7 +443,7 @@ def rejected_handlers():
 )
 def test_unsupported_handler_is_rejected(handler, reason):
     with pytest.raises(CompileError, match=reason):
-        compile_one(handler)
+        compile_one(handler, "/{id}")
 
 
 @pytest.mark.parametrize("path", ["/files/{name}.txt", "/{a}{b}", "/{not-a-param}", "users"])

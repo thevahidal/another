@@ -19,7 +19,7 @@ def compile_path(path: str):
         last_end = match.end()
 
     parts.append(re.escape(path[last_end:]))
-    regex = re.compile("^" + "".join(parts) + "$")
+    regex = re.compile("".join(parts))
     return regex, param_names
 
 
@@ -31,7 +31,7 @@ class Route():
         self.regex, self.param_names = compile_path(path)
 
     def match(self, path: str):
-        result = self.regex.match(path)
+        result = self.regex.fullmatch(path)
         if result is None:
             return None
         return result.groupdict()
