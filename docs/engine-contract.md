@@ -90,3 +90,5 @@ An unknown param name is a `CompileError`.
 
 Each route's `code` is compiled to machine code with Cranelift at startup.
 No heap allocation per request on the hot path.
+
+A `then` list may end without a `return`; execution then continues after the `if`.
