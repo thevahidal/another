@@ -1,17 +1,21 @@
 import ast
+import copy
 import inspect
 import json
 import linecache
 import re
 from functools import lru_cache
+from uuid import uuid4
 
 from .another import Another
+from .exceptions import HTTPException
 from .response import Response
 from .routing import PARAM_PATTERN
 from .status import Status
 
 HEADER_NAME = re.compile(r"[\w!#$%&'*+.^`|~-]+", re.ASCII)
 SERVER_HEADERS = {"connection", "content-length", "date", "transfer-encoding"}
+PARAM_MARK = uuid4().hex
 
 
 class CompileError(Exception):
@@ -35,10 +39,10 @@ def compile_app(app) -> str:
         routes.append({
             "method": route.method,
             "path": route.path,
-            "response": compile_handler(route.handler),
+            "code": HandlerCompiler(route).compile(),
         })
 
-    return json.dumps({"version": 1, "routes": routes})
+    return json.dumps({"version": 2, "routes": routes})
 
 
 def error_at(target, reason: str) -> CompileError:
@@ -57,76 +61,197 @@ def check_path(route) -> None:
             raise error_at(route.handler, f"path {route.path!r}: a parameter must be a whole segment, like '/{{name}}'")
 
 
-def compile_handler(handler) -> dict:
-    if not inspect.isfunction(handler):
-        raise error_at(handler, f"handler must be a plain function, got {handler!r}")
+class HandlerCompiler:
+    def __init__(self, route) -> None:
+        self.handler = route.handler
+        self.path = route.path
+        self.param_names = route.param_names
 
-    function = find_function(handler)
-    if isinstance(function, ast.AsyncFunctionDef):
-        raise error_at(handler, "async handlers are not supported")
+    def compile(self) -> list:
+        handler = self.handler
+        if not inspect.isfunction(handler):
+            raise error_at(handler, f"handler must be a plain function, got {handler!r}")
 
-    try:
-        inspect.signature(handler, follow_wrapped=False).bind("request")
-    except TypeError:
-        raise error_at(handler, "handler must accept exactly one argument, the request") from None
+        function = find_function(handler)
+        if isinstance(function, ast.AsyncFunctionDef):
+            raise error_at(handler, "async handlers are not supported")
 
-    def error(node, reason):
-        return CompileError(handler.__code__.co_filename, node.lineno, reason)
+        try:
+            inspect.signature(handler, follow_wrapped=False).bind("request")
+        except TypeError:
+            raise error_at(handler, "handler must accept exactly one argument, the request") from None
 
-    def literal(node, name):
+        body = function.body
+        if ast.get_docstring(function) is not None:
+            body = body[1:]
+
+        code = self.block(body)
+        if not always_returns(code):
+            raise self.error(function.body[-1], "every path must end in `return` or `raise`")
+        return code
+
+    def error(self, node, reason: str) -> CompileError:
+        return CompileError(self.handler.__code__.co_filename, node.lineno, reason)
+
+    def block(self, statements) -> list:
+        code = []
+        for statement in statements:
+            if always_returns(code):
+                raise self.error(statement, "this code can never run")
+
+            if isinstance(statement, ast.If):
+                code += self.if_statement(statement)
+            elif isinstance(statement, ast.Return):
+                code.append(self.return_statement(statement))
+            elif isinstance(statement, ast.Raise):
+                code.append(self.raise_statement(statement))
+            else:
+                raise self.error(statement, "handler may only contain `if`, `return` and `raise`")
+        return code
+
+    def if_statement(self, node) -> list:
+        test = node.test
+        if not isinstance(test, ast.Compare) or len(test.ops) != 1 or not isinstance(test.ops[0], (ast.Eq, ast.NotEq)):
+            raise self.error(test, "condition must be a single `==` or `!=`")
+
+        left = self.operand(test.left)
+        right = self.operand(test.comparators[0])
+        op, opposite = ("==", "!=") if isinstance(test.ops[0], ast.Eq) else ("!=", "==")
+
+        then = self.block(node.body)
+        otherwise = self.block(node.orelse)
+        code = [{"if": {"left": left, "op": op, "right": right, "then": then}}]
+
+        # The IR has no else: what follows an `if` that returns already is one.
+        if otherwise and not always_returns(then):
+            otherwise = [{"if": {"left": left, "op": opposite, "right": right, "then": otherwise}}]
+        return code + otherwise
+
+    def operand(self, node) -> dict:
+        name = self.param_name(node)
+        if name is not None:
+            return {"param": name}
+
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+            raise self.error(node, 'only req.params["name"] and string literals can be compared')
+        try:
+            node.value.encode()
+        except UnicodeEncodeError:
+            raise self.error(node, "string is not valid Unicode") from None
+        return {"lit": node.value}
+
+    def param_name(self, node):
+        code = self.handler.__code__
+        request = code.co_varnames[0] if code.co_argcount else None
+        match node:
+            case ast.Subscript(
+                value=ast.Attribute(value=ast.Name(id=name), attr="params"),
+                slice=ast.Constant(value=str(param)),
+            ) if name == request:
+                if param not in self.param_names:
+                    raise self.error(node, f"path {self.path!r} has no parameter {param!r}")
+                return param
+        return None
+
+    def return_statement(self, node) -> dict:
+        call = node.value
+        if not isinstance(call, ast.Call) or not refers_to(self.handler, call.func, Response):
+            raise self.error(node, "handler must return a direct call to another's Response")
+
+        options = {keyword.arg: keyword.value for keyword in call.keywords}
+        if len(call.args) != 1 or not options.keys() <= {"status", "headers"}:
+            raise self.error(call, "expected Response(<data>, status=..., headers=...)")
+
+        body = self.body(call.args[0])
+        status = self.status(options["status"]) if "status" in options else Status.HTTP_200_OK
+        headers = self.headers(options["headers"]) if "headers" in options else []
+        return response(status, body, headers)
+
+    def raise_statement(self, node) -> dict:
+        call = node.exc
+        if node.cause or not isinstance(call, ast.Call) or not refers_to(self.handler, call.func, HTTPException):
+            raise self.error(node, "only a direct call to another's HTTPException can be raised")
+        if call.keywords or len(call.args) not in (1, 2):
+            raise self.error(call, "expected HTTPException(<status>, <message>)")
+
+        status = self.status(call.args[0])
+        message = self.literal(call.args[1], "message") if len(call.args) == 2 else None
+        error = HTTPException(status, message)
+        return response(status, [{"lit": json.dumps({"error": error.message})}])
+
+    def literal(self, node, name: str):
         try:
             value = ast.literal_eval(node)
             json.dumps(value)
         except (TypeError, ValueError):
-            raise error(node, f"{name} must be a literal that JSON can represent") from None
+            raise self.error(node, f"{name} must be a literal that JSON can represent") from None
         return value
 
-    body = function.body
-    if ast.get_docstring(function) is not None:
-        body = body[1:]
-    if not body:
-        raise error(function, "handler must return Response(...)")
-    if not isinstance(body[0], ast.Return):
-        raise error(body[0], "handler may only contain `return Response(...)`")
-    if len(body) > 1:
-        raise error(body[1], "handler may only contain `return Response(...)`")
+    def body(self, node) -> list:
+        # The tree is cached and shared by routes, so change a copy.
+        node = ParamMarker(self).visit(copy.deepcopy(node))
+        text = json.dumps(self.literal(node, "response data") or {})
 
-    call = body[0].value
-    if not isinstance(call, ast.Call) or not refers_to(handler, call.func, Response):
-        raise error(body[0], "handler must return a direct call to another's Response")
+        # Splitting on a captured group puts the param indexes at odd positions.
+        pieces = re.split(f'"{PARAM_MARK}(\\d+)"', text)
+        return [
+            {"param": self.param_names[int(piece)]} if i % 2 else {"lit": piece}
+            for i, piece in enumerate(pieces)
+            if piece
+        ]
 
-    options = {keyword.arg: keyword.value for keyword in call.keywords}
-    if len(call.args) != 1 or not options.keys() <= {"status", "headers"}:
-        raise error(call, "expected Response(<data>, status=..., headers=...)")
-
-    data = literal(call.args[0], "response data")
-    status = Status.HTTP_200_OK
-    headers = [["content-type", "application/json"]]
-
-    if "status" in options:
-        node = options["status"]
-        if isinstance(node, ast.Attribute) and refers_to(handler, node.value, Status):
+    def status(self, node) -> int:
+        if isinstance(node, ast.Attribute) and refers_to(self.handler, node.value, Status):
             status = getattr(Status, node.attr, None)
         else:
-            status = literal(node, "status")
+            status = self.literal(node, "status")
         if type(status) is not int or not 200 <= status <= 599:
-            raise error(node, "status must be Status.X or an integer from 200 to 599")
+            raise self.error(node, "status must be Status.X or an integer from 200 to 599")
+        return status
 
-    if "headers" in options:
-        node = options["headers"]
-        extra = literal(node, "headers")
-        if not isinstance(extra, dict):
-            raise error(node, "headers must be a literal dict")
-        for key, value in extra.items():
+    def headers(self, node) -> list:
+        headers = self.literal(node, "headers")
+        if not isinstance(headers, dict):
+            raise self.error(node, "headers must be a literal dict")
+
+        for key, value in headers.items():
             if not isinstance(key, str) or not HEADER_NAME.fullmatch(key):
-                raise error(node, f"invalid header name {key!r}")
+                raise self.error(node, f"invalid header name {key!r}")
             if key.lower() in SERVER_HEADERS:
-                raise error(node, f"header {key!r} is set by the server")
+                raise self.error(node, f"header {key!r} is set by the server")
             if not str(value).isprintable():
-                raise error(node, f"invalid value for header {key!r}")
-            headers.append([key, str(value)])
+                raise self.error(node, f"invalid value for header {key!r}")
+        return [[key, str(value)] for key, value in headers.items()]
 
-    return {"status": status, "headers": headers, "body": json.dumps(data or {})}
+
+class ParamMarker(ast.NodeTransformer):
+    """Replaces each req.params["name"] value with a marker string."""
+
+    def __init__(self, compiler: HandlerCompiler) -> None:
+        self.compiler = compiler
+
+    def visit_Subscript(self, node):
+        name = self.compiler.param_name(node)
+        if name is None:
+            return node
+        mark = f"{PARAM_MARK}{self.compiler.param_names.index(name)}"
+        return ast.copy_location(ast.Constant(mark), node)
+
+    def visit_Dict(self, node):
+        node.values = [self.visit(value) for value in node.values]
+        return node
+
+
+def response(status: int, body: list, headers: list = []) -> dict:
+    return {"return": {
+        "status": status,
+        "headers": [["content-type", "application/json"], *headers],
+        "body": body,
+    }}
+
+
+def always_returns(code: list) -> bool:
+    return bool(code) and "return" in code[-1]
 
 
 def find_function(handler):
