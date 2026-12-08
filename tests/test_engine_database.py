@@ -434,3 +434,25 @@ def test_bad_settings_stop_the_server(monkeypatch, url, pool, message):
 
     with pytest.raises(ValueError, match=message):
         another_engine.serve(json.dumps(IR), "127.0.0.1", free_port())
+
+
+def test_shutdown_under_load_answers_every_request(start):
+    engine = start(pool=4)
+
+    def request_until_closed(path):
+        with Client(engine.port) as client:
+            while True:
+                status, headers, _ = client.request(get(path))
+                if status != 200 or "connection" in headers:
+                    return status, headers.get("connection")
+
+    with Client(engine.port) as idle, ThreadPoolExecutor(16) as threads:
+        idle.request(get("/hello"))
+        clients = [threads.submit(request_until_closed, path) for path in ["/hello", "/one/1", "/sleep"] * 4]
+        time.sleep(0.7)
+        begin = time.monotonic()
+        engine.process.terminate()
+        assert idle.is_closed()
+        assert {client.result() for client in clients} == {(200, "close")}
+        engine.process.wait(timeout=5)
+        assert time.monotonic() - begin < 2.5

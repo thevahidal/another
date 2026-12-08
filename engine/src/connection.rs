@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::Notify;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::clock::{Clock, Date};
@@ -15,6 +16,7 @@ use crate::router::Router;
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const STOP_DELAY: Duration = Duration::from_millis(100);
 const LINGER_TIMEOUT: Duration = Duration::from_secs(2);
 const OUTPUT_SIZE: usize = 16 * 1024;
 /// Larger buffers are given back after a request.
@@ -22,12 +24,36 @@ const MAX_KEPT: usize = 64 * 1024;
 
 /// What all connections of one worker share.
 pub struct Context {
-    pub router: Arc<Router>,
-    pub clock: Clock,
+    router: Arc<Router>,
+    clock: Clock,
     /// Present when some route has queries.
-    pub database: Option<Pool>,
-    /// Connections in the middle of a request, which a shutdown waits for.
-    pub busy: Cell<usize>,
+    database: Option<Pool>,
+    stopping: Cell<bool>,
+    stop: Notify,
+}
+
+impl Context {
+    pub fn new(router: Arc<Router>, database: Option<Pool>) -> Self {
+        Context {
+            router,
+            clock: Clock::new(),
+            database,
+            stopping: Cell::new(false),
+            stop: Notify::new(),
+        }
+    }
+
+    /// Makes every connection close after its current request.
+    pub fn stop(&self) {
+        self.stopping.set(true);
+        self.stop.notify_waiters();
+    }
+
+    async fn stopped(&self) {
+        if !self.stopping.get() {
+            self.stop.notified().await;
+        }
+    }
 }
 
 /// Serves requests until the client leaves, misbehaves or times out.
@@ -38,9 +64,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(stream: S, context: &Conte
         output: Vec::with_capacity(OUTPUT_SIZE),
         deadline: Instant::now(),
     };
-    context.busy.update(|busy| busy + 1);
     let _ = connection.run(context).await;
-    context.busy.update(|busy| busy - 1);
 }
 
 struct Connection<S> {
@@ -59,11 +83,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
 
         loop {
             if self.input.is_empty() {
-                self.deadline = Instant::now() + IDLE_TIMEOUT;
-                context.busy.update(|busy| busy - 1);
-                let result = self.read().await;
-                context.busy.update(|busy| busy + 1);
-                result?;
+                self.wait_for_request(context).await?;
                 self.deadline = Instant::now() + REQUEST_TIMEOUT;
             } else {
                 self.read().await?;
@@ -85,11 +105,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
 
                 http::decode_path(request.path, &mut scratch, &mut path);
                 let method = request.method;
-                let header = match (request.keep_alive, request.http10) {
-                    (false, _) => ConnectionHeader::Close,
-                    (true, true) => ConnectionHeader::KeepAlive,
-                    (true, false) => ConnectionHeader::Default,
-                };
+                let (keep_alive, http10) = (request.keep_alive, request.http10);
                 let body_len = request.body_len;
                 let expect_continue = request.expect_continue;
 
@@ -127,6 +143,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     }
                 };
 
+                let header = match (keep_alive && !context.stopping.get(), http10) {
+                    (false, _) => ConnectionHeader::Close,
+                    (true, true) => ConnectionHeader::KeepAlive,
+                    (true, false) => ConnectionHeader::Default,
+                };
                 self.send(response, &body, &date, header, method == Method::Head)
                     .await?;
                 for buffer in results.iter_mut().chain([&mut body]) {
@@ -145,6 +166,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 self.deadline = Instant::now() + REQUEST_TIMEOUT;
             }
         }
+    }
+
+    async fn wait_for_request(&mut self, context: &Context) -> io::Result<()> {
+        self.deadline = Instant::now() + IDLE_TIMEOUT;
+        tokio::select! {
+            biased;
+            result = self.read() => return result,
+            _ = context.stopped() => {}
+        }
+        // A request may already be on its way.
+        self.deadline = Instant::now() + STOP_DELAY;
+        self.read().await
     }
 
     /// Discards a body that has not fully arrived. Returns where it ends in `input`.
@@ -232,12 +265,7 @@ mod tests {
     async fn with_client<F: Future>(client: impl FnOnce(DuplexStream) -> F) -> F::Output {
         let ir = r#"{"version": 3, "routes": [{"method": "GET", "path": "/x", "queries": [], "code": [
             {"return": {"status": 200, "headers": [], "body": [{"lit": "hi"}]}}]}]}"#;
-        let context = Context {
-            router: Arc::new(Router::from_ir(ir).unwrap()),
-            clock: Clock::new(),
-            database: None,
-            busy: Cell::new(0),
-        };
+        let context = Context::new(Arc::new(Router::from_ir(ir).unwrap()), None);
         let (near, far) = duplex(64 * 1024);
         LocalSet::new()
             .run_until(async move {

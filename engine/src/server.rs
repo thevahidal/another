@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::io;
 use std::net::TcpStream;
 use std::rc::Rc;
@@ -13,7 +12,6 @@ use tokio::runtime::{Builder, LocalOptions, LocalRuntime};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep};
 
-use crate::clock::Clock;
 use crate::connection::{self, Context};
 use crate::database::{self, Pool, Settings};
 use crate::router::Router;
@@ -144,12 +142,8 @@ async fn work(
     database: Option<Settings>,
     open: Arc<AtomicUsize>,
 ) {
-    let context = Rc::new(Context {
-        database: database.map(|settings| Pool::new(settings, router.queries.len())),
-        router,
-        clock: Clock::new(),
-        busy: Cell::new(0),
-    });
+    let pool = database.map(|settings| Pool::new(settings, router.queries.len()));
+    let context = Rc::new(Context::new(router, pool));
 
     while let Some(stream) = receiver.recv().await {
         let context = context.clone();
@@ -162,8 +156,9 @@ async fn work(
         });
     }
 
+    context.stop();
     let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-    while context.busy.get() > 0 && Instant::now() < deadline {
+    while open.load(Relaxed) > 0 && Instant::now() < deadline {
         sleep(Duration::from_millis(10)).await;
     }
 }
