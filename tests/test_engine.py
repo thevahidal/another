@@ -64,6 +64,16 @@ IR = {
             when(param("a"), "!=", lit("caf\u00e9"), respond(lit('{"error": "No"}'), status=404)),
             respond(lit('{"b": '), param("b"), lit("}"), status=201),
         ),
+        handler(
+            "GET", "/nested/{a}/{b}",
+            when(
+                param("a"), "==", lit("1"),
+                when(param("b"), "!=", lit("1"), when(param("b"), "==", lit("2"), respond(lit('"inner"')))),
+                when(lit(""), "==", lit("x"), respond(lit('"never"'))),
+            ),
+            when(param("b"), "==", lit("3"), respond(lit('"after"'))),
+            respond(lit('"end"')),
+        ),
     ],
 }
 
@@ -178,6 +188,11 @@ def test_routing(client, method, target, status, body):
     ("/pairs/%78/x", 200, '"same"'),
     ("/pairs/%FF/%FE", 200, '"same"'),
     ("/pairs/x/y", 404, '{"error": "No"}'),
+    ("/nested/1/2", 200, '"inner"'),
+    ("/nested/1/3", 200, '"after"'),
+    ("/nested/1/1", 200, '"end"'),
+    ("/nested/2/2", 200, '"end"'),
+    ("/nested/2/3", 200, '"after"'),
     ("/pairs/caf%C3%A9/%22", 201, '{"b": "\\""}'),
 ])
 def test_compiled_branches(client, path, status, body):
@@ -353,3 +368,42 @@ def test_port_in_use():
     with socket.create_server(("127.0.0.1", 0)) as taken:
         with pytest.raises(OSError):
             another_engine.serve(json.dumps(IR), "127.0.0.1", taken.getsockname()[1])
+
+
+@pytest.mark.parametrize("code", [
+    """
+try:
+    another_engine.serve(ir, "127.0.0.1", taken.getsockname()[1])
+except OSError:
+    pass
+""",
+    """
+threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()
+another_engine.serve(ir, "127.0.0.1", port)
+""",
+    """
+for stop in (signal.SIGTERM, signal.SIGINT, signal.SIGTERM):
+    threading.Timer(0.3, os.kill, (os.getpid(), stop)).start()
+    another_engine.serve(ir, "127.0.0.1", port)
+""",
+], ids=["failed bind", "clean stop", "served again"])
+def test_signal_handlers_are_restored(code):
+    setup = f"""
+import os, signal, socket, threading, time, another_engine
+ir = '{{"version": 2, "routes": []}}'
+port = {free_port()}
+taken = socket.create_server(("127.0.0.1", 0))
+before = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+"""
+    check = """
+assert before == (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+assert signal.set_wakeup_fd(-1) == -1
+print("returned", flush=True)
+os.kill(os.getpid(), signal.SIGTERM)
+time.sleep(1)
+print("SIGTERM was ignored")
+"""
+    process = subprocess.run([sys.executable, "-c", setup + code + check], capture_output=True, text=True, timeout=20)
+
+    assert (process.stdout, process.stderr) == ("returned\n", "")
+    assert process.returncode == -signal.SIGTERM

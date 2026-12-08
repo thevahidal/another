@@ -99,6 +99,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 if header == ConnectionHeader::Close {
                     return self.close().await;
                 }
+                self.deadline = Instant::now() + REQUEST_TIMEOUT;
             }
 
             self.flush().await?;
@@ -230,6 +231,22 @@ mod tests {
             }
             assert_eq!(stream.read(&mut [0; 16]).await.unwrap(), 0);
             assert!(start.elapsed() < REQUEST_TIMEOUT + Duration::from_secs(10));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_pipelined_request_has_its_own_deadline() {
+        with_client(|mut stream| async move {
+            let half = b"GET /x HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\n1";
+            stream.write_all(half).await.unwrap();
+            for _ in 0..2 * REQUEST_TIMEOUT.as_secs() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                stream.write_all(&[b"2", &half[..]].concat()).await.unwrap();
+                let mut response = [0; 256];
+                let length = stream.read(&mut response).await.unwrap();
+                assert!(response[..length].ends_with(b"\r\n\r\nhi"));
+            }
         })
         .await;
     }
