@@ -9,6 +9,10 @@ name = "another_engine"
 crate-type = ["cdylib"]
 
 [dependencies]
+cranelift = "0.138"
+cranelift-jit = "0.138"
+cranelift-module = "0.138"
+cranelift-native = "0.138"
 httpdate = "1"
 memchr = "2"
 pyo3 = { version = "0.30", features = ["abi3-py310"] }
@@ -21,5 +25,5 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "signal",
 tokio = { version = "1", features = ["test-util"] }
 
 [profile.release]
-lto = "fat"
+lto = "thin"
 codegen-units = 1

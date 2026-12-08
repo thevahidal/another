@@ -1,3 +1,5 @@
+use std::io::Write;
+
 use crate::clock::Date;
 use crate::http::{is_header_value, is_token};
 
@@ -10,14 +12,19 @@ pub enum Connection {
     Close,
 }
 
-/// A response built at startup, where only the date and connection headers vary.
+/// The part of a response known at startup.
 pub struct Response {
     head: Box<[u8]>,
-    pub body: Box<[u8]>,
+    /// `None` when the handler writes the body for each request.
+    pub body: Option<Box<[u8]>>,
 }
 
 impl Response {
-    pub fn new(status: u16, headers: &[(String, String)], body: &str) -> Result<Self, String> {
+    pub fn new(
+        status: u16,
+        headers: &[(String, String)],
+        body: Option<&str>,
+    ) -> Result<Self, String> {
         if !(200..=999).contains(&status) {
             return Err(format!("invalid response status {status}"));
         }
@@ -39,29 +46,40 @@ impl Response {
 
         // These statuses never have a body, so sending one would corrupt keep-alive.
         let body = if matches!(status, 204 | 205 | 304) {
-            ""
+            Some("")
         } else {
             body
         };
-        if !matches!(status, 204 | 304) {
+        if let Some(body) = body
+            && !matches!(status, 204 | 304)
+        {
             head += &format!("content-length: {}\r\n", body.len());
         }
-        head += "date: ";
 
         Ok(Response {
             head: head.into_bytes().into(),
-            body: body.as_bytes().into(),
+            body: body.map(|body| body.as_bytes().into()),
         })
     }
 
     pub fn error(status: u16) -> Self {
         let headers = [("content-type".to_string(), "application/json".to_string())];
         let body = format!("{{\"error\": \"{}\"}}", reason(status));
-        Response::new(status, &headers, &body).expect("error responses are valid")
+        Response::new(status, &headers, Some(&body)).expect("error responses are valid")
     }
 
-    pub fn write_head(&self, output: &mut Vec<u8>, date: &Date, connection: Connection) {
+    pub fn write_head(
+        &self,
+        output: &mut Vec<u8>,
+        body_len: usize,
+        date: &Date,
+        connection: Connection,
+    ) {
         output.extend_from_slice(&self.head);
+        if self.body.is_none() {
+            let _ = write!(output, "content-length: {body_len}\r\n");
+        }
+        output.extend_from_slice(b"date: ");
         output.extend_from_slice(date);
         output.extend_from_slice(match connection {
             Connection::Default => b"\r\n\r\n",
@@ -113,9 +131,9 @@ mod tests {
 
     #[test]
     fn builds_the_head() {
-        let response = Response::new(200, &header("x-a", "b"), "{}").unwrap();
+        let response = Response::new(200, &header("x-a", "b"), Some("{}")).unwrap();
         let mut output = Vec::new();
-        response.write_head(&mut output, &[b'D'; 29], Connection::Close);
+        response.write_head(&mut output, 2, &[b'D'; 29], Connection::Close);
         let expected = format!(
             "HTTP/1.1 200 OK\r\nx-a: b\r\ncontent-length: 2\r\ndate: {}\r\nconnection: close\r\n\r\n",
             "D".repeat(29)
@@ -125,16 +143,16 @@ mod tests {
 
     #[test]
     fn no_content_has_no_body_or_length() {
-        let response = Response::new(204, &[], "{}").unwrap();
-        assert!(response.body.is_empty());
-        assert_eq!(&*response.head, b"HTTP/1.1 204 No Content\r\ndate: ");
+        let response = Response::new(204, &[], Some("{}")).unwrap();
+        assert_eq!(&*response.head, b"HTTP/1.1 204 No Content\r\n");
+        assert!(response.body.unwrap().is_empty());
     }
 
     #[test]
     fn rejects_invalid_input() {
-        assert!(Response::new(101, &[], "").is_err());
-        assert!(Response::new(200, &header("bad name", "a"), "").is_err());
-        assert!(Response::new(200, &header("x", "a\r\ny: b"), "").is_err());
-        assert!(Response::new(200, &header("Content-Length", "5"), "").is_err());
+        assert!(Response::new(101, &[], Some("")).is_err());
+        assert!(Response::new(200, &header("bad name", "a"), Some("")).is_err());
+        assert!(Response::new(200, &header("x", "a\r\ny: b"), Some("")).is_err());
+        assert!(Response::new(200, &header("Content-Length", "5"), Some("")).is_err());
     }
 }

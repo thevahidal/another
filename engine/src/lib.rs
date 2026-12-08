@@ -1,6 +1,9 @@
 mod clock;
+mod compiler;
 mod connection;
 mod http;
+mod ir;
+mod json;
 mod response;
 mod router;
 mod server;

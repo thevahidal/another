@@ -1,4 +1,5 @@
 import json
+import random
 import re
 import signal
 import socket
@@ -6,6 +7,7 @@ import subprocess
 import sys
 import time
 from email.utils import parsedate_to_datetime
+from urllib.parse import unquote
 
 import pytest
 
@@ -15,12 +17,32 @@ JSON = [["content-type", "application/json"]]
 BIG_BODY = json.dumps("x" * 100_000)
 
 
-def route(method, path, body, status=200, headers=JSON):
-    return {"method": method, "path": path, "response": {"status": status, "headers": headers, "body": body}}
+def respond(*body, status=200, headers=JSON):
+    return {"return": {"status": status, "headers": headers, "body": body}}
+
+
+def when(left, op, right, *then):
+    return {"if": {"left": left, "op": op, "right": right, "then": then}}
+
+
+def lit(text):
+    return {"lit": text}
+
+
+def param(name):
+    return {"param": name}
+
+
+def handler(method, path, *code):
+    return {"method": method, "path": path, "code": code}
+
+
+def route(method, path, body, **options):
+    return handler(method, path, respond(lit(body), **options))
 
 
 IR = {
-    "version": 1,
+    "version": 2,
     "routes": [
         route("GET", "/hello", '{"a": 1}'),
         route("HEAD", "/hello", '{"a": 1}'),
@@ -32,6 +54,16 @@ IR = {
         route("GET", "/big", BIG_BODY),
         route("GET", "/cached", '{"a": 1}', status=304),
         route("GET", "/headers", "{}", headers=JSON + [["X-Version", "1"], ["Content-Type", "text/plain"]]),
+        handler("GET", "/echo/{text}", respond(param("text"))),
+        handler("HEAD", "/echo/{text}", respond(param("text"))),
+        handler("DELETE", "/echo/{text}", respond(param("text"), status=204)),
+        handler("GET", "/repeat/{text}", respond(lit("["), *[param("text"), lit(", ")] * 50, lit("0]"))),
+        handler(
+            "GET", "/pairs/{a}/{b}",
+            when(param("a"), "==", param("b"), respond(lit('"same"'))),
+            when(param("a"), "!=", lit("caf\u00e9"), respond(lit('{"error": "No"}'), status=404)),
+            respond(lit('{"b": '), param("b"), lit("}"), status=201),
+        ),
     ],
 }
 
@@ -139,6 +171,53 @@ def test_routing(client, method, target, status, body):
     response = client.request(f"{method} {target} HTTP/1.1\r\nHost: a\r\n\r\n".encode())
 
     assert (response[0], response[2]) == (status, body)
+
+
+@pytest.mark.parametrize("path, status, body", [
+    ("/pairs/x/x", 200, '"same"'),
+    ("/pairs/%78/x", 200, '"same"'),
+    ("/pairs/%FF/%FE", 200, '"same"'),
+    ("/pairs/x/y", 404, '{"error": "No"}'),
+    ("/pairs/caf%C3%A9/%22", 201, '{"b": "\\""}'),
+])
+def test_compiled_branches(client, path, status, body):
+    response = client.request(f"GET {path} HTTP/1.1\r\nHost: a\r\n\r\n".encode())
+
+    assert (response[0], response[2]) == (status, body)
+
+
+def test_params_are_written_like_json_dumps(client):
+    generator = random.Random(0)
+    pieces = [f"%{byte:02X}" for byte in range(256) if byte != ord("/")]
+    pieces += [f"%{byte:02x}" for byte in "\u00e9\u20ac\U0001f600\ufffd".encode()]
+    pieces += ["a", "~", '"', "\\", "+", "%", "%zz", "%E2%82%AC", "%F0%9F%98%80", "%ED%A0%80", "%F0%9F"]
+
+    for _ in range(5000):
+        raw = "".join(generator.choices(pieces, k=generator.randint(1, 12)))
+        if "/" in unquote(raw):
+            continue
+        status, _, body = client.request(f"GET /echo/{raw} HTTP/1.1\r\nHost: a\r\n\r\n".encode())
+        assert (status, body) == (200, json.dumps(unquote(raw))), raw
+
+
+def test_written_body_is_left_out_of_head_and_no_content(client):
+    client.send(b"HEAD /echo/abc HTTP/1.1\r\nHost: a\r\n\r\n")
+    status, headers, _ = client.receive(head_only=True)
+    assert (status, headers["content-length"]) == (200, "5")
+
+    status, headers, _ = client.request(b"DELETE /echo/abc HTTP/1.1\r\nHost: a\r\n\r\n")
+    assert status == 204
+    assert "content-length" not in headers
+
+    assert client.request(GET_HELLO)[2] == '{"a": 1}'
+
+
+def test_large_written_bodies(client):
+    raw = "%01" * 5000
+    client.send(f"GET /repeat/{raw} HTTP/1.1\r\nHost: a\r\n\r\n".encode() * 3)
+
+    for _ in range(3):
+        assert json.loads(client.receive()[2]) == ["\x01" * 5000] * 50 + [0]
 
 
 def test_headers_are_sent_as_given(client):
@@ -258,10 +337,19 @@ def test_shutdown_finishes_a_started_request():
         assert process.communicate(timeout=3)[0] == "stopped\n"
 
 
-def test_startup_errors():
-    with pytest.raises(ValueError, match="version"):
-        another_engine.serve('{"version": 9, "routes": []}', "127.0.0.1", 0)
+@pytest.mark.parametrize("ir, message", [
+    ("{", "invalid IR"),
+    (json.dumps({"version": 1, "routes": []}), "version"),
+    (json.dumps({"version": 2, "routes": [handler("GET", "/{a}", respond(param("b")))]}), "unknown param"),
+    (json.dumps({"version": 2, "routes": [handler("GET", "/")]}), "must end in a return"),
+    (json.dumps({"version": 2, "routes": [route("GET", "/", "\ud800")]}), "invalid IR"),
+])
+def test_invalid_ir(ir, message):
+    with pytest.raises(ValueError, match=message):
+        another_engine.serve(ir, "127.0.0.1", 0)
 
+
+def test_port_in_use():
     with socket.create_server(("127.0.0.1", 0)) as taken:
         with pytest.raises(OSError):
             another_engine.serve(json.dumps(IR), "127.0.0.1", taken.getsockname()[1])
