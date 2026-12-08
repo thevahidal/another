@@ -30,6 +30,8 @@ INSERT INTO users VALUES
 CREATE TABLE odd (id uuid, price numeric);
 CREATE TABLE changing (id int, value int);
 INSERT INTO changing VALUES (1, 7);
+CREATE ROLE limited LOGIN CONNECTION LIMIT 1;
+GRANT SELECT ON users TO limited;
 """
 
 USERS = [
@@ -143,8 +145,9 @@ def get(path):
 
 
 class Engine:
-    def __init__(self, database, pool=2):
-        env = CLEAN_ENV | {"DATABASE_URL": database.url, "DATABASE_POOL": str(pool)}
+    def __init__(self, database, pool=2, role="test"):
+        url = database.url.replace("test@", f"{role}@")
+        env = CLEAN_ENV | {"DATABASE_URL": url, "DATABASE_POOL": str(pool)}
         self.process, self.port = start_engine(workers=1, ir=IR, env=env)
 
     def get(self, path):
@@ -301,6 +304,18 @@ def test_queries_share_the_only_connection(start):
     with ThreadPoolExecutor(20) as threads:
         answers = list(threads.map(engine.get, [f"/text/{n}" for n in range(500)]))
     assert answers == [(200, json.dumps({"v": str(n)})) for n in range(500)]
+
+
+def test_role_with_one_connection(start):
+    engine = start(pool=2, role="limited")
+
+    begin = time.monotonic()
+    for _ in range(5):
+        assert engine.get("/users/1")[0] == 200
+    assert time.monotonic() - begin < 0.9
+    with ThreadPoolExecutor(8) as threads:
+        answers = list(threads.map(engine.get, ["/users/1"] * 100))
+    assert {status for status, _ in answers} == {200}
 
 
 def test_slow_query_is_a_logged_500(database, start):

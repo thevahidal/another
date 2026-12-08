@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::pin::pin;
 use std::time::Duration;
@@ -20,6 +20,8 @@ use crate::response::Response;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(1);
 const RETRY_DELAY: Duration = Duration::from_millis(50);
+/// How long to make do with fewer connections after Postgres refused one.
+const EXTRA_RETRY_DELAY: Duration = Duration::from_secs(10);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Postgres enforces the query timeout, so this only passes when it stops answering.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(6);
@@ -123,6 +125,8 @@ pub struct Pool {
     query_count: usize,
     idle: RefCell<Vec<Connection>>,
     permits: Semaphore,
+    /// When an extra connection may be opened again.
+    extra_after: Cell<Instant>,
 }
 
 /// A connection that one request has to itself.
@@ -136,6 +140,7 @@ impl Pool {
         Pool {
             permits: Semaphore::new(settings.pool_size),
             idle: RefCell::default(),
+            extra_after: Cell::new(Instant::now()),
             settings,
             query_count,
         }
@@ -178,45 +183,75 @@ impl Pool {
     /// Waits for one connection and adds free ones, up to `wanted`.
     async fn lease(&self, wanted: usize) -> Option<Vec<Lease<'_>>> {
         let deadline = Instant::now() + ACCEPT_TIMEOUT;
-        let mut permit = timeout_at(deadline, self.permits.acquire())
+        let permit = timeout_at(deadline, self.permits.acquire())
             .await
             .ok()?
             .ok()?;
         let mut leases = Vec::with_capacity(wanted.min(self.settings.pool_size));
-        loop {
+        leases.push(Lease {
+            connection: self.connection(deadline).await?,
+            _permit: permit,
+        });
+        // Waiting for a permit while holding a connection could deadlock.
+        while leases.len() < wanted
+            && let Ok(permit) = self.permits.try_acquire()
+            && let Some(connection) = self.extra_connection(deadline).await
+        {
             leases.push(Lease {
-                connection: self.connection(deadline).await?,
+                connection,
                 _permit: permit,
             });
-            if leases.len() == wanted {
-                return Some(leases);
-            }
-            // Waiting here while holding a connection could deadlock.
-            match self.permits.try_acquire() {
-                Ok(next) => permit = next,
-                Err(_) => return Some(leases),
-            }
         }
+        Some(leases)
     }
 
-    async fn connection(&self, deadline: Instant) -> Option<Connection> {
-        while let Some(connection) = self.idle.borrow_mut().pop() {
+    fn idle_connection(&self) -> Option<Connection> {
+        let mut idle = self.idle.borrow_mut();
+        while let Some(connection) = idle.pop() {
             if !connection.client.is_closed() {
                 return Some(connection);
             }
         }
-        let mut problem = "timed out".to_string();
-        while Instant::now() < deadline {
-            let open = Connection::open(&self.settings.config, self.query_count);
-            match timeout_at(deadline, open).await {
-                Ok(Ok(connection)) => return Some(connection),
-                Ok(Err(error)) => problem = describe(&error),
-                Err(_) => break,
-            }
-            sleep(RETRY_DELAY).await;
-        }
-        log("cannot connect to the database", &problem);
         None
+    }
+
+    async fn open(&self, deadline: Instant) -> Result<Connection, String> {
+        let open = Connection::open(&self.settings.config, self.query_count);
+        match timeout_at(deadline, open).await {
+            Ok(result) => result.map_err(|error| describe(&error)),
+            Err(_) => Err("timed out".to_string()),
+        }
+    }
+
+    /// Keeps trying until the deadline, because another request may finish meanwhile.
+    async fn connection(&self, deadline: Instant) -> Option<Connection> {
+        loop {
+            if let Some(connection) = self.idle_connection() {
+                return Some(connection);
+            }
+            match self.open(deadline).await {
+                Ok(connection) => return Some(connection),
+                Err(problem) if Instant::now() + RETRY_DELAY >= deadline => {
+                    log("cannot connect to the database", &problem);
+                    return None;
+                }
+                Err(_) => sleep(RETRY_DELAY).await,
+            }
+        }
+    }
+
+    async fn extra_connection(&self, deadline: Instant) -> Option<Connection> {
+        if let Some(connection) = self.idle_connection() {
+            return Some(connection);
+        }
+        if Instant::now() < self.extra_after.get() {
+            return None;
+        }
+        let connection = self.open(deadline).await;
+        if connection.is_err() {
+            self.extra_after.set(Instant::now() + EXTRA_RETRY_DELAY);
+        }
+        connection.ok()
     }
 }
 
