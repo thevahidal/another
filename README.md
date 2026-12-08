@@ -33,10 +33,11 @@ from another import Another, Status, Request, Response
 app = Another()
 
 @app.get("/hello")
-def hellow_another(req: Request):
+def hello_another(req: Request, first_name: str, last_name: str | None = None):
     return Response({
         "message": "Hello!",
-        "extra": req.query
+        "first_name": first_name,
+        "last_name": last_name
     }, status=Status.HTTP_200_OK)
 ```
 
@@ -45,6 +46,8 @@ And then run the server:
 ```bash
 uvicorn main:app
 ```
+
+The same app also runs on the [native engine](#native-engine).
 
 Now open this link [localhost:8000/hello?first_name=Mads&last_name=Mikkelsen](http://localhost:8000/hello?first_name=Mads&last_name=Mikkelsen) in your browser.
 
@@ -82,6 +85,8 @@ def create_post(req: Request, id: int, body: NewPost, draft: bool = False):
 - A default makes a query parameter or body field optional.
 
 A missing or wrong value returns `422`, such as `{"error": "path.id: expected int"}`. Malformed JSON returns `400`.
+
+On an ASGI server, handlers can also read `req.query`, `req.body` and `req.headers` directly.
 
 ## Middleware
 
@@ -125,7 +130,7 @@ client = TestClient(app)
 response = client.get("/hello", query={"first_name": "Mads"})
 
 assert response.status_code == 200
-assert response.json() == {"message": "Hello!", "extra": {"first_name": "Mads"}}
+assert response.json() == {"message": "Hello!", "first_name": "Mads", "last_name": None}
 ```
 
 ## Native engine
@@ -146,25 +151,11 @@ uv sync --extra native
 
 ### Run
 
-Save this as `main.py`:
-
-```python
-from another import Another, HTTPException, Response
-
-app = Another()
-
-@app.get("/hello/{name}")
-def hello(req, name: str, loud: bool = False):
-    if name == "nobody":
-        raise HTTPException(404, "Nobody is here")
-    if loud:
-        return Response({"message": "HELLO!", "name": name})
-    return Response({"message": "Hello!", "name": name})
-```
+With the `main.py` from [Usage](#usage):
 
 ```bash
 python -m another run main:app
-curl "localhost:8000/hello/Mads?loud=true"
+curl "localhost:8000/hello?first_name=Mads&last_name=Mikkelsen"
 ```
 
 Options are `--host` (127.0.0.1), `--port` (8000) and `--workers` (one per core).
@@ -182,11 +173,11 @@ A handler is a plain `def` with an optional docstring, then:
 
 `data` is made of literals, inputs, `req.params["name"]` and whole query results. Status, headers and error messages must be constants.
 
-Everything else is an error at startup, including middleware, `async def`, other variables, function calls, f-strings, loops, arithmetic, `<` and `>`, and reading `req.query`, `req.body` or `req.headers`. The first example in this README uses `req.query`, so it runs on an ASGI server but not on the engine:
+Everything else is an error at startup, including middleware, `async def`, other variables, function calls, f-strings, loops, arithmetic, `<` and `>`, and reading `req.query`, `req.body` or `req.headers`. The error says where the problem is and, for common cases, what to write instead:
 
 ```text
 Cannot compile main:app
-/path/to/main.py:8: response data must be a literal that JSON can represent
+/path/to/main.py:8: req.query cannot be compiled: add a typed argument to the handler, like `page: int = 1`
 ```
 
 ### Database
@@ -194,7 +185,7 @@ Cannot compile main:app
 `db` reads from Postgres. Set `DATABASE_URL` before starting the server.
 
 ```python
-from another import db
+from another import HTTPException, db
 
 @app.get("/users/{id}")
 def get_user(req, id: int):
