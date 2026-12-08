@@ -21,3 +21,12 @@ Fast and efficient on real workloads, not on hello world.
 9. Background jobs
 
 The write-ahead log is designed from the start to be what replicas receive.
+
+## Agent native
+
+Agents should be able to write, inspect and operate an app. No language model on the request path.
+
+1. `another describe`: routes, inputs, errors and queries as one machine-readable file
+2. `another check`: compile errors as JSON, with what to write instead
+3. Routes served as MCP tools; writes only when explicitly allowed
+4. Replay and explain a failed request
