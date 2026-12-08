@@ -1,0 +1,35 @@
+# Benchmark
+
+Load tests `bench/app.py` with [oha](https://github.com/hatoo/oha) on uvicorn (baseline) and on the native engine, with equal worker counts.
+
+From the repo root (the native side needs `another_engine` installed in the environment):
+
+```bash
+uv run --with 'uvicorn[standard]' python bench/run.py
+uv run --with 'uvicorn[standard]' python bench/run.py --only baseline
+```
+
+`--with 'uvicorn[standard]'` gives the baseline uvloop and httptools. Without it uvicorn is much slower; the first output line shows which are in use.
+
+## Database scenario
+
+```bash
+uv run --with 'uvicorn[standard]' --with asyncpg python bench/run.py --db
+```
+
+Starts a temporary Postgres on a free port (from `PG_BIN`, default `/opt/homebrew/opt/postgresql@17/bin`), seeds 10,000 users with 10 posts each (`schema.sql`), and requests random users. `db_app.py` runs on the engine and `db_baseline.py` is the same handler with asyncpg: same queries, sent concurrently, same pool size per worker. The baseline skips asyncpg's reset query on release, so it makes no extra round trips.
+
+Options: `--db`, `--pool` (2), `--only baseline|native`, `--workers` (4), `--connections` (64), `--rate` (5000, with `--db` 2000), `--duration` (10), `--warmup` (2), `--port` (8765).
+
+## Metrics
+
+Each path is run twice: `max` (as fast as possible) and `fixed` (`--rate` requests/sec, the same for both servers).
+
+- `req/s`: responses per second; on a `fixed` row, lower than `--rate` means the server did not keep up.
+- `p50 ms` / `p99 ms`: half / 99% of requests finished within this time; compare latency on the `fixed` rows.
+- `cpu us/req`: CPU microseconds used by all server processes, divided by the number of responses.
+- `pg us/req` (`--db` only): CPU microseconds used by Postgres per response.
+- `peak RSS`: highest memory summed over all server processes, sampled during the runs (shared pages count once per process).
+- `non-2xx` / `errors`: responses with another status / requests that got no response.
+
+The machine has 8 cores and the load generator shares them with the server, so compare the two sides on the same run rather than reading the numbers as either server's maximum.

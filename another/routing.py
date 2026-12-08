@@ -1,6 +1,7 @@
 import re
 
-from .exceptions import HTTPException
+from .exceptions import HTTPException, error_at
+from .inputs import InputError, Inputs
 from .status import Status
 
 PARAM_PATTERN = re.compile(r"\{(\w+)\}")
@@ -19,7 +20,7 @@ def compile_path(path: str):
         last_end = match.end()
 
     parts.append(re.escape(path[last_end:]))
-    regex = re.compile("^" + "".join(parts) + "$")
+    regex = re.compile("".join(parts))
     return regex, param_names
 
 
@@ -29,9 +30,13 @@ class Route():
         self.path = path
         self.handler = handler
         self.regex, self.param_names = compile_path(path)
+        try:
+            self.inputs = Inputs(handler, self.param_names)
+        except InputError as e:
+            raise error_at(handler, str(e)) from None
 
     def match(self, path: str):
-        result = self.regex.match(path)
+        result = self.regex.fullmatch(path)
         if result is None:
             return None
         return result.groupdict()
@@ -54,7 +59,7 @@ class Router():
 
             path_matched = True
             if route.method == method:
-                return route.handler, params
+                return route, params
 
         if path_matched:
             raise HTTPException(Status.HTTP_405_METHOD_NOT_ALLOWED, "Method Not Allowed")
