@@ -63,8 +63,12 @@ impl Response {
     }
 
     pub fn error(status: u16) -> Self {
+        Response::error_message(status, reason(status))
+    }
+
+    pub fn error_message(status: u16, message: &str) -> Self {
         let headers = [("content-type".to_string(), "application/json".to_string())];
-        let body = format!("{{\"error\": \"{}\"}}", reason(status));
+        let body = format!("{{\"error\": \"{message}\"}}");
         Response::new(status, &headers, Some(&body)).expect("error responses are valid")
     }
 

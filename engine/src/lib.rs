@@ -1,6 +1,7 @@
 mod clock;
 mod compiler;
 mod connection;
+mod database;
 mod http;
 mod ir;
 mod json;
@@ -17,9 +18,12 @@ use pyo3::prelude::*;
 #[pyfunction]
 #[pyo3(signature = (ir, host, port, workers = 0))]
 fn serve(py: Python<'_>, ir: &str, host: &str, port: u16, workers: usize) -> PyResult<()> {
-    let router = router::Router::from_ir(ir).map_err(PyValueError::new_err)?;
+    let mut router = router::Router::from_ir(ir).map_err(PyValueError::new_err)?;
+    let database = py
+        .detach(|| server::check_database(&mut router))
+        .map_err(PyValueError::new_err)?;
     with_signals(py, |signals| {
-        py.detach(|| server::run(router, host, port, workers, signals))
+        py.detach(|| server::run(router, database, host, port, workers, signals))
     })
 }
 

@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use memchr::memchr;
 
 pub const MAX_HEAD: usize = 16 * 1024;
@@ -236,27 +234,32 @@ pub fn is_header_value(value: &[u8]) -> bool {
     })
 }
 
-/// Percent-decodes `path`, using `scratch` only when there is something to decode.
-/// Invalid UTF-8 becomes U+FFFD, as in Python's `unquote`.
-pub fn decode_path<'a>(path: &'a [u8], scratch: &'a mut Vec<u8>) -> Cow<'a, str> {
-    if memchr(b'%', path).is_none() {
-        return String::from_utf8_lossy(path);
-    }
+/// Percent-decodes `path` into `text`. Invalid UTF-8 becomes U+FFFD, as in Python's `unquote`.
+pub fn decode_path(path: &[u8], scratch: &mut Vec<u8>, text: &mut String) {
     scratch.clear();
     let mut rest = path;
-    while let Some((&byte, after)) = rest.split_first() {
-        if byte == b'%'
-            && let [high, low, after_escape @ ..] = after
+    while let Some(escape) = memchr(b'%', rest) {
+        scratch.extend_from_slice(&rest[..escape]);
+        rest = &rest[escape..];
+        if let [_, high, low, after @ ..] = rest
             && let (Some(high), Some(low)) = (hex_digit(*high), hex_digit(*low))
         {
             scratch.push(high << 4 | low);
-            rest = after_escape;
-        } else {
-            scratch.push(byte);
             rest = after;
+        } else {
+            scratch.push(b'%');
+            rest = &rest[1..];
         }
     }
-    String::from_utf8_lossy(scratch)
+    scratch.extend_from_slice(rest);
+
+    text.clear();
+    for chunk in scratch.utf8_chunks() {
+        text.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            text.push(char::REPLACEMENT_CHARACTER);
+        }
+    }
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -409,7 +412,9 @@ mod tests {
             (b"/%ED%A0%80", "/\u{fffd}\u{fffd}\u{fffd}"),
         ];
         for (path, expected) in cases {
-            assert_eq!(decode_path(path, &mut Vec::new()), expected);
+            let mut text = "old".to_string();
+            decode_path(path, &mut Vec::new(), &mut text);
+            assert_eq!(text, expected);
         }
     }
 }
