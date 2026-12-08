@@ -141,7 +141,7 @@ New body part: `{"query": 0}`.
 - Tests start a throwaway Postgres with `initdb` in a temp directory (`/opt/homebrew/opt/postgresql@17/bin`)
   on a free port, and skip if there is none. Never use a server that is already running.
 
-# Step 4: typed input (proposal)
+# Step 4: typed input
 
 Adds to step 3. IR version 4.
 
@@ -186,7 +186,7 @@ An input is written `id` or `body.title`, and can be used as:
 - Path and query `int` is `-?[0-9]+` and fits in 64 bits. `bool` is `true` or `false`. `str` is any text.
 - The query string is read like `parse_qsl(query, keep_blank_values=True)`; the last value wins.
 - JSON values are never converted: `"1"`, `1.0` and `true` are not an `int`. `null` needs `T | None`.
-- A body that is empty, or whose `content-type` does not contain `application/json`, counts as `{}`.
+- A body that is empty, or whose `content-type` does not contain `application/json` (lowercase), counts as `{}`.
 - Unknown JSON fields are ignored, and the last duplicate wins.
 - A JSON string with a lone surrogate is not a `str`.
 
@@ -197,7 +197,7 @@ then path, query and body inputs, each in declared order.
 
 | Problem | Response |
 |---|---|
-| Malformed JSON, including `NaN` and `Infinity` | 400 `{"error": "Invalid JSON body"}` |
+| Malformed JSON, including `NaN` and `Infinity` (handlers with a body input only) | 400 `{"error": "Invalid JSON body"}` |
 | JSON body is not an object | 422 `{"error": "body: expected object"}` |
 | Missing value | 422 `{"error": "query.page: required"}` |
 | Wrong type or out of range | 422 `{"error": "body.title: expected str"}` |
@@ -218,7 +218,7 @@ A route gains `inputs`, in the order they are checked (the list may be empty, at
 ]
 ```
 
-- `{"input": 0}` is a new operand, query argument and body part.
+- `{"input": 0}` is a new operand, query argument and body part. Literal query arguments are still strings.
 - An operand `lit` may now be a string, an integer or a boolean. Both sides of an `if` have the same type,
   but a nullable input may be null, which equals only null.
 - `is_none` becomes `{"query": 0}` or `{"input": 4}` instead of a number.
@@ -229,10 +229,15 @@ A route gains `inputs`, in the order they are checked (the list may be empty, at
 - An `input` body part is written as `json.dumps` would. If the whole response data is one input that is
   `null`, `false`, `0` or `""`, the body is `{}`.
 - A `str` query argument is converted from text as in step 3. An `int` needs an int2, int4 or int8 parameter
-  and a `bool` needs bool, checked at startup. Null is NULL. An `int` too large for its column is
-  400 `{"error": "Invalid parameter"}`.
+  and a `bool` needs bool, checked at startup. Null is NULL.
+- An argument that does not convert is `{"error": "Invalid parameter"}`: 422 if it came from an input,
+  otherwise 400 as in step 3.
 
 ## Python framework
 
 It follows the same rules, so `TestClient` works for typed handlers without queries and the compiler can be
 tested against it. The signature is read in one new module, `another/inputs.py`, used by both.
+
+## Open
+
+- Queries in one handler do not share a transaction, so a handler with two writes can save only one of them.

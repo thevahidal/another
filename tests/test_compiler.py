@@ -42,9 +42,11 @@ def build_app():
     return app
 
 
-def run_ir(route, params):
+def run_ir(route, params, inputs=()):
     """Evaluates a compiled route the way the engine does."""
     def text(operand):
+        if "input" in operand:
+            return inputs[operand["input"]]
         return params[operand["param"]] if "param" in operand else operand["lit"]
 
     results = [
@@ -54,20 +56,22 @@ def run_ir(route, params):
 
     def is_true(test):
         if "is_none" in test:
-            return (results[test["is_none"]] is None) != test["negate"]
+            value = test["is_none"]
+            result = results[value["query"]] if "query" in value else text(value)
+            return (result is None) != test["negate"]
         return (text(test["left"]) == text(test["right"])) == (test["op"] == "==")
 
     def write(part):
         if "query" in part:
             return json.dumps(results[part["query"]])
-        return json.dumps(params[part["param"]]) if "param" in part else part["lit"]
+        return part["lit"] if "lit" in part else json.dumps(text(part))
 
     def run(code):
         for statement in code:
             if "return" in statement:
                 result = statement["return"]
                 body = "".join(write(part) for part in result["body"])
-                if body in ("null", "[]"):
+                if body in ("null", "[]", "false", "0", '""'):
                     body = "{}"
                 return result["status"], dict(result["headers"]), body.encode()
 
@@ -99,7 +103,7 @@ def compile_one(handler, path="/"):
 def test_ir_shape_and_route_order():
     ir = json.loads(compile_app(build_app()))
 
-    assert ir["version"] == 3
+    assert ir["version"] == 4
     assert [(r["method"], r["path"]) for r in ir["routes"]] == [
         ("GET", "/"), ("POST", "/users/{id}"), ("GET", "/empty"), ("GET", "/text"),
     ]
@@ -538,16 +542,16 @@ def rejected_handlers():
         (unreachable_statement, "never run"),
         (only_docstring, "every path"),
         (plain_dict, "direct call"),
-        (no_argument, "one argument"),
+        (no_argument, "first argument"),
         (unknown_param, "no parameter 'nope'"),
         (unknown_param_in_condition, "no parameter 'nope'"),
         (param_as_key, "literal"),
         (param_in_header, "literal"),
         (param_in_f_string, "literal"),
-        (other_params, "literal"),
+        (other_params, "type hint"),
         (missing_return, "every path"),
         (after_complete_if, "never run"),
-        (int_comparison, "string literal"),
+        (int_comparison, "cannot compare str with int"),
         (chained_comparison, "single"),
         (less_than, "single"),
         (truthy_condition, "single"),
@@ -562,7 +566,7 @@ def rejected_handlers():
         (dynamic_sql, "can be assigned"),
         (surrogate_sql, "Unicode"),
         (int_argument, "string literal"),
-        (query_as_argument, "string literal"),
+        (query_as_argument, "expected an input"),
         (keyword_argument, "can be assigned"),
         (unknown_param_in_query, "no parameter 'nope'"),
         (reused_name, "already used"),
@@ -571,7 +575,7 @@ def rejected_handlers():
         (shadowed_db, "can be assigned"),
         (all_is_none, "never None"),
         (param_is_none, "is None"),
-        (query_equals, "string literal"),
+        (query_equals, "expected an input"),
         (query_field, "literal"),
         (query_as_key, "literal"),
         (unpacked_query, "literal"),
@@ -651,7 +655,7 @@ def test_step_3_contract_example():
         {"sql": "SELECT title FROM posts WHERE user_id = $1", "mode": "all", "args": [{"lit": "7"}]},
     ]
     assert route["code"] == [
-        {"if": {"is_none": 0, "negate": False, "then": [
+        {"if": {"is_none": {"query": 0}, "negate": False, "then": [
             {"return": {"status": 404, "headers": headers, "body": [{"lit": '{"error": "User not found"}'}]}},
         ]}},
         {"return": {"status": 200, "headers": headers, "body": [
