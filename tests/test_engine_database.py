@@ -14,7 +14,7 @@ pytest.importorskip("another_engine")
 import another_engine
 from test_engine import Client, free_port, handler, lit, param, respond, route, start_engine
 
-POSTGRES = Path("/opt/homebrew/opt/postgresql@17/bin")
+POSTGRES = Path(os.environ.get("PG_BIN", "/opt/homebrew/opt/postgresql@17/bin"))
 if not (POSTGRES / "initdb").exists():
     pytest.skip("Postgres 17 is not installed", allow_module_level=True)
 
