@@ -44,3 +44,13 @@ def test_known_path_wrong_method_returns_405():
     response = client.post("/users/42")
 
     assert response.status_code == Status.HTTP_405_METHOD_NOT_ALLOWED
+
+
+def test_trailing_newline_does_not_match():
+    app = Another()
+
+    @app.get("/hello")
+    def hello(req: Request):
+        return Response({})
+
+    assert TestClient(app).get("/hello\n").status_code == Status.HTTP_404_NOT_FOUND
