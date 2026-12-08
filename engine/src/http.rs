@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use memchr::memchr;
 
 pub const MAX_HEAD: usize = 16 * 1024;
@@ -235,9 +237,10 @@ pub fn is_header_value(value: &[u8]) -> bool {
 }
 
 /// Percent-decodes `path`, using `scratch` only when there is something to decode.
-pub fn decode_path<'a>(path: &'a [u8], scratch: &'a mut Vec<u8>) -> &'a [u8] {
+/// Invalid UTF-8 becomes U+FFFD, as in Python's `unquote`.
+pub fn decode_path<'a>(path: &'a [u8], scratch: &'a mut Vec<u8>) -> Cow<'a, str> {
     if memchr(b'%', path).is_none() {
-        return path;
+        return String::from_utf8_lossy(path);
     }
     scratch.clear();
     let mut rest = path;
@@ -253,7 +256,7 @@ pub fn decode_path<'a>(path: &'a [u8], scratch: &'a mut Vec<u8>) -> &'a [u8] {
             rest = after;
         }
     }
-    scratch
+    String::from_utf8_lossy(scratch)
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -395,12 +398,15 @@ mod tests {
 
     #[test]
     fn decodes_paths() {
-        let cases: [(&[u8], &[u8]); 5] = [
-            (b"/plain", b"/plain"),
-            (b"/a%20b%2Fc", b"/a b/c"),
-            (b"/%C3%a9", "/\u{e9}".as_bytes()),
-            (b"/%zz%", b"/%zz%"),
-            (b"/%2525", b"/%25"),
+        let cases: [(&[u8], &str); 8] = [
+            (b"/plain", "/plain"),
+            (b"/a%20b%2Fc", "/a b/c"),
+            (b"/%C3%a9", "/\u{e9}"),
+            (b"/%zz%", "/%zz%"),
+            (b"/%2525", "/%25"),
+            (b"/%FFa", "/\u{fffd}a"),
+            (b"/%E2%82a", "/\u{fffd}a"),
+            (b"/%ED%A0%80", "/\u{fffd}\u{fffd}\u{fffd}"),
         ];
         for (path, expected) in cases {
             assert_eq!(decode_path(path, &mut Vec::new()), expected);

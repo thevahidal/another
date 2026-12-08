@@ -47,6 +47,7 @@ struct Connection<S> {
 impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     async fn run(&mut self, context: &Context) -> io::Result<()> {
         let mut scratch = Vec::new();
+        let mut body = Vec::new();
 
         loop {
             if self.input.is_empty() {
@@ -68,14 +69,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     Ok(None) => break,
                     Err(status) => {
                         let response = Response::error(status);
-                        self.send(&response, &date, ConnectionHeader::Close, false)
+                        self.send(&response, &[], &date, ConnectionHeader::Close, false)
                             .await?;
                         return self.close().await;
                     }
                 };
 
                 let path = http::decode_path(request.path, &mut scratch);
-                let response = context.router.find(request.method, path);
+                body.clear();
+                let response = context.router.handle(request.method, &path, &mut body);
                 let head_only = request.method == Method::Head;
                 let header = match (request.keep_alive, request.http10) {
                     (false, _) => ConnectionHeader::Close,
@@ -93,7 +95,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     date = context.clock.date();
                 }
 
-                self.send(response, &date, header, head_only).await?;
+                self.send(response, &body, &date, header, head_only).await?;
                 if header == ConnectionHeader::Close {
                     return self.close().await;
                 }
@@ -142,12 +144,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     async fn send(
         &mut self,
         response: &Response,
+        written_body: &[u8],
         date: &Date,
         header: ConnectionHeader,
         head_only: bool,
     ) -> io::Result<()> {
-        let body: &[u8] = if head_only { &[] } else { &response.body };
-        response.write_head(&mut self.output, date, header);
+        let body = response.body.as_deref().unwrap_or(written_body);
+        response.write_head(&mut self.output, body.len(), date, header);
+        let body = if head_only { &[] } else { body };
         if self.output.len() + body.len() <= OUTPUT_SIZE {
             self.output.extend_from_slice(body);
             return Ok(());
@@ -188,8 +192,8 @@ mod tests {
 
     /// Runs `client` against a connection, on a clock that skips ahead when idle.
     async fn with_client<F: Future>(client: impl FnOnce(DuplexStream) -> F) -> F::Output {
-        let ir = r#"{"version": 1, "routes": [
-            {"method": "GET", "path": "/x", "response": {"status": 200, "headers": [], "body": "hi"}}]}"#;
+        let ir = r#"{"version": 2, "routes": [{"method": "GET", "path": "/x", "code": [
+            {"return": {"status": 200, "headers": [], "body": [{"lit": "hi"}]}}]}]}"#;
         let context = Context {
             router: Arc::new(Router::from_ir(ir).unwrap()),
             clock: Clock::new(),
