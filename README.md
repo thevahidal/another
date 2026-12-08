@@ -1,6 +1,11 @@
 # another
 
-**Write Python. Serve without it.**
+**We had Django.<br>
+We had Flask.<br>
+We had FastAPI.<br>
+And now, another.**
+
+Nobody asked. Here it is anyway.
 
 "Another" Python backend framework. It reads your handlers once, compiles them to machine code and answers requests from a Rust server. If a handler can't be compiled, the server doesn't start and tells you the file and line.
 

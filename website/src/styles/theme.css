@@ -5,10 +5,11 @@
   --font-display: 'Bricolage Grotesque Variable', var(--__sl-font);
 
   --sl-hue-blue: 222;
+  --brand: #ff5a1f;
   --python: #86a9ff;
-  --rust: #ff8a5c;
+  --rust: var(--brand);
   --panel: #131b2b;
-  --mark: #ff8a5c26;
+  --mark: #ff5a1f26;
 
   --sl-color-white: #f3f6fc;
   --sl-color-gray-1: #dfe5f1;
@@ -19,8 +20,8 @@
   --sl-color-gray-6: #172032;
   --sl-color-black: #0d1320;
   --sl-color-accent-low: #3b1c12;
-  --sl-color-accent: #d9481c;
-  --sl-color-accent-high: #ff9c74;
+  --sl-color-accent: var(--brand);
+  --sl-color-accent-high: var(--brand);
   --sl-color-bg-nav: var(--sl-color-black);
   --sl-color-bg-sidebar: var(--sl-color-black);
   --sl-color-hairline: var(--sl-color-gray-5);
@@ -29,9 +30,10 @@
 
 :root[data-theme='light'] {
   --python: #2456c9;
-  --rust: #bd3d12;
+  /* The brand orange is too light for small text here. */
+  --rust: #bf3a08;
   --panel: #ffffff;
-  --mark: #bd3d121f;
+  --mark: #ff5a1f1f;
 
   --sl-color-white: #101a30;
   --sl-color-gray-1: #1c2842;
@@ -43,7 +45,7 @@
   --sl-color-gray-7: #eef2f8;
   --sl-color-black: #f6f8fc;
   --sl-color-accent-low: #ffe1d5;
-  --sl-color-accent: #bd3d12;
+  --sl-color-accent: var(--rust);
   --sl-color-accent-high: #6f230a;
   --sl-color-bg-nav: var(--sl-color-black);
   --sl-color-hairline: var(--sl-color-gray-5);
@@ -87,6 +89,12 @@ code, pre {
   font-size: clamp(1.9rem, 4vw, 2.75rem);
   line-height: 1.1;
   max-width: 20ch;
+}
+
+[data-has-hero] .sl-link-button.primary {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #0d1320;
 }
 
 [data-has-hero] .sl-markdown-content > p {

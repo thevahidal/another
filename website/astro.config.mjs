@@ -9,7 +9,7 @@ export default defineConfig({
     starlight({
       title: 'another',
       description: 'A Python backend framework whose handlers are compiled to machine code and served by Rust.',
-      logo: { src: './src/assets/logo.svg' },
+      logo: { light: './src/assets/logo-light.svg', dark: './src/assets/logo-dark.svg', alt: '' },
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/thevahidal/another' }],
       editLink: { baseUrl: 'https://github.com/thevahidal/another/edit/main/website/' },
       customCss: [
