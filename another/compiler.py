@@ -17,6 +17,7 @@ from .status import Status
 HEADER_NAME = re.compile(r"[\w!#$%&'*+.^`|~-]+", re.ASCII)
 SERVER_HEADERS = {"connection", "content-length", "date", "transfer-encoding"}
 MAX_PARAMS = 16  # Same as MAX_PARAMS in engine/src/compiler.rs.
+MAX_QUERIES = 16  # The engine's limit for one handler.
 MAX_NESTED_IFS = 32  # The engine rejects JSON nested 128 levels deep; each `if` adds 3.
 VALUE_MARK = uuid4().hex
 
@@ -128,6 +129,8 @@ class HandlerCompiler:
             case _:
                 raise self.error(node, 'only `name = db.one("SQL", ...)` or `name = db.all("SQL", ...)` can be assigned')
 
+        if len(self.queries) == MAX_QUERIES:
+            raise self.error(node, f"more than {MAX_QUERIES} queries")
         if name == self.request_name() or name in self.query_names:
             raise self.error(node, f"name {name!r} is already used")
         if not is_valid_unicode(sql):

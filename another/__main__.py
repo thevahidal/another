@@ -31,7 +31,10 @@ def main() -> None:
 
     import another_engine
 
-    another_engine.serve(ir, args.host, args.port, args.workers)
+    try:
+        another_engine.serve(ir, args.host, args.port, args.workers)
+    except ValueError as e:
+        sys.exit(f"Cannot serve {args.app}\n{e}")
 
 
 if __name__ == "__main__":
