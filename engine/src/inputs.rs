@@ -8,6 +8,8 @@ use crate::scalar::{Kind, Literal, Scalar};
 
 pub const MAX_PARAMS: usize = 16;
 pub const MAX_INPUTS: usize = 32;
+/// The Python framework refuses longer integers in the path and query.
+const MAX_INT_TEXT: usize = 4000;
 
 /// The path params as text, followed by the typed inputs.
 pub type Scalars<'a> = [Scalar<'a>; MAX_PARAMS + MAX_INPUTS];
@@ -143,7 +145,7 @@ pub fn read<'a>(
 
 fn parse_text(scalar: Scalar, kind: Kind) -> Option<Scalar> {
     match (kind, scalar) {
-        (Kind::Int, Scalar::Text(text)) if !text.starts_with('+') => {
+        (Kind::Int, Scalar::Text(text)) if !text.starts_with('+') && text.len() <= MAX_INT_TEXT => {
             text.parse().ok().map(Scalar::Int)
         }
         (Kind::Bool, Scalar::Text("true")) => Some(Scalar::Bool(true)),

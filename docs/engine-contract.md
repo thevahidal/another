@@ -183,7 +183,7 @@ An input is written `id` or `body.title`, and can be used as:
 
 ## Reading values
 
-- Path and query `int` is `-?[0-9]+` and fits in 64 bits. `bool` is `true` or `false`. `str` is any text.
+- Path and query `int` is `-?[0-9]+`, at most 4000 characters, and fits in 64 bits. `bool` is `true` or `false`. `str` is any text.
 - The query string is read like `parse_qsl(query, keep_blank_values=True)`; the last value wins.
 - JSON values are never converted: `"1"`, `1.0` and `true` are not an `int`. `null` needs `T | None`.
 - A body that is empty, or whose `content-type` does not contain `application/json` (lowercase), counts as `{}`.

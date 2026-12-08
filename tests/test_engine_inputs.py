@@ -82,6 +82,12 @@ def test_invalid_int_text(client, value):
     assert check(client, "GET", "/search/x", query=f"q=a&page={quote(value)}") == (422, {"error": "query.page: expected int"})
 
 
+def test_long_int_text(client):
+    for value, status in [("0" * 3999 + "1", 200), ("0" * 4000 + "1", 422), ("-" + "0" * 3999 + "1", 422)]:
+        assert check(client, "GET", "/search/x", query=f"q=a&page={value}")[0] == status
+        assert check(client, "POST", f"/users/{value}/posts", b'{"title": "a"}')[0] == (201 if status == 200 else 422)
+
+
 @cases(test_inputs.test_invalid_bool_text)
 def test_invalid_bool_text(client, value):
     assert check(client, "GET", "/search/x", query=f"q=a&exact={value}") == (422, {"error": "query.exact: expected bool"})
