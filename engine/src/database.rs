@@ -9,6 +9,7 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::task::JoinHandle;
 use tokio::time::error::Elapsed;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
+use tokio_postgres::error::{DbError, Severity};
 use tokio_postgres::types::Type;
 use tokio_postgres::{Client, Config, NoTls, Row, Statement};
 
@@ -100,7 +101,7 @@ pub async fn check(queries: &mut [Query]) -> Result<Settings, String> {
 }
 
 async fn check_query(connection: &Connection, query: &mut Query) -> Result<(), String> {
-    let prepared = Prepared::new(&connection.client, &query.sql).await?;
+    let prepared = Prepared::new(connection, &query.sql).await?;
     let types = prepared.statement.params();
     if types.len() != query.args.len() {
         return Err(format!(
@@ -222,7 +223,7 @@ impl Pool {
     fn idle_connection(&self) -> Option<Connection> {
         let mut idle = self.idle.borrow_mut();
         while let Some(connection) = idle.pop() {
-            if !connection.client.is_closed() {
+            if !connection.is_closed() {
                 return Some(connection);
             }
         }
@@ -296,7 +297,8 @@ async fn execute(
     let mut failed = Vec::new();
     while let Some((index, outcome)) = timeout(ANSWER_TIMEOUT, running.next()).await? {
         if let Err(error) = outcome {
-            log(&queries[index].route, &describe(&error));
+            let connection = &leases[index % count].connection;
+            log(&queries[index].route, &connection.failed(&error));
             failed.push(index);
         }
     }
@@ -312,6 +314,8 @@ async fn execute(
 struct Connection {
     client: Client,
     task: JoinHandle<()>,
+    /// Postgres reports a fatal error before it closes the socket.
+    ended: Cell<bool>,
     /// By query id, prepared on first use.
     prepared: Vec<Option<Prepared>>,
 }
@@ -324,6 +328,7 @@ impl Connection {
             task: tokio::task::spawn_local(async move {
                 let _ = connection.await;
             }),
+            ended: Cell::new(false),
             prepared: (0..query_count).map(|_| None).collect(),
         };
         let setup = format!("SET statement_timeout = {}", QUERY_TIMEOUT.as_millis());
@@ -331,9 +336,22 @@ impl Connection {
         Ok(connection)
     }
 
+    fn is_closed(&self) -> bool {
+        self.ended.get() || self.client.is_closed()
+    }
+
+    /// Describes the error, noting whether it ends the connection.
+    fn failed(&self, error: &tokio_postgres::Error) -> String {
+        let severity = error.as_db_error().and_then(DbError::parsed_severity);
+        if matches!(severity, Some(Severity::Fatal | Severity::Panic)) {
+            self.ended.set(true);
+        }
+        describe(error)
+    }
+
     async fn prepare(&mut self, query: &Query) -> Result<(), String> {
         if self.prepared[query.id].is_none() {
-            self.prepared[query.id] = Some(Prepared::new(&self.client, &query.sql).await?);
+            self.prepared[query.id] = Some(Prepared::new(self, &query.sql).await?);
         }
         Ok(())
     }
@@ -384,8 +402,9 @@ struct Prepared {
 }
 
 impl Prepared {
-    async fn new(client: &Client, sql: &str) -> Result<Self, String> {
-        let statement = client.prepare(sql).await.map_err(|e| describe(&e))?;
+    async fn new(connection: &Connection, sql: &str) -> Result<Self, String> {
+        let prepare = connection.client.prepare(sql).await;
+        let statement = prepare.map_err(|error| connection.failed(&error))?;
         let mut keys = Vec::new();
         for (index, column) in statement.columns().iter().enumerate() {
             let name = column.name();
