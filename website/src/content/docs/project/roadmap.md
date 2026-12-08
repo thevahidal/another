@@ -15,6 +15,8 @@ No one has to use this, but it should be significant. The goal is to contain wha
 
 Planned means it does not work yet. There are no dates.
 
+The way handlers are written will also be redesigned in 0.5, so code for 0.4 will need changes.
+
 ## Ideas for after 1.0
 
 - A built-in database: in memory, with a write-ahead log, transactions and indexes

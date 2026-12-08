@@ -5,6 +5,10 @@ description: The exact subset of Python the native engine accepts in a handler, 
 
 This page is about the [native engine](/another/project/how-it-works/). On an [ASGI server](/another/guides/asgi/) a handler can be any Python.
 
+:::caution[This will change]
+This page describes 0.4. The way handlers are written is being redesigned for 0.5, so expect to change your code.
+:::
+
 Only handlers are compiled. The rest of your module runs as normal Python, once, when the app is imported. But a handler can't use values from it, not even constants.
 
 ## The shape of a handler

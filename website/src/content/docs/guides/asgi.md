@@ -16,14 +16,14 @@ description: Run another on Uvicorn or Granian, where handlers can be any Python
 ## Install and run
 
 ```bash
-pip install "another[uvicorn]"
+pip install another uvicorn
 uvicorn main:app
 ```
 
 Or with Granian:
 
 ```bash
-pip install "another[granian]"
+pip install another granian
 granian --interface asgi main:app
 ```
 

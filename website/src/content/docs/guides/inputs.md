@@ -76,19 +76,4 @@ A body without `content-type: application/json` counts as `{}`, so required fiel
 
 ## Path parameters as text
 
-`req.params["name"]` is a path parameter without a check. It is always text:
-
-```python title="main.py"
-from another import Another, Response
-
-app = Another()
-
-@app.get("/tags/{name}")
-def get_tag(req):
-    return Response({"tag": req.params["name"]})
-```
-
-```console
-$ curl localhost:8000/tags/42
-{"tag": "42"}
-```
+`req.params["name"]` is a path parameter without a check. It is always text, so `/users/42` gives `"42"`.

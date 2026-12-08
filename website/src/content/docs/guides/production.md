@@ -4,7 +4,7 @@ description: Workers, database connections, timeouts, logs and stopping.
 ---
 
 :::caution
-This is an early version of a project made for fun. Read the [limits](/another/reference/limits/) first.
+This is an early version. Read the [limits](/another/reference/limits/) first.
 :::
 
 ```bash

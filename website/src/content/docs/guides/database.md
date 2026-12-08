@@ -36,23 +36,7 @@ The examples on this page use the tables from the [tutorial](/another/tutorial/f
 - One query can't use the result of another. Use a join or a subquery instead.
 - A result can only be used whole. To return fewer fields, select fewer columns.
 
-Instead of `author["name"]`, select only the name:
-
-```python title="main.py"
-from another import Another, Response, db
-
-app = Another()
-
-@app.get("/authors/{id}/name")
-def get_author_name(req, id: int):
-    author = db.one("SELECT name FROM authors WHERE id = $1", id)
-    return Response({"author": author})
-```
-
-```console
-$ curl localhost:8000/authors/1/name
-{"author": {"name": "Ada"}}
-```
+Instead of `author["name"]`, write `SELECT name FROM authors ...` and use `author`.
 
 ## Types
 

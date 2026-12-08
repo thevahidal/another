@@ -5,7 +5,7 @@ template: splash
 editUrl: false
 hero:
   title: Write Python. Serve without it.
-  tagline: Another reads your handlers once, compiles them to machine code and answers requests from a Rust server. It's a backend framework made for fun.
+  tagline: Another reads your handlers once, compiles them to machine code and answers requests from a Rust server.
   actions:
     - { text: Get started, link: /another/getting-started/ }
     - { text: See what compiles, link: /another/reference/python/, variant: secondary }
@@ -51,6 +51,6 @@ This was one run on a busy laptop, so read it as a direction, not a score. In la
 
 ## It's early, and it says so.
 
-Version 0.4 reads: routing, typed input and Postgres queries. There are no transactions, authentication, CORS or TLS yet. Check the [limits](/another/reference/limits/) before you depend on it and the [roadmap](/another/project/roadmap/) for what is planned.
+The way handlers are written will change in 0.5. Version 0.4 reads: routing, typed input and Postgres queries. There are no transactions, authentication, CORS or TLS yet. Check the [limits](/another/reference/limits/) before you depend on it and the [roadmap](/another/project/roadmap/) for what is planned.
 
 Need ordinary Python in a handler? The same framework runs on [any ASGI server](/another/guides/asgi/), where any Python works, though `db` does not.
