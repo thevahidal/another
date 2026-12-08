@@ -10,6 +10,7 @@ from uuid import uuid4
 from . import db
 from .another import Another
 from .exceptions import HTTPException
+from .inputs import InputError, is_valid_literal, is_valid_unicode
 from .response import Response
 from .routing import PARAM_PATTERN
 from .status import Status
@@ -46,7 +47,7 @@ def compile_app(app) -> str:
             raise error_at(route.handler, "handler is too long or too deeply nested") from None
         routes.append({"method": route.method, "path": route.path, **compiled})
 
-    return json.dumps({"version": 3, "routes": routes})
+    return json.dumps({"version": 4, "routes": routes})
 
 
 def error_at(target, reason: str) -> CompileError:
@@ -69,12 +70,9 @@ def check_path(route) -> None:
             raise error_at(route.handler, f"path {route.path!r}: a parameter must be a whole segment, like '/{{name}}'")
 
 
-def is_valid_unicode(text: str) -> bool:
-    return not any("\ud800" <= character <= "\udfff" for character in text)
-
-
 class HandlerCompiler:
     def __init__(self, route) -> None:
+        self.route = route
         self.handler = route.handler
         self.path = route.path
         self.param_names = route.param_names
@@ -90,10 +88,12 @@ class HandlerCompiler:
         if isinstance(function, ast.AsyncFunctionDef):
             raise error_at(handler, "async handlers are not supported")
 
+        if self.request_name() is None:
+            raise error_at(handler, "handler must accept the request as its first argument")
         try:
-            inspect.signature(handler, follow_wrapped=False).bind("request")
-        except TypeError:
-            raise error_at(handler, "handler must accept exactly one argument, the request") from None
+            self.inputs = self.route.inputs
+        except InputError as e:
+            raise error_at(handler, str(e)) from None
 
         body = function.body
         if ast.get_docstring(function) is not None:
@@ -106,7 +106,7 @@ class HandlerCompiler:
         code = self.block(body)
         if not always_returns(code):
             raise self.error(function.body[-1], "every path must end in `return` or `raise`")
-        return {"queries": self.queries, "code": code}
+        return {"inputs": [input_ir(item) for item in self.inputs.items], "queries": self.queries, "code": code}
 
     def error(self, node, reason: str) -> CompileError:
         return CompileError(self.handler.__code__.co_filename, node.lineno, reason)
@@ -131,12 +131,14 @@ class HandlerCompiler:
 
         if len(self.queries) == MAX_QUERIES:
             raise self.error(node, f"more than {MAX_QUERIES} queries")
-        if name == self.request_name() or name in self.query_names:
+        code = self.handler.__code__
+        arguments = code.co_varnames[:code.co_argcount + code.co_kwonlyargcount]
+        if name in arguments or name in self.query_names:
             raise self.error(node, f"name {name!r} is already used")
         if not is_valid_unicode(sql):
             raise self.error(node, "SQL is not valid Unicode")
 
-        self.queries.append({"sql": sql, "mode": mode, "args": [self.operand(arg) for arg in args]})
+        self.queries.append({"sql": sql, "mode": mode, "args": [self.query_argument(arg) for arg in args]})
         self.query_names.append(name)
 
     def block(self, statements, depth: int = 0) -> list:
@@ -174,32 +176,82 @@ class HandlerCompiler:
     def condition(self, node) -> tuple:
         """Returns the condition and its opposite."""
         match node:
-            case ast.Compare(ops=[ast.Eq() | ast.NotEq() as op], comparators=[right]):
-                sides = {"left": self.operand(node.left), "right": self.operand(right)}
-                equal, different = {**sides, "op": "=="}, {**sides, "op": "!="}
+            case ast.UnaryOp(op=ast.Not(), operand=flag) if self.input_type(flag) is bool:
+                equal, different = comparison(self.value(flag), {"lit": True})
+                return different, equal
+
+            case ast.Name() | ast.Attribute() if self.input_type(node) is bool:
+                return comparison(self.value(node), {"lit": True})
+
+            case ast.Compare(ops=[ast.Eq() | ast.NotEq() as op], comparators=[right_node]):
+                left, left_type = self.operand(node.left)
+                right, right_type = self.operand(right_node)
+                if left_type is not right_type:
+                    raise self.error(node, f"cannot compare {left_type.__name__} with {right_type.__name__}")
+                equal, different = comparison(left, right)
                 return (equal, different) if isinstance(op, ast.Eq) else (different, equal)
 
-            case ast.Compare(
-                left=ast.Name(id=name), ops=[ast.Is() | ast.IsNot() as op], comparators=[ast.Constant(value=None)],
-            ) if name in self.query_names:
-                index = self.query_names.index(name)
-                if self.queries[index]["mode"] != "one":
-                    raise self.error(node, f"{name!r} comes from db.all, which is never None")
-                negate = isinstance(op, ast.IsNot)
-                return {"is_none": index, "negate": negate}, {"is_none": index, "negate": not negate}
+            case ast.Compare(ops=[ast.Is() | ast.IsNot() as op], comparators=[ast.Constant(value=None)]):
+                value = self.value(node.left)
+                if value is not None and "param" not in value:
+                    if not self.can_be_none(value):
+                        raise self.error(node, "this value is never None")
+                    negate = isinstance(op, ast.IsNot)
+                    return {"is_none": value, "negate": negate}, {"is_none": value, "negate": not negate}
 
-        raise self.error(node, "condition must be a single `==` or `!=`, or `is None` on a db.one result")
+        raise self.error(node, "condition must be a single `==` or `!=`, a bool input, or `is None` on a db.one result or input")
 
-    def operand(self, node) -> dict:
-        name = self.param_name(node)
-        if name is not None:
-            return {"param": name}
+    def can_be_none(self, value: dict) -> bool:
+        if "query" in value:
+            return self.queries[value["query"]]["mode"] == "one"
+        return self.inputs.items[value["input"]].nullable
 
-        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
-            raise self.error(node, 'expected req.params["name"] or a string literal')
-        if not is_valid_unicode(node.value):
-            raise self.error(node, "string is not valid Unicode")
-        return {"lit": node.value}
+    def value(self, node):
+        """Returns the IR of a param, input or query result, or None for anything else."""
+        param = self.param_name(node)
+        if param is not None:
+            return {"param": param}
+
+        match node:
+            case ast.Name(id=name) if name in self.query_names:
+                return {"query": self.query_names.index(name)}
+            case ast.Name(id=name):
+                is_body = False
+            case ast.Attribute(value=ast.Name(id=body), attr=name) if body == self.inputs.body_name:
+                is_body = True
+            case _:
+                return None
+
+        for index, item in enumerate(self.inputs.items):
+            if item.name == name and (item.source == "body") == is_body:
+                return {"input": index}
+        return None
+
+    def input_type(self, node):
+        value = self.value(node)
+        return self.inputs.items[value["input"]].type if value and "input" in value else None
+
+    def operand(self, node) -> tuple:
+        """Returns the operand and its type."""
+        value = self.value(node)
+        if value is not None and "query" not in value:
+            return value, self.input_type(node) or str
+
+        try:
+            literal = ast.literal_eval(node)
+        except (TypeError, ValueError):
+            literal = None
+        if type(literal) not in (str, int, bool):
+            raise self.error(node, 'expected an input, req.params["name"] or a str, int or bool literal')
+        if not is_valid_literal(literal):
+            raise self.error(node, "string is not valid Unicode, or integer does not fit in 64 bits")
+        return {"lit": literal}, type(literal)
+
+    def query_argument(self, node) -> dict:
+        operand, _ = self.operand(node)
+        if "lit" in operand and not isinstance(operand["lit"], str):
+            raise self.error(node, 'a query argument must be an input, req.params["name"] or a string literal')
+        return operand
 
     def param_name(self, node):
         match node:
@@ -285,27 +337,38 @@ class HandlerCompiler:
 
 
 class ValueMarker(ast.NodeTransformer):
-    """Replaces each param and query result with a marker string."""
+    """Replaces each param, input and query result with a marker string."""
 
     def __init__(self, compiler: HandlerCompiler) -> None:
         self.compiler = compiler
         self.parts = []
 
-    def mark(self, node, part: dict):
+    def visit(self, node):
+        part = self.compiler.value(node)
+        if part is None:
+            return super().visit(node)
         self.parts.append(part)
         return ast.copy_location(ast.Constant(f"{VALUE_MARK}{len(self.parts) - 1}"), node)
-
-    def visit_Subscript(self, node):
-        name = self.compiler.param_name(node)
-        return node if name is None else self.mark(node, {"param": name})
-
-    def visit_Name(self, node):
-        names = self.compiler.query_names
-        return self.mark(node, {"query": names.index(node.id)}) if node.id in names else node
 
     def visit_Dict(self, node):
         node.values = [self.visit(value) for value in node.values]
         return node
+
+
+def input_ir(item) -> dict:
+    ir = {
+        "in": item.source,
+        "name": item.name,
+        "type": item.type.__name__,
+        "nullable": item.nullable,
+        "required": item.required,
+    }
+    return ir if item.required else {**ir, "default": item.default}
+
+
+def comparison(left: dict, right: dict) -> tuple:
+    sides = {"left": left, "right": right}
+    return {**sides, "op": "=="}, {**sides, "op": "!="}
 
 
 def response(status: int, body: list, headers: list = []) -> dict:

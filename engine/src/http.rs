@@ -1,4 +1,4 @@
-use memchr::memchr;
+use memchr::{memchr, memchr2, memmem};
 
 pub const MAX_HEAD: usize = 16 * 1024;
 pub const MAX_BODY: usize = 1024 * 1024;
@@ -44,10 +44,13 @@ impl Method {
 #[derive(Debug, PartialEq)]
 pub struct Request<'a> {
     pub method: Method,
-    /// Still percent-encoded, without the query string.
+    /// Still percent-encoded, like the query string.
     pub path: &'a [u8],
+    pub query: &'a [u8],
     pub head_len: usize,
     pub body_len: usize,
+    /// Whether the last `content-type` contains `application/json`.
+    pub is_json: bool,
     pub http10: bool,
     pub keep_alive: bool,
     pub expect_continue: bool,
@@ -70,13 +73,14 @@ fn parse_head(input: &[u8]) -> Result<Option<Request<'_>>, u16> {
     let Some(line) = next_line(&mut rest)? else {
         return Ok(None);
     };
-    let (method, path, http10) = parse_request_line(line)?;
+    let (method, (path, query), http10) = parse_request_line(line)?;
 
     let mut hosts = 0;
     let mut body_len = None;
     let mut close = false;
     let mut keep_alive = false;
     let mut expect_continue = false;
+    let mut is_json = false;
 
     loop {
         let Some(line) = next_line(&mut rest)? else {
@@ -99,6 +103,9 @@ fn parse_head(input: &[u8]) -> Result<Option<Request<'_>>, u16> {
                     keep_alive |= option.eq_ignore_ascii_case(b"keep-alive");
                 }
             }
+            12 if name.eq_ignore_ascii_case(b"content-type") => {
+                is_json = memmem::find(value, b"application/json").is_some();
+            }
             14 if name.eq_ignore_ascii_case(b"content-length") => {
                 if body_len.is_some() {
                     return Err(400);
@@ -117,8 +124,10 @@ fn parse_head(input: &[u8]) -> Result<Option<Request<'_>>, u16> {
     Ok(Some(Request {
         method,
         path,
+        query,
         head_len: input.len() - rest.len(),
         body_len: body_len.unwrap_or(0),
+        is_json,
         http10,
         keep_alive: !close && (keep_alive || !http10),
         expect_continue,
@@ -134,7 +143,9 @@ fn next_line<'a>(rest: &mut &'a [u8]) -> Result<Option<&'a [u8]>, u16> {
     Ok(Some(line))
 }
 
-fn parse_request_line(line: &[u8]) -> Result<(Method, &[u8], bool), u16> {
+type Target<'a> = (&'a [u8], &'a [u8]);
+
+fn parse_request_line(line: &[u8]) -> Result<(Method, Target<'_>, bool), u16> {
     let mut parts = line.split(|&byte| byte == b' ');
     let (Some(method), Some(target), Some(version), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
@@ -154,22 +165,23 @@ fn parse_request_line(line: &[u8]) -> Result<(Method, &[u8], bool), u16> {
         _ if version.starts_with(b"HTTP/") => return Err(505),
         _ => return Err(400),
     };
-    Ok((Method::from_bytes(method), parse_path(target)?, http10))
+    Ok((Method::from_bytes(method), parse_target(target)?, http10))
 }
 
-fn parse_path(target: &[u8]) -> Result<&[u8], u16> {
-    let path = if target.starts_with(b"/") || target == b"*" {
-        target
-    } else {
-        let after_scheme = strip_prefix_ignore_case(target, b"http://")
-            .or_else(|| strip_prefix_ignore_case(target, b"https://"))
-            .ok_or(400u16)?;
-        match after_scheme.iter().position(|byte| b"/?".contains(byte)) {
-            Some(start) if after_scheme[start] == b'/' => &after_scheme[start..],
-            _ => b"/",
-        }
+/// Splits the target into path and query string.
+fn parse_target(target: &[u8]) -> Result<Target<'_>, u16> {
+    let (path, query) = match memchr(b'?', target) {
+        Some(index) => (&target[..index], &target[index + 1..]),
+        None => (target, &b""[..]),
     };
-    Ok(&path[..memchr(b'?', path).unwrap_or(path.len())])
+    if path.starts_with(b"/") || path == b"*" {
+        return Ok((path, query));
+    }
+    let after_scheme = strip_prefix_ignore_case(path, b"http://")
+        .or_else(|| strip_prefix_ignore_case(path, b"https://"))
+        .ok_or(400u16)?;
+    let path = memchr(b'/', after_scheme).map_or(&b"/"[..], |start| &after_scheme[start..]);
+    Ok((path, query))
 }
 
 fn strip_prefix_ignore_case<'a>(text: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
@@ -234,26 +246,27 @@ pub fn is_header_value(value: &[u8]) -> bool {
     })
 }
 
-/// Percent-decodes `path` into `text`. Invalid UTF-8 becomes U+FFFD, as in Python's `unquote`.
-pub fn decode_path(path: &[u8], scratch: &mut Vec<u8>, text: &mut String) {
+/// Appends the percent-decoded `encoded` to `text`. Invalid UTF-8 becomes U+FFFD, as in
+/// Python's `unquote`.
+pub fn unquote(encoded: &[u8], plus_is_space: bool, scratch: &mut Vec<u8>, text: &mut String) {
     scratch.clear();
-    let mut rest = path;
-    while let Some(escape) = memchr(b'%', rest) {
-        scratch.extend_from_slice(&rest[..escape]);
-        rest = &rest[escape..];
-        if let [_, high, low, after @ ..] = rest
+    let plus = if plus_is_space { b'+' } else { b'%' };
+    let mut rest = encoded;
+    while let Some(index) = memchr2(b'%', plus, rest) {
+        scratch.extend_from_slice(&rest[..index]);
+        rest = &rest[index..];
+        if let [b'%', high, low, after @ ..] = rest
             && let (Some(high), Some(low)) = (hex_digit(*high), hex_digit(*low))
         {
             scratch.push(high << 4 | low);
             rest = after;
         } else {
-            scratch.push(b'%');
+            scratch.push(if rest[0] == b'+' { b' ' } else { b'%' });
             rest = &rest[1..];
         }
     }
     scratch.extend_from_slice(rest);
 
-    text.clear();
     for chunk in scratch.utf8_chunks() {
         text.push_str(chunk.valid());
         if !chunk.invalid().is_empty() {
@@ -284,8 +297,10 @@ mod tests {
         let expected = Request {
             method: Method::Post,
             path: b"/users/1",
+            query: b"x=/y",
             head_len: input.len() - 4,
             body_len: 12,
+            is_json: false,
             http10: false,
             keep_alive: true,
             expect_continue: false,
@@ -318,6 +333,21 @@ mod tests {
         for (version, header, expected) in cases {
             let input = format!("GET / {version}\r\nHost: a\r\n{header}\r\n");
             assert_eq!(complete(input.as_bytes()).keep_alive, expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn last_content_type_wins() {
+        let cases = [
+            ("Content-Type: text/plain; application/json\r\n", true),
+            ("content-type: Application/JSON\r\n", false),
+            (
+                "content-type: application/json\r\ncontent-type: a\r\n",
+                false,
+            ),
+        ];
+        for (headers, expected) in cases {
+            assert_eq!(complete(&with_headers(headers)).is_json, expected);
         }
     }
 
@@ -386,14 +416,14 @@ mod tests {
     #[test]
     fn accepts_absolute_targets() {
         let cases = [
-            ("http://a.b/users?x", "/users"),
-            ("HTTPS://a.b", "/"),
-            ("http://a.b?x=/y", "/"),
+            ("http://a.b/users?x", "/users", "x"),
+            ("HTTPS://a.b", "/", ""),
+            ("http://a.b?x=/y?z", "/", "x=/y?z"),
         ];
-        for (target, path) in cases {
+        for (target, path, query) in cases {
             assert_eq!(
-                parse_path(target.as_bytes()),
-                Ok(path.as_bytes()),
+                parse_target(target.as_bytes()),
+                Ok((path.as_bytes(), query.as_bytes())),
                 "{target}"
             );
         }
@@ -412,8 +442,8 @@ mod tests {
             (b"/%ED%A0%80", "/\u{fffd}\u{fffd}\u{fffd}"),
         ];
         for (path, expected) in cases {
-            let mut text = "old".to_string();
-            decode_path(path, &mut Vec::new(), &mut text);
+            let mut text = String::new();
+            unquote(path, false, &mut Vec::new(), &mut text);
             assert_eq!(text, expected);
         }
     }

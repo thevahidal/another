@@ -31,12 +31,13 @@ uv run pytest
 | Request body | 1 MiB |
 | Parameters in one path | 16 |
 | Queries in one handler | 16 |
+| Inputs of one handler | 32 |
 | Idle connection | 60 s |
 | Receiving and answering one request | 30 s |
 | Finishing open requests at shutdown | 5 s |
 
-Request bodies are read and discarded. Unlike the Python framework, the engine never validates
-request JSON, because handlers cannot read the body yet.
+Only handlers with a body input keep and check the request body. Others discard it. JSON may be
+nested as deeply as fits in the body, and an integer may have 4300 digits, as in Python.
 
 `Transfer-Encoding` is rejected with 501.
 

@@ -3,24 +3,22 @@ use cranelift::prelude::*;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
 
-use crate::ir::{Condition, Mode, Operator, Part, Query, Statement, Text};
-use crate::json;
+use crate::inputs::{MAX_PARAMS, Scalars};
+use crate::ir::{Condition, Mode, Nullable, Operand, Operator, Part, Query, Statement};
 use crate::response::Response;
+use crate::scalar::Scalar;
 
-pub const MAX_PARAMS: usize = 16;
 pub const MAX_QUERIES: usize = 16;
-
-pub type Params<'a> = [&'a str; MAX_PARAMS];
 
 /// The JSON of each query's result.
 pub type Results = [Vec<u8>; MAX_QUERIES];
 
 /// A compiled handler. It writes the body, unless that is constant, and returns
 /// the index of its response.
-pub type Handler = extern "C" fn(&Params<'_>, &Results, &mut Vec<u8>) -> u32;
+pub type Handler = extern "C" fn(&Scalars<'_>, &Results, &mut Vec<u8>) -> u32;
 
 // Machine code only passes these references along as addresses and never looks inside.
-extern "C" fn equal(left: &&str, right: &&str) -> bool {
+extern "C" fn equal(left: &Scalar, right: &Scalar) -> bool {
     left == right
 }
 
@@ -28,11 +26,15 @@ extern "C" fn write_literal(body: &mut Vec<u8>, text: &&str) {
     body.extend_from_slice(text.as_bytes());
 }
 
-extern "C" fn write_param(body: &mut Vec<u8>, text: &&str) {
-    json::write_string(body, text);
+extern "C" fn write_scalar(body: &mut Vec<u8>, scalar: &Scalar) {
+    scalar.write_json(body);
 }
 
-extern "C" fn is_none(result: &Vec<u8>) -> bool {
+extern "C" fn scalar_is_none(scalar: &Scalar) -> bool {
+    *scalar == Scalar::Null
+}
+
+extern "C" fn result_is_none(result: &Vec<u8>) -> bool {
     result == b"null"
 }
 
@@ -40,21 +42,36 @@ extern "C" fn write_result(body: &mut Vec<u8>, result: &Vec<u8>) {
     body.extend_from_slice(result);
 }
 
-/// For a result that is the whole body, where Python's `data or {}` applies.
+// For a value that is the whole body, where Python's `data or {}` applies.
+extern "C" fn write_scalar_or_empty(body: &mut Vec<u8>, scalar: &Scalar) {
+    if scalar.is_falsy() {
+        body.extend_from_slice(b"{}");
+    } else {
+        scalar.write_json(body);
+    }
+}
+
 extern "C" fn write_result_or_empty(body: &mut Vec<u8>, result: &Vec<u8>) {
     let is_empty = matches!(&result[..], b"null" | b"[]");
     body.extend_from_slice(if is_empty { b"{}" } else { result });
 }
 
+/// The functions above, as machine code refers to them.
+struct Helpers<T> {
+    equal: T,
+    write_literal: T,
+    write_scalar: T,
+    write_scalar_or_empty: T,
+    scalar_is_none: T,
+    write_result: T,
+    write_result_or_empty: T,
+    result_is_none: T,
+}
+
 /// Compiles handlers to machine code, collecting the responses they can return.
 pub struct Compiler {
     module: JITModule,
-    equal: FuncId,
-    write_literal: FuncId,
-    write_param: FuncId,
-    is_none: FuncId,
-    write_result: FuncId,
-    write_result_or_empty: FuncId,
+    helpers: Helpers<FuncId>,
     handlers: Vec<FuncId>,
     responses: Vec<Response>,
 }
@@ -66,10 +83,12 @@ impl Compiler {
             JITBuilder::with_flags(&flags, default_libcall_names()).map_err(to_string)?;
         builder.symbol("equal", equal as *const u8);
         builder.symbol("write_literal", write_literal as *const u8);
-        builder.symbol("write_param", write_param as *const u8);
-        builder.symbol("is_none", is_none as *const u8);
+        builder.symbol("write_scalar", write_scalar as *const u8);
+        builder.symbol("write_scalar_or_empty", write_scalar_or_empty as *const u8);
+        builder.symbol("scalar_is_none", scalar_is_none as *const u8);
         builder.symbol("write_result", write_result as *const u8);
         builder.symbol("write_result_or_empty", write_result_or_empty as *const u8);
+        builder.symbol("result_is_none", result_is_none as *const u8);
 
         let mut module = JITModule::new(builder);
         let mut import = |name, pointers, returns: Option<Type>| {
@@ -78,14 +97,19 @@ impl Compiler {
                 .declare_function(name, Linkage::Import, &signature)
                 .map_err(to_string)
         };
-        Ok(Compiler {
+        let helpers = Helpers {
             equal: import("equal", 2, Some(types::I8))?,
             write_literal: import("write_literal", 2, None)?,
-            write_param: import("write_param", 2, None)?,
-            is_none: import("is_none", 1, Some(types::I8))?,
+            write_scalar: import("write_scalar", 2, None)?,
+            write_scalar_or_empty: import("write_scalar_or_empty", 2, None)?,
+            scalar_is_none: import("scalar_is_none", 1, Some(types::I8))?,
             write_result: import("write_result", 2, None)?,
             write_result_or_empty: import("write_result_or_empty", 2, None)?,
+            result_is_none: import("result_is_none", 1, Some(types::I8))?,
+        };
+        Ok(Compiler {
             module,
+            helpers,
             handlers: Vec::new(),
             responses: Vec::new(),
         })
@@ -95,6 +119,7 @@ impl Compiler {
         &mut self,
         code: &[Statement],
         param_names: &[&str],
+        input_count: usize,
         queries: &[Query],
     ) -> Result<(), String> {
         if queries.len() > MAX_QUERIES {
@@ -109,27 +134,26 @@ impl Compiler {
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
 
+        let mut import = |id| self.module.declare_func_in_func(id, builder.func);
+        let helpers = Helpers {
+            equal: import(self.helpers.equal),
+            write_literal: import(self.helpers.write_literal),
+            write_scalar: import(self.helpers.write_scalar),
+            write_scalar_or_empty: import(self.helpers.write_scalar_or_empty),
+            scalar_is_none: import(self.helpers.scalar_is_none),
+            write_result: import(self.helpers.write_result),
+            write_result_or_empty: import(self.helpers.write_result_or_empty),
+            result_is_none: import(self.helpers.result_is_none),
+        };
         let mut function = FunctionCompiler {
-            params: builder.block_params(entry)[0],
+            scalars: builder.block_params(entry)[0],
             results: builder.block_params(entry)[1],
             body: builder.block_params(entry)[2],
             pointer: self.module.target_config().pointer_type(),
-            equal: self.module.declare_func_in_func(self.equal, builder.func),
-            write_literal: self
-                .module
-                .declare_func_in_func(self.write_literal, builder.func),
-            write_param: self
-                .module
-                .declare_func_in_func(self.write_param, builder.func),
-            is_none: self.module.declare_func_in_func(self.is_none, builder.func),
-            write_result: self
-                .module
-                .declare_func_in_func(self.write_result, builder.func),
-            write_result_or_empty: self
-                .module
-                .declare_func_in_func(self.write_result_or_empty, builder.func),
+            helpers,
             builder,
             param_names,
+            input_count,
             queries,
             responses: &mut self.responses,
         };
@@ -181,17 +205,13 @@ fn to_string(error: impl std::fmt::Display) -> String {
 
 struct FunctionCompiler<'a> {
     builder: FunctionBuilder<'a>,
-    params: Value,
+    scalars: Value,
     results: Value,
     body: Value,
     pointer: Type,
-    equal: FuncRef,
-    write_literal: FuncRef,
-    write_param: FuncRef,
-    is_none: FuncRef,
-    write_result: FuncRef,
-    write_result_or_empty: FuncRef,
+    helpers: Helpers<FuncRef>,
     param_names: &'a [&'a str],
+    input_count: usize,
     queries: &'a [Query],
     responses: &'a mut Vec<Response>,
 }
@@ -221,16 +241,24 @@ impl FunctionCompiler<'_> {
     fn branch(&mut self, condition: &Condition, then: &[Statement]) -> Result<(), String> {
         let (call, negate) = match condition {
             Condition::Compare { left, op, right } => {
-                let args = [self.address(left)?, self.address(right)?];
-                let call = self.builder.ins().call(self.equal, &args);
+                let args = [self.operand(left)?, self.operand(right)?];
+                let call = self.builder.ins().call(self.helpers.equal, &args);
                 (call, *op == Operator::NotEqual)
             }
             Condition::IsNone { is_none, negate } => {
-                let result = self.result_address(*is_none)?;
-                if self.queries[*is_none].mode != Mode::One {
-                    return Err(format!("query {is_none} is a list and never None"));
+                if let Nullable::Query(index) = is_none
+                    && self
+                        .queries
+                        .get(*index)
+                        .is_some_and(|q| q.mode == Mode::All)
+                {
+                    return Err(format!("query {index} is a list and never None"));
                 }
-                (self.builder.ins().call(self.is_none, &[result]), *negate)
+                let (is_none, value) = match is_none {
+                    Nullable::Input(index) => (self.helpers.scalar_is_none, self.input(*index)?),
+                    Nullable::Query(index) => (self.helpers.result_is_none, self.result(*index)?),
+                };
+                (self.builder.ins().call(is_none, &[value]), *negate)
             }
         };
         let holds = self.builder.inst_results(call)[0];
@@ -261,20 +289,28 @@ impl FunctionCompiler<'_> {
         let constant: Option<String> = body
             .iter()
             .map(|part| match part {
-                Part::Text(Text::Lit(text)) => Some(text.as_str()),
+                Part::Lit(text) => Some(text.as_str()),
                 _ => None,
             })
             .collect();
         let response = Response::new(status, headers, constant.as_deref())?;
 
         for part in body {
+            let is_whole_body = body.len() == 1;
             let (write, value) = match part {
-                Part::Text(text @ Text::Lit(_)) => (self.write_literal, self.address(text)?),
-                Part::Text(text @ Text::Param(_)) => (self.write_param, self.address(text)?),
-                Part::Query { query } if body.len() == 1 => {
-                    (self.write_result_or_empty, self.result_address(*query)?)
+                Part::Lit(text) => {
+                    let text: &'static str = text.clone().leak();
+                    (self.helpers.write_literal, self.constant(text))
                 }
-                Part::Query { query } => (self.write_result, self.result_address(*query)?),
+                Part::Param(name) => (self.helpers.write_scalar, self.param(name)?),
+                Part::Input(index) if is_whole_body => {
+                    (self.helpers.write_scalar_or_empty, self.input(*index)?)
+                }
+                Part::Input(index) => (self.helpers.write_scalar, self.input(*index)?),
+                Part::Query(index) if is_whole_body => {
+                    (self.helpers.write_result_or_empty, self.result(*index)?)
+                }
+                Part::Query(index) => (self.helpers.write_result, self.result(*index)?),
             };
             if response.body.is_none() {
                 self.builder.ins().call(write, &[self.body, value]);
@@ -288,33 +324,52 @@ impl FunctionCompiler<'_> {
         Ok(())
     }
 
-    fn result_address(&mut self, query: usize) -> Result<Value, String> {
-        if query >= self.queries.len() {
-            return Err(format!("unknown query {query}"));
+    // These return addresses, as the helpers take them.
+
+    fn operand(&mut self, operand: &Operand) -> Result<Value, String> {
+        match operand {
+            Operand::Param(name) => self.param(name),
+            Operand::Input(index) => self.input(*index),
+            Operand::Lit(literal) => Ok(self.constant(match literal.scalar() {
+                Scalar::Text(text) => Scalar::Text(text.to_string().leak()),
+                Scalar::Int(value) => Scalar::Int(value),
+                Scalar::Bool(value) => Scalar::Bool(value),
+                Scalar::Null => Scalar::Null,
+            })),
         }
-        let offset = query * size_of::<Vec<u8>>();
-        Ok(self.builder.ins().iadd_imm_u(self.results, offset as i64))
     }
 
-    /// The address of a `&str`, as the functions above take it.
-    fn address(&mut self, text: &Text) -> Result<Value, String> {
-        match text {
-            Text::Param(name) => {
-                let index = self
-                    .param_names
-                    .iter()
-                    .position(|known| known == name)
-                    .ok_or_else(|| format!("unknown param {name:?}"))?;
-                let offset = index * size_of::<&str>();
-                Ok(self.builder.ins().iadd_imm_u(self.params, offset as i64))
-            }
-            Text::Lit(text) => {
-                // Leaked because the compiled code refers to it forever.
-                let text: &'static str = text.clone().leak();
-                let address: &'static &'static str = Box::leak(Box::new(text));
-                let address = std::ptr::from_ref(address) as i64;
-                Ok(self.builder.ins().iconst(self.pointer, address))
-            }
+    fn param(&mut self, name: &str) -> Result<Value, String> {
+        let index = self
+            .param_names
+            .iter()
+            .position(|known| *known == name)
+            .ok_or_else(|| format!("unknown param {name:?}"))?;
+        Ok(self.element::<Scalar>(self.scalars, index))
+    }
+
+    fn input(&mut self, index: usize) -> Result<Value, String> {
+        if index >= self.input_count {
+            return Err(format!("unknown input {index}"));
         }
+        Ok(self.element::<Scalar>(self.scalars, MAX_PARAMS + index))
+    }
+
+    fn result(&mut self, index: usize) -> Result<Value, String> {
+        if index >= self.queries.len() {
+            return Err(format!("unknown query {index}"));
+        }
+        Ok(self.element::<Vec<u8>>(self.results, index))
+    }
+
+    fn element<T>(&mut self, array: Value, index: usize) -> Value {
+        let offset = index * size_of::<T>();
+        self.builder.ins().iadd_imm_u(array, offset as i64)
+    }
+
+    /// Leaked because the compiled code refers to it forever.
+    fn constant<T: 'static>(&mut self, value: T) -> Value {
+        let address = std::ptr::from_ref(Box::leak(Box::new(value))) as i64;
+        self.builder.ins().iconst(self.pointer, address)
     }
 }

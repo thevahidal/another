@@ -34,10 +34,10 @@ class Another():
         assert scope['type'] == 'http'
 
         try:
-            handler, params = self.router.match(scope['method'], scope['path'])
+            route, params = self.router.match(scope['method'], scope['path'])
 
-            message = await receive()
-            request = Request(scope=scope, message=message)
+            body = await self.read_body(receive)
+            request = Request(scope=scope, message={'body': body}, strict_json=route.inputs.body_class is not None)
             request.params = params
 
             request = await self.run_middlewares(request)
@@ -45,7 +45,7 @@ class Another():
                 await self.handle_response(send=send, response=request)
                 return
 
-            response = await self.call_maybe_async(handler, request)
+            response = await self.call_maybe_async(route.handler, request, **route.inputs.read(request))
         except HTTPException as e:
             response = Response({"error": e.message}, status=e.status)
         except Exception:
@@ -53,6 +53,16 @@ class Another():
             response = Response({"error": "Internal Server Error"}, status=Status.HTTP_500_INTERNAL_SERVER_ERROR)
 
         await self.handle_response(send=send, response=response)
+
+    @staticmethod
+    async def read_body(receive) -> bytes:
+        chunks = []
+        more_body = True
+        while more_body:
+            message = await receive()
+            chunks.append(message.get('body', b''))
+            more_body = message.get('more_body', False)
+        return b''.join(chunks)
 
     async def handle_lifespan(self, receive, send):
         while True:
@@ -73,8 +83,8 @@ class Another():
         return request
 
     @staticmethod
-    async def call_maybe_async(callback, *args):
-        result = callback(*args)
+    async def call_maybe_async(callback, *args, **kwargs):
+        result = callback(*args, **kwargs)
         if inspect.isawaitable(result):
             result = await result
         return result

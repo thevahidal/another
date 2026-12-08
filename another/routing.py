@@ -1,6 +1,8 @@
 import re
+from functools import cached_property
 
 from .exceptions import HTTPException
+from .inputs import Inputs
 from .status import Status
 
 PARAM_PATTERN = re.compile(r"\{(\w+)\}")
@@ -30,6 +32,10 @@ class Route():
         self.handler = handler
         self.regex, self.param_names = compile_path(path)
 
+    @cached_property
+    def inputs(self) -> Inputs:
+        return Inputs(self.handler, self.param_names)
+
     def match(self, path: str):
         result = self.regex.fullmatch(path)
         if result is None:
@@ -54,7 +60,7 @@ class Router():
 
             path_matched = True
             if route.method == method:
-                return route.handler, params
+                return route, params
 
         if path_matched:
             raise HTTPException(Status.HTTP_405_METHOD_NOT_ALLOWED, "Method Not Allowed")
