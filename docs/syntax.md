@@ -227,7 +227,7 @@ A `timestamp` without time zone is refused at startup, with a hint to use `times
 ## Testing
 
 Handlers never run as Python. `TestClient` compiles the app once and talks to the engine in the same process, through
-the real HTTP code over a stream in memory:
+the real HTTP code but without a port:
 
 ```python
 with TestClient(app, database=url) as client:
@@ -258,13 +258,31 @@ Proposed, pending the user.
 | `python -m another run main:app` | engine | engine |
 | `uvicorn main:app`, `granian --interface asgi main:app` | that server | engine |
 
-The app stays an ASGI app. For each request it passes the method, path, query, headers and body to the engine in the
-same process, behind its HTTP parser, and sends back the result. That keeps these servers for what they are good
-at, such as TLS or an existing deployment, without a second implementation of the rules.
+The app stays an ASGI app. For each request it builds a small HTTP/1.1 request, passes it to the engine in the same
+process and sends back the result. That keeps these servers for what they are good at, such as TLS or an existing
+deployment, without a second implementation of the rules. `TestClient` uses the same way in, HTTP parser included.
+
+Requests:
+
+- The path is percent-encoded again, and a line break in the method, path, query or a header is refused, so a request
+  cannot smuggle in a second one.
+- The adapter collects the body and stops reading at 1 MiB with a 413, the engine's own limit. Chunked bodies therefore
+  work here, while the native server answers 501.
+- The engine's `connection` and `date` headers are dropped, because the outer server sets its own.
+- Waiting for Postgres does not block the server's event loop.
+- If the client leaves and the server cancels the request, the handler keeps running. A write may still commit.
+
+Processes:
+
+- The engine starts in the ASGI lifespan startup, never at import, because its threads do not survive a fork. The app is
+  compiled and the queries are checked there, so a mistake still stops the server.
+- A request without a lifespan startup is a clear error that says to turn lifespan on.
+- The lifespan shutdown closes the engine. It must be closed before Python exits.
+- Each server process has its own engine, so Postgres sees processes × `DATABASE_POOL` connections.
+
+Costs:
 
 - It is slower than the engine's own server, because Python handles each request.
-- The call must be async, so that waiting for Postgres does not block the server's event loop.
-- The app is compiled and the queries are checked in the ASGI lifespan startup, so a mistake still stops the server.
 - The engine is a normal dependency of `another`. Platforms without a wheel, such as Windows, must build it or cannot
   run an app.
 - ASGI middleware can wrap the app from outside. `@app.use()` goes, until 0.6 covers the common cases.
@@ -298,7 +316,8 @@ that are not used, but the SQL can no longer be pasted into `psql`.
 ## What was checked
 
 A prototype of the API with typed signatures, and an app using the main forms above.
-`TestClient`, the ASGI adapter, the engine and the IR were not prototyped.
+The engine call was prototyped separately, with a blocking and an asyncio form. The rest of `TestClient` and the ASGI
+adapter, the other engine changes and the IR were not.
 
 - Python 3.14 accepts it.
 - Pyright 1.1.414 (strict), mypy 2.4.1 (strict) and ty 1.3.0 report nothing.
@@ -364,7 +383,11 @@ So `where author = {user.id}` costs a second round trip, and `where author = {id
 - **A time limit for the whole handler**, beside the one for each query.
 - **Startup checks** on columns, types and `not null`.
 - **Nested input**: read JSON into lists and objects, with the path for errors.
-- **A stream in memory** for `TestClient`, and an async call behind the HTTP parser for the ASGI adapter.
+- **An in-process call** for `TestClient` and the ASGI adapter: `Engine(ir)` starts it, `submit(request, done)` takes the
+  bytes of one HTTP request and calls `done` with the response, and `close()` stops it. Python wraps `submit` in a
+  `concurrent.futures.Future`, which gives both the blocking and the asyncio form.
+- **A pool with one connection for tests**, which holds the outer transaction that `TestClient` rolls back. It is a
+  separate mode, because the normal pool gives each handler any free connection.
 
 ## Steps
 
@@ -379,7 +402,8 @@ Each can be merged by itself, with tests and the blog example updated.
 4. **Expressions.** Comparisons, `and`/`or`/`not`, arithmetic, names, constants, `min`, `max` and `len`.
 5. **Dependent queries.** Resumable handlers, the frame and grouping. The largest engine step. Measure here, against
    0.4 and the same app on another stack, before building on it.
-6. **Write.** `execute`, transactions, constraint errors and rollback in `TestClient`. The rest of the 0.4 syntax is
+6. **Write.** `execute`, transactions and constraint errors. Rollback in `TestClient`, with the one-connection pool mode
+   and savepoints; until then tests read from a database that they fill themselves. The rest of the 0.4 syntax is
    removed, and the README and `engine-contract.md` are rewritten.
 7. **Nested and list input**, and `execute` over a list.
 8. **More types.** Dates, `UUID`, `Decimal`, `float`, `Literal` and arrays.
