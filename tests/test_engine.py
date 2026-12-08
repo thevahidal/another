@@ -30,6 +30,8 @@ IR = {
         route("GET", "/caf\u00e9 bar", '{"decoded": 1}'),
         route("DELETE", "/hello", "{}", status=204),
         route("GET", "/big", BIG_BODY),
+        route("GET", "/cached", '{"a": 1}', status=304),
+        route("GET", "/headers", "{}", headers=JSON + [["X-Version", "1"], ["Content-Type", "text/plain"]]),
     ],
 }
 
@@ -139,6 +141,14 @@ def test_routing(client, method, target, status, body):
     assert (response[0], response[2]) == (status, body)
 
 
+def test_headers_are_sent_as_given(client):
+    client.send(b"GET /headers HTTP/1.0\r\n\r\n")
+
+    assert client.file.read().split(b"\r\n")[1:4] == [
+        b"content-type: application/json", b"X-Version: 1", b"Content-Type: text/plain",
+    ]
+
+
 def test_pipelining_keeps_order(client):
     post = b"POST /hello HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\n12345"
     client.send((GET_HELLO + post) * 500)
@@ -165,6 +175,8 @@ def test_head_and_no_content_have_no_body(client):
     status, headers, _ = client.request(GET_HELLO.replace(b"GET", b"DELETE"))
     assert status == 204
     assert "content-length" not in headers
+
+    assert client.request(GET_HELLO.replace(b"/hello", b"/cached"))[0] == 304
 
     assert client.request(GET_HELLO)[2] == '{"a": 1}'
 
