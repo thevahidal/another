@@ -14,11 +14,13 @@ Fast and efficient on real workloads, not on hello world.
 2. Path params, `if`, errors
 3. Database (Postgres)
 4. Validation and JSON from type hints
-5. Built-in database: in memory, then write-ahead log, transactions, indexes
-6. Replication: read replicas, then writes confirmed by a follower, then Raft failover
-7. Safety limits and metrics
-8. Cache, rate limiting, auth
-9. Background jobs
+5. Type safety: typed queries (`db.one(User, ...)` only), columns and arguments checked against
+   Postgres at startup, unhandled `None` and wrong return types refused
+6. Built-in database: in memory, then write-ahead log, transactions, indexes
+7. Replication: read replicas, then writes confirmed by a follower, then Raft failover
+8. Safety limits and metrics
+9. Cache, rate limiting, auth
+10. Background jobs
 
 The write-ahead log is designed from the start to be what replicas receive.
 
