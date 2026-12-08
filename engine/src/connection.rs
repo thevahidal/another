@@ -7,6 +7,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::clock::{Clock, Date};
+use crate::compiler::{MAX_PARAMS, Results};
+use crate::database::Pool;
 use crate::http::{self, MAX_HEAD, Method};
 use crate::response::{Connection as ConnectionHeader, Response};
 use crate::router::Router;
@@ -15,11 +17,15 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const LINGER_TIMEOUT: Duration = Duration::from_secs(2);
 const OUTPUT_SIZE: usize = 16 * 1024;
+/// Larger buffers are given back after a request.
+const MAX_KEPT: usize = 64 * 1024;
 
 /// What all connections of one worker share.
 pub struct Context {
     pub router: Arc<Router>,
     pub clock: Clock,
+    /// Present when some route has queries.
+    pub database: Option<Pool>,
     /// Connections in the middle of a request, which a shutdown waits for.
     pub busy: Cell<usize>,
 }
@@ -47,6 +53,8 @@ struct Connection<S> {
 impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     async fn run(&mut self, context: &Context) -> io::Result<()> {
         let mut scratch = Vec::new();
+        let mut path = String::new();
+        let mut results = Results::default();
         let mut body = Vec::new();
 
         loop {
@@ -75,10 +83,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     }
                 };
 
-                let path = http::decode_path(request.path, &mut scratch);
-                body.clear();
-                let response = context.router.handle(request.method, &path, &mut body);
-                let head_only = request.method == Method::Head;
+                http::decode_path(request.path, &mut scratch, &mut path);
+                let method = request.method;
                 let header = match (request.keep_alive, request.http10) {
                     (false, _) => ConnectionHeader::Close,
                     (true, true) => ConnectionHeader::KeepAlive,
@@ -95,7 +101,37 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     date = context.clock.date();
                 }
 
-                self.send(response, &body, &date, header, head_only).await?;
+                let router = &context.router;
+                let mut params = [""; MAX_PARAMS];
+                let failure;
+                let response = match router.find(method, &path, &mut params) {
+                    Err(response) => response,
+                    Ok(route) => {
+                        let mut outcome = Ok(());
+                        if let Some(database) = &context.database
+                            && let queries @ [_, ..] = router.queries(route)
+                        {
+                            // Earlier responses should not wait for the database.
+                            self.flush().await?;
+                            outcome = database.run(queries, &params, &mut results).await;
+                            date = context.clock.date();
+                        }
+                        match outcome {
+                            Ok(()) => router.run(route, &params, &results, &mut body),
+                            Err(response) => {
+                                failure = response;
+                                &failure
+                            }
+                        }
+                    }
+                };
+
+                self.send(response, &body, &date, header, method == Method::Head)
+                    .await?;
+                for buffer in results.iter_mut().chain([&mut body]) {
+                    buffer.clear();
+                    buffer.shrink_to(MAX_KEPT);
+                }
                 if header == ConnectionHeader::Close {
                     return self.close().await;
                 }
@@ -193,11 +229,12 @@ mod tests {
 
     /// Runs `client` against a connection, on a clock that skips ahead when idle.
     async fn with_client<F: Future>(client: impl FnOnce(DuplexStream) -> F) -> F::Output {
-        let ir = r#"{"version": 2, "routes": [{"method": "GET", "path": "/x", "code": [
+        let ir = r#"{"version": 3, "routes": [{"method": "GET", "path": "/x", "queries": [], "code": [
             {"return": {"status": 200, "headers": [], "body": [{"lit": "hi"}]}}]}]}"#;
         let context = Context {
             router: Arc::new(Router::from_ir(ir).unwrap()),
             clock: Clock::new(),
+            database: None,
             busy: Cell::new(0),
         };
         let (near, far) = duplex(64 * 1024);

@@ -30,6 +30,7 @@ uv run pytest
 | Request line and headers | 16 KiB |
 | Request body | 1 MiB |
 | Parameters in one path | 16 |
+| Queries in one handler | 16 |
 | Idle connection | 60 s |
 | Receiving and answering one request | 30 s |
 | Finishing open requests at shutdown | 5 s |
@@ -40,3 +41,12 @@ request JSON, because handlers cannot read the body yet.
 `Transfer-Encoding` is rejected with 501.
 
 `serve` must be called from the main thread, because it handles SIGINT and SIGTERM until it returns.
+
+## Database
+
+Set `DATABASE_URL` when a handler has queries, and `DATABASE_POOL` to change the connections per
+worker (2). A request waits up to 1 s for a connection, then uses any other free ones so that its
+queries run in parallel. With only one connection they are sent together and run one by one.
+Postgres stops a query after 5 s.
+
+`tests/test_engine_database.py` starts its own Postgres 17 and is skipped when that is not installed.

@@ -33,8 +33,8 @@ def param(name):
     return {"param": name}
 
 
-def handler(method, path, *code):
-    return {"method": method, "path": path, "code": code}
+def handler(method, path, *code, queries=()):
+    return {"method": method, "path": path, "queries": queries, "code": code}
 
 
 def route(method, path, body, **options):
@@ -42,7 +42,7 @@ def route(method, path, body, **options):
 
 
 IR = {
-    "version": 2,
+    "version": 3,
     "routes": [
         route("GET", "/hello", '{"a": 1}'),
         route("HEAD", "/hello", '{"a": 1}'),
@@ -85,7 +85,7 @@ def free_port():
         return server.getsockname()[1]
 
 
-def start_engine(workers=2):
+def start_engine(workers=2, ir=IR, env=None):
     port = free_port()
     code = (
         "import sys, another_engine\n"
@@ -94,9 +94,9 @@ def start_engine(workers=2):
     )
     process = subprocess.Popen(
         [sys.executable, "-c", code, str(port), str(workers)],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
     )
-    process.stdin.write(json.dumps(IR))
+    process.stdin.write(json.dumps(ir))
     process.stdin.close()
     process.stdin = None
 
@@ -354,10 +354,10 @@ def test_shutdown_finishes_a_started_request():
 
 @pytest.mark.parametrize("ir, message", [
     ("{", "invalid IR"),
-    (json.dumps({"version": 1, "routes": []}), "version"),
-    (json.dumps({"version": 2, "routes": [handler("GET", "/{a}", respond(param("b")))]}), "unknown param"),
-    (json.dumps({"version": 2, "routes": [handler("GET", "/")]}), "must end in a return"),
-    (json.dumps({"version": 2, "routes": [route("GET", "/", "\ud800")]}), "invalid IR"),
+    (json.dumps({"version": 0, "routes": []}), "version"),
+    (json.dumps({"version": 3, "routes": [handler("GET", "/{a}", respond(param("b")))]}), "unknown param"),
+    (json.dumps({"version": 3, "routes": [handler("GET", "/")]}), "must end in a return"),
+    (json.dumps({"version": 3, "routes": [route("GET", "/", "\ud800")]}), "invalid IR"),
 ])
 def test_invalid_ir(ir, message):
     with pytest.raises(ValueError, match=message):
@@ -390,7 +390,7 @@ for stop in (signal.SIGTERM, signal.SIGINT, signal.SIGTERM):
 def test_signal_handlers_are_restored(code):
     setup = f"""
 import os, signal, socket, threading, time, another_engine
-ir = '{{"version": 2, "routes": []}}'
+ir = '{{"version": 3, "routes": []}}'
 port = {free_port()}
 taken = socket.create_server(("127.0.0.1", 0))
 before = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
