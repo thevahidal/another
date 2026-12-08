@@ -38,3 +38,5 @@ Request bodies are read and discarded. Unlike the Python framework, the engine n
 request JSON, because handlers cannot read the body yet.
 
 `Transfer-Encoding` is rejected with 501.
+
+`serve` must be called from the main thread, because it handles SIGINT and SIGTERM until it returns.

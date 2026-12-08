@@ -368,3 +368,42 @@ def test_port_in_use():
     with socket.create_server(("127.0.0.1", 0)) as taken:
         with pytest.raises(OSError):
             another_engine.serve(json.dumps(IR), "127.0.0.1", taken.getsockname()[1])
+
+
+@pytest.mark.parametrize("code", [
+    """
+try:
+    another_engine.serve(ir, "127.0.0.1", taken.getsockname()[1])
+except OSError:
+    pass
+""",
+    """
+threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()
+another_engine.serve(ir, "127.0.0.1", port)
+""",
+    """
+for stop in (signal.SIGTERM, signal.SIGINT, signal.SIGTERM):
+    threading.Timer(0.3, os.kill, (os.getpid(), stop)).start()
+    another_engine.serve(ir, "127.0.0.1", port)
+""",
+], ids=["failed bind", "clean stop", "served again"])
+def test_signal_handlers_are_restored(code):
+    setup = f"""
+import os, signal, socket, threading, time, another_engine
+ir = '{{"version": 2, "routes": []}}'
+port = {free_port()}
+taken = socket.create_server(("127.0.0.1", 0))
+before = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+"""
+    check = """
+assert before == (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+assert signal.set_wakeup_fd(-1) == -1
+print("returned", flush=True)
+os.kill(os.getpid(), signal.SIGTERM)
+time.sleep(1)
+print("SIGTERM was ignored")
+"""
+    process = subprocess.run([sys.executable, "-c", setup + code + check], capture_output=True, text=True, timeout=20)
+
+    assert (process.stdout, process.stderr) == ("returned\n", "")
+    assert process.returncode == -signal.SIGTERM

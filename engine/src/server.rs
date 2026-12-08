@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use tokio::net::TcpListener;
+use tokio::io::AsyncReadExt;
+use tokio::net::{TcpListener, UnixStream};
 use tokio::runtime::{Builder, LocalOptions};
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep};
 
@@ -17,16 +17,24 @@ use crate::clock::Clock;
 use crate::connection::{self, Context};
 use crate::router::Router;
 
+const SIGINT: u8 = 2;
+const SIGTERM: u8 = 15;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Serves until SIGINT or SIGTERM.
-pub fn run(router: Router, host: &str, port: u16, workers: usize) -> io::Result<()> {
+/// Serves until SIGINT or SIGTERM arrives on `signals`.
+pub fn run(
+    router: Router,
+    host: &str,
+    port: u16,
+    workers: usize,
+    signals: std::os::unix::net::UnixStream,
+) -> io::Result<()> {
     let count = match workers {
         0 => thread::available_parallelism()?.get(),
         count => count,
     };
     let runtime = Builder::new_current_thread().enable_all().build()?;
-    let threads = runtime.block_on(accept(Arc::new(router), host, port, count))?;
+    let threads = runtime.block_on(accept(Arc::new(router), host, port, count, signals))?;
     for thread in threads {
         let _ = thread.join();
     }
@@ -39,10 +47,9 @@ async fn accept(
     host: &str,
     port: u16,
     count: usize,
+    signals: std::os::unix::net::UnixStream,
 ) -> io::Result<Vec<JoinHandle<()>>> {
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-
+    let mut signals = UnixStream::from_std(signals)?;
     let listener = TcpListener::bind((host, port)).await?;
     let workers = (0..count)
         .map(|_| Worker::start(router.clone()))
@@ -51,8 +58,10 @@ async fn accept(
     loop {
         let accepted = tokio::select! {
             accepted = listener.accept() => accepted.and_then(|(stream, _)| stream.into_std()),
-            _ = interrupt.recv() => break,
-            _ = terminate.recv() => break,
+            signal = signals.read_u8() => match signal? {
+                SIGINT | SIGTERM => break,
+                _ => continue,
+            },
         };
         match accepted {
             Ok(stream) => {
