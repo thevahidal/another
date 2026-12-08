@@ -244,6 +244,19 @@ def test_error_names_file_and_line():
     assert str(caught.value).startswith(f"{__file__}:{line}: ")
 
 
+def test_error_points_to_the_unsupported_value():
+    def handler(req):
+        return Response({
+            "message": "hi",
+            "page": req.query["page"],
+        })
+
+    with pytest.raises(CompileError) as caught:
+        compile_one(handler)
+
+    assert caught.value.line == handler.__code__.co_firstlineno + 3
+
+
 def rejected_handlers():
     captured = "value"
     LocalResponse = Response
@@ -269,6 +282,20 @@ def rejected_handlers():
 
     def request_data(req):
         return Response(req.query)
+
+    def request_body(request):
+        return Response({"title": request.body["title"]})
+
+    def request_query_in_condition(req):
+        if req.query["page"] == "1":
+            return Response({})
+        return Response({})
+
+    def query_field_in_condition(req):
+        user = db.one("SELECT 1 AS id")
+        if user["id"] == "1":
+            return Response({})
+        return Response({})
 
     def f_string(req):
         return Response(f"{1}")
@@ -522,7 +549,10 @@ def rejected_handlers():
         (async_handler, "async"),
         (global_name, "literal"),
         (closure, "literal"),
-        (request_data, "literal"),
+        (request_data, "req.query cannot be compiled: add a typed argument"),
+        (request_body, "request.body cannot be compiled: add an argument .* dataclass"),
+        (request_query_in_condition, "req.query cannot be compiled"),
+        (query_field_in_condition, "'user' can only be used whole"),
         (f_string, "literal"),
         (empty_set_call, "literal"),
         (local_response, "direct call"),
@@ -576,7 +606,7 @@ def rejected_handlers():
         (all_is_none, "never None"),
         (param_is_none, "is None"),
         (query_equals, "expected an input"),
-        (query_field, "literal"),
+        (query_field, "'user' can only be used whole"),
         (query_as_key, "literal"),
         (unpacked_query, "literal"),
         (unpacked_list, "literal"),

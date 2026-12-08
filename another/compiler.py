@@ -21,6 +21,10 @@ MAX_PARAMS = 16  # Same as MAX_PARAMS in engine/src/compiler.rs.
 MAX_QUERIES = 16  # The engine's limit for one handler.
 MAX_NESTED_IFS = 32  # The engine rejects JSON nested 128 levels deep; each `if` adds 3.
 VALUE_MARK = uuid4().hex
+REQUEST_HINTS = {
+    "query": "add a typed argument to the handler, like `page: int = 1`",
+    "body": "add an argument to the handler whose type is a dataclass, like `body: NewPost`",
+}
 
 
 class CompileError(Exception):
@@ -141,6 +145,19 @@ class HandlerCompiler:
         self.queries.append({"sql": sql, "mode": mode, "args": [self.query_argument(arg) for arg in args]})
         self.query_names.append(name)
 
+    def unsupported(self, node, reason: str) -> CompileError:
+        """Says what to write instead of common mistakes, or gives the reason."""
+        for child in ast.walk(node):
+            match child:
+                case ast.Attribute(value=ast.Name(id=name), attr=attribute) if name == self.request_name():
+                    if attribute in REQUEST_HINTS:
+                        return self.error(child, f"{name}.{attribute} cannot be compiled: {REQUEST_HINTS[attribute]}")
+                case ast.Subscript(value=ast.Name(id=name)) if name in self.query_names:
+                    return self.error(
+                        child, f"{name!r} can only be used whole: select just the columns you need and write `{name}`",
+                    )
+        return self.error(node, reason)
+
     def block(self, statements, depth: int = 0) -> list:
         code = []
         for statement in statements:
@@ -242,7 +259,7 @@ class HandlerCompiler:
         except (TypeError, ValueError):
             literal = None
         if type(literal) not in (str, int, bool):
-            raise self.error(node, 'expected an input, req.params["name"] or a str, int or bool literal')
+            raise self.unsupported(node, 'expected an input, req.params["name"] or a str, int or bool literal')
         if not is_valid_literal(literal):
             raise self.error(node, "string is not valid Unicode, or integer does not fit in 64 bits")
         return {"lit": literal}, type(literal)
@@ -301,8 +318,13 @@ class HandlerCompiler:
     def body(self, node) -> list:
         # The tree is cached and shared by routes, so change a copy.
         marker = ValueMarker(self)
-        node = marker.visit(copy.deepcopy(node))
-        text = json.dumps(self.literal(node, "response data") or {})
+        marked = marker.visit(copy.deepcopy(node))
+        try:
+            text = json.dumps(self.literal(marked, "response data") or {})
+        except CompileError:
+            raise self.unsupported(
+                node, 'response data can only contain JSON literals, inputs, req.params["name"] and whole query results',
+            ) from None
 
         # Splitting on a captured group puts the marker indexes at odd positions.
         pieces = re.split(f'"{VALUE_MARK}(\\d+)"', text)
