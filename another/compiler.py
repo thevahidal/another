@@ -7,6 +7,7 @@ import re
 from functools import lru_cache
 from uuid import uuid4
 
+from . import db
 from .another import Another
 from .exceptions import HTTPException
 from .response import Response
@@ -16,7 +17,8 @@ from .status import Status
 HEADER_NAME = re.compile(r"[\w!#$%&'*+.^`|~-]+", re.ASCII)
 SERVER_HEADERS = {"connection", "content-length", "date", "transfer-encoding"}
 MAX_PARAMS = 16  # Same as MAX_PARAMS in engine/src/compiler.rs.
-PARAM_MARK = uuid4().hex
+MAX_NESTED_IFS = 32  # The engine rejects JSON nested 128 levels deep; each `if` adds 3.
+VALUE_MARK = uuid4().hex
 
 
 class CompileError(Exception):
@@ -37,13 +39,13 @@ def compile_app(app) -> str:
     routes = []
     for route in app.router.routes:
         check_path(route)
-        routes.append({
-            "method": route.method,
-            "path": route.path,
-            "code": HandlerCompiler(route).compile(),
-        })
+        try:
+            compiled = HandlerCompiler(route).compile()
+        except RecursionError:
+            raise error_at(route.handler, "handler is too long or too deeply nested") from None
+        routes.append({"method": route.method, "path": route.path, **compiled})
 
-    return json.dumps({"version": 2, "routes": routes})
+    return json.dumps({"version": 3, "routes": routes})
 
 
 def error_at(target, reason: str) -> CompileError:
@@ -75,8 +77,10 @@ class HandlerCompiler:
         self.handler = route.handler
         self.path = route.path
         self.param_names = route.param_names
+        self.queries = []
+        self.query_names = []
 
-    def compile(self) -> list:
+    def compile(self) -> dict:
         handler = self.handler
         if not inspect.isfunction(handler):
             raise error_at(handler, f"handler must be a plain function, got {handler!r}")
@@ -94,47 +98,94 @@ class HandlerCompiler:
         if ast.get_docstring(function) is not None:
             body = body[1:]
 
+        while body and isinstance(body[0], ast.Assign):
+            self.query(body[0])
+            body = body[1:]
+
         code = self.block(body)
         if not always_returns(code):
             raise self.error(function.body[-1], "every path must end in `return` or `raise`")
-        return code
+        return {"queries": self.queries, "code": code}
 
     def error(self, node, reason: str) -> CompileError:
         return CompileError(self.handler.__code__.co_filename, node.lineno, reason)
 
-    def block(self, statements) -> list:
+    def request_name(self):
+        code = self.handler.__code__
+        return code.co_varnames[0] if code.co_argcount else None
+
+    def query(self, node) -> None:
+        match node:
+            case ast.Assign(
+                targets=[ast.Name(id=name)],
+                value=ast.Call(
+                    func=ast.Attribute(value=module, attr="one" | "all" as mode),
+                    args=[ast.Constant(value=str(sql)), *args],
+                    keywords=[],
+                ),
+            ) if refers_to(self.handler, module, db):
+                pass
+            case _:
+                raise self.error(node, 'only `name = db.one("SQL", ...)` or `name = db.all("SQL", ...)` can be assigned')
+
+        if name == self.request_name() or name in self.query_names:
+            raise self.error(node, f"name {name!r} is already used")
+        if not is_valid_unicode(sql):
+            raise self.error(node, "SQL is not valid Unicode")
+
+        self.queries.append({"sql": sql, "mode": mode, "args": [self.operand(arg) for arg in args]})
+        self.query_names.append(name)
+
+    def block(self, statements, depth: int = 0) -> list:
         code = []
         for statement in statements:
             if always_returns(code):
                 raise self.error(statement, "this code can never run")
 
             if isinstance(statement, ast.If):
-                code += self.if_statement(statement)
+                code += self.if_statement(statement, depth)
             elif isinstance(statement, ast.Return):
                 code.append(self.return_statement(statement))
             elif isinstance(statement, ast.Raise):
                 code.append(self.raise_statement(statement))
+            elif isinstance(statement, ast.Assign):
+                raise self.error(statement, "queries must come before any other statement")
             else:
                 raise self.error(statement, "handler may only contain `if`, `return` and `raise`")
         return code
 
-    def if_statement(self, node) -> list:
-        test = node.test
-        if not isinstance(test, ast.Compare) or len(test.ops) != 1 or not isinstance(test.ops[0], (ast.Eq, ast.NotEq)):
-            raise self.error(test, "condition must be a single `==` or `!=`")
+    def if_statement(self, node, depth: int) -> list:
+        if depth == MAX_NESTED_IFS:
+            raise self.error(node, f"more than {MAX_NESTED_IFS} nested `if`s (`elif` counts if an earlier branch may not return)")
 
-        left = self.operand(test.left)
-        right = self.operand(test.comparators[0])
-        op, opposite = ("==", "!=") if isinstance(test.ops[0], ast.Eq) else ("!=", "==")
-
-        then = self.block(node.body)
-        otherwise = self.block(node.orelse)
-        code = [{"if": {"left": left, "op": op, "right": right, "then": then}}]
+        test, opposite = self.condition(node.test)
+        then = self.block(node.body, depth + 1)
+        otherwise = self.block(node.orelse, depth if always_returns(then) else depth + 1)
+        code = [{"if": {**test, "then": then}}]
 
         # The IR has no else: what follows an `if` that returns already is one.
         if otherwise and not always_returns(then):
-            otherwise = [{"if": {"left": left, "op": opposite, "right": right, "then": otherwise}}]
+            otherwise = [{"if": {**opposite, "then": otherwise}}]
         return code + otherwise
+
+    def condition(self, node) -> tuple:
+        """Returns the condition and its opposite."""
+        match node:
+            case ast.Compare(ops=[ast.Eq() | ast.NotEq() as op], comparators=[right]):
+                sides = {"left": self.operand(node.left), "right": self.operand(right)}
+                equal, different = {**sides, "op": "=="}, {**sides, "op": "!="}
+                return (equal, different) if isinstance(op, ast.Eq) else (different, equal)
+
+            case ast.Compare(
+                left=ast.Name(id=name), ops=[ast.Is() | ast.IsNot() as op], comparators=[ast.Constant(value=None)],
+            ) if name in self.query_names:
+                index = self.query_names.index(name)
+                if self.queries[index]["mode"] != "one":
+                    raise self.error(node, f"{name!r} comes from db.all, which is never None")
+                negate = isinstance(op, ast.IsNot)
+                return {"is_none": index, "negate": negate}, {"is_none": index, "negate": not negate}
+
+        raise self.error(node, "condition must be a single `==` or `!=`, or `is None` on a db.one result")
 
     def operand(self, node) -> dict:
         name = self.param_name(node)
@@ -142,19 +193,17 @@ class HandlerCompiler:
             return {"param": name}
 
         if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
-            raise self.error(node, 'only req.params["name"] and string literals can be compared')
+            raise self.error(node, 'expected req.params["name"] or a string literal')
         if not is_valid_unicode(node.value):
             raise self.error(node, "string is not valid Unicode")
         return {"lit": node.value}
 
     def param_name(self, node):
-        code = self.handler.__code__
-        request = code.co_varnames[0] if code.co_argcount else None
         match node:
             case ast.Subscript(
                 value=ast.Attribute(value=ast.Name(id=name), attr="params"),
                 slice=ast.Constant(value=str(param)),
-            ) if name == request:
+            ) if name == self.request_name():
                 if param not in self.param_names:
                     raise self.error(node, f"path {self.path!r} has no parameter {param!r}")
                 return param
@@ -196,13 +245,14 @@ class HandlerCompiler:
 
     def body(self, node) -> list:
         # The tree is cached and shared by routes, so change a copy.
-        node = ParamMarker(self).visit(copy.deepcopy(node))
+        marker = ValueMarker(self)
+        node = marker.visit(copy.deepcopy(node))
         text = json.dumps(self.literal(node, "response data") or {})
 
-        # Splitting on a captured group puts the param indexes at odd positions.
-        pieces = re.split(f'"{PARAM_MARK}(\\d+)"', text)
+        # Splitting on a captured group puts the marker indexes at odd positions.
+        pieces = re.split(f'"{VALUE_MARK}(\\d+)"', text)
         return [
-            {"param": self.param_names[int(piece)]} if i % 2 else {"lit": piece}
+            marker.parts[int(piece)] if i % 2 else {"lit": piece}
             for i, piece in enumerate(pieces)
             if piece
         ]
@@ -231,18 +281,24 @@ class HandlerCompiler:
         return [[key, str(value)] for key, value in headers.items()]
 
 
-class ParamMarker(ast.NodeTransformer):
-    """Replaces each req.params["name"] value with a marker string."""
+class ValueMarker(ast.NodeTransformer):
+    """Replaces each param and query result with a marker string."""
 
     def __init__(self, compiler: HandlerCompiler) -> None:
         self.compiler = compiler
+        self.parts = []
+
+    def mark(self, node, part: dict):
+        self.parts.append(part)
+        return ast.copy_location(ast.Constant(f"{VALUE_MARK}{len(self.parts) - 1}"), node)
 
     def visit_Subscript(self, node):
         name = self.compiler.param_name(node)
-        if name is None:
-            return node
-        mark = f"{PARAM_MARK}{self.compiler.param_names.index(name)}"
-        return ast.copy_location(ast.Constant(mark), node)
+        return node if name is None else self.mark(node, {"param": name})
+
+    def visit_Name(self, node):
+        names = self.compiler.query_names
+        return self.mark(node, {"query": names.index(node.id)}) if node.id in names else node
 
     def visit_Dict(self, node):
         node.values = [self.visit(value) for value in node.values]
