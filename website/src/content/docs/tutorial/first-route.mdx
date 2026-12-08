@@ -1,0 +1,58 @@
+---
+title: 1. Set up the blog
+description: Create the tutorial database and serve a health route.
+---
+
+import { Code } from '@astrojs/starlight/components';
+import schema from '../../../../../examples/blog/schema.sql?raw';
+
+In this tutorial you build a read-only blog API: posts with filters and paging, comments and authors. The finished app is [examples/blog](https://github.com/thevahidal/another/tree/main/examples/blog) in the repository.
+
+You need another [installed](/another/getting-started/), and a Postgres server you can create a database on.
+
+## Create the database
+
+Save this as `schema.sql`. It has three tables and a few rows to play with. Post 4 has no `published_on`, so it is a draft.
+
+<Code code={schema} lang="sql" title="schema.sql" />
+
+Create an empty database and load the file into it. Use your own user, password and port:
+
+```bash
+export DATABASE_URL=postgres://user:password@localhost:5432/blog
+createdb --maintenance-db=postgres://user:password@localhost:5432/postgres blog
+psql "$DATABASE_URL" -f schema.sql
+```
+
+The engine reads `DATABASE_URL` too, so keep it set in the terminal where you run the server.
+
+## Add a first route
+
+```python title="app.py"
+from another import Another, HTTPException, Response, db
+
+app = Another()
+
+@app.get("/health")
+def health(req):
+    return Response({"status": "ok"})
+```
+
+Every handler takes the request as its first argument, even when it doesn't use it. `HTTPException` and `db` are for the next steps.
+
+```bash
+python -m another run app:app
+```
+
+```console
+$ curl localhost:8000/health
+{"status": "ok"}
+$ curl localhost:8000/nothing
+{"error": "Not Found"}
+$ curl -X POST localhost:8000/health
+{"error": "Method Not Allowed"}
+```
+
+You get `404` and `405` without writing them.
+
+Next: [list the posts](/another/tutorial/list-posts/).

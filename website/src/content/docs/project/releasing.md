@@ -1,4 +1,7 @@
-# Releasing
+---
+title: Releasing
+description: How versions are chosen and published to PyPI.
+---
 
 `another` and `another-engine` are always released together, with the same version.
 

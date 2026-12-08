@@ -1,0 +1,56 @@
+---
+title: 4. Show one post
+description: Run two queries for one request and answer 404 when there is no row.
+---
+
+import { Code } from '@astrojs/starlight/components';
+import app from '../../../../../examples/blog/app.py?raw';
+
+Add a route with the ID in its path:
+
+```python title="app.py"
+@app.get("/posts/{id}")
+def get_post(req, id: int):
+    post = db.one(
+        """
+        SELECT posts.id, title, content, published_on::text, author_id, authors.name AS author_name
+        FROM posts JOIN authors ON authors.id = author_id
+        WHERE posts.id = $1 AND published_on IS NOT NULL
+        """,
+        id,
+    )
+    comments = db.all("SELECT id, name, content FROM comments WHERE post_id = $1 ORDER BY id", id)
+    if post is None:
+        raise HTTPException(404, "Post not found")
+    return Response({"post": post, "comments": comments})
+```
+
+```console
+$ curl localhost:8000/posts/1
+{"post": {"id": 1, "title": "Hello, engine", "content": "The first post.", "published_on": "2026-01-05", "author_id": 1, "author_name": "Ada"}, "comments": [{"id": 1, "name": "Grace", "content": "Nice start!"}, {"id": 2, "name": "Alan", "content": "Does it halt?"}]}
+$ curl localhost:8000/posts/4
+{"error": "Post not found"}
+$ curl localhost:8000/posts/first
+{"error": "path.id: expected int"}
+```
+
+`id` is in the path and has a type hint, so it is checked before any query runs. `db.one` gives a row, or `None` when there is none. Post 4 is a draft, so it looks like it doesn't exist.
+
+Both queries come before the `if`. That is a rule: the engine starts all queries of a handler at once, on separate connections when they are free. The cost is that the comments of a missing post are looked up too.
+
+## The whole app
+
+One more route for authors, and the blog is done:
+
+<Code code={app} lang="python" title="app.py" />
+
+```console
+$ curl localhost:8000/authors/2
+{"id": 2, "name": "Linus", "bio": null}
+```
+
+## Where to go from here
+
+- [Database](/another/guides/database/) explains the query rules and the types.
+- [What compiles](/another/reference/python/) lists all the Python you can use.
+- [Production](/another/guides/production/) covers workers, connections and stopping.
