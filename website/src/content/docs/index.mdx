@@ -1,0 +1,55 @@
+---
+title: another
+description: A Python backend framework whose handlers are compiled to machine code and served by Rust.
+template: splash
+editUrl: false
+hero:
+  tagline: Another reads your handlers once, compiles them to machine code and answers requests from a Rust server.
+  actions:
+    - { text: Get started, link: /another/getting-started/ }
+    - { text: See what compiles, link: /another/reference/python/, variant: secondary }
+---
+
+import Measurements from '../../components/Measurements.astro';
+import Stages from '../../components/Stages.astro';
+
+## Python describes the app. Then it steps aside.
+
+<Stages />
+
+[How it works](/another/project/how-it-works/) follows a handler from source to response.
+
+## If it can't compile it, it won't start.
+
+Only a small subset of Python compiles, and there is no slow path to fall back to. This handler does arithmetic, which is not supported yet:
+
+```python title="main.py" {7}
+from another import Another, Response
+
+app = Another()
+
+@app.get("/double")
+def double(req, n: int):
+    return Response({"result": n * 2})
+```
+
+So the server stops before it opens a port:
+
+```text title="python -m another run main:app"
+Cannot compile main:app
+/app/main.py:7: response data can only contain JSON literals, inputs, req.params["name"] and whole query results
+```
+
+SQL gets the same treatment: every query is prepared against your database at startup, so a misspelled column stops the server, not a request.
+
+## Less CPU, less memory. Not lower latency.
+
+<Measurements />
+
+This was one run on a busy laptop, so read it as a direction, not a score. In later runs the p99 difference was within noise. The extra Postgres CPU is real. [Benchmarks](/another/project/benchmarks/) has the details and the commands to repeat them.
+
+## It's early, and it says so.
+
+The way handlers are written will change in 0.5. Version 0.4 reads: routing, typed input and Postgres queries. There are no transactions, authentication, CORS or TLS yet. Check the [limits](/another/reference/limits/) before you depend on it and the [roadmap](/another/project/roadmap/) for what is planned.
+
+Need ordinary Python in a handler? The same framework runs on [any ASGI server](/another/guides/asgi/), where any Python works, though `db` does not.

@@ -1,4 +1,7 @@
-# Releasing
+---
+title: Releasing
+description: How versions are chosen and published to PyPI.
+---
 
 `another` and `another-engine` are always released together, with the same version.
 
@@ -21,28 +24,23 @@ Other messages are ignored. If you squash a pull request, its title becomes the 
 
 To choose a version yourself, such as 1.0.0, put `Release-As: 1.0.0` in the body of a commit such as `chore: release 1.0.0`.
 
-## One-time setup
+## Publishing setup
 
-Do this before merging the first release pull request. Step 1 is needed before the workflow first runs on `main`.
+Check these if publishing stops working or the repository moves.
 
-1. **GitHub, pull requests.** In the repository, open Settings → Actions → General → Workflow permissions, tick "Allow GitHub Actions to create and approve pull requests" and save.
-2. **GitHub, environment.** Open Settings → Environments → New environment and name it `pypi`. Under deployment branches, allow only `main`. Add yourself as a required reviewer if you want to approve each upload.
-3. **PyPI, `another`.** Open Your projects → `another` → Manage → Publishing and add a GitHub publisher:
+- **GitHub, pull requests.** Settings → Actions → General → Workflow permissions has "Allow GitHub Actions to create and approve pull requests" ticked.
+- **GitHub, environment.** Settings → Environments has one named `pypi`. Both packages are published from it.
+- **GitHub, docs site.** Settings → Pages → Source is "GitHub Actions". `.github/workflows/docs.yml` needs it to deploy this site.
+- **PyPI.** `another` and `another-engine` each have a GitHub publisher under Manage → Publishing, with the same values:
 
-   | Field | Value |
-   |---|---|
-   | Owner | `thevahidal` |
-   | Repository name | `another` |
-   | Workflow name | `release.yml` |
-   | Environment name | `pypi` |
-
-4. **PyPI, `another-engine`.** The project does not exist yet, so open Publishing in your account sidebar and add a pending publisher with project name `another-engine` and the same four values. The first release creates the project. The name is not reserved until then.
+  | Field | Value |
+  |---|---|
+  | Owner | `thevahidal` |
+  | Repository name | `another` |
+  | Workflow name | `release.yml` |
+  | Environment name | `pypi` |
 
 No PyPI token is stored anywhere.
-
-## First release
-
-The manifest starts at 0.3.0 and the history before `bootstrap-sha` is ignored, so the first `feat:` commit on `main` gives 0.4.0. Older commits do not follow the format and will not be in the changelog. To describe them, edit the GitHub release after it is created. Remove `bootstrap-sha` from `release-please-config.json` after the release.
 
 ## When something goes wrong
 

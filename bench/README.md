@@ -2,19 +2,19 @@
 
 Load tests `bench/app.py` with [oha](https://github.com/hatoo/oha) on uvicorn (baseline) and on the native engine, with equal worker counts.
 
-From the repo root (the native side needs `another_engine` installed in the environment):
+From the repo root, with Rust installed to build the engine:
 
 ```bash
-uv run --with 'uvicorn[standard]' python bench/run.py
-uv run --with 'uvicorn[standard]' python bench/run.py --only baseline
+uv run --extra native --with 'uvicorn[standard]' python bench/run.py
+uv run --extra native --with 'uvicorn[standard]' python bench/run.py --only baseline
 ```
 
-`--with 'uvicorn[standard]'` gives the baseline uvloop and httptools. Without it uvicorn is much slower; the first output line shows which are in use.
+`--with 'uvicorn[standard]'` gives the baseline uvloop and httptools. Plain `uvicorn` is much slower; the first output line shows which are in use.
 
 ## Database scenario
 
 ```bash
-uv run --with 'uvicorn[standard]' --with asyncpg python bench/run.py --db
+uv run --extra native --with 'uvicorn[standard]' --with asyncpg python bench/run.py --db
 ```
 
 Starts a temporary Postgres on a free port (from `PG_BIN`, default `/opt/homebrew/opt/postgresql@17/bin`), seeds 10,000 users with 10 posts each (`schema.sql`), and requests random users. `db_app.py` runs on the engine and `db_baseline.py` is the same handler with asyncpg: same queries, sent concurrently, same pool size per worker. The baseline skips asyncpg's reset query on release, so it makes no extra round trips.

@@ -1,0 +1,33 @@
+---
+const stages = [
+  ['python', 'Read', 'Your app is imported once. The compiler reads the source of each handler.'],
+  ['python', 'Refuse', 'Anything outside the subset stops the start, with its file and line.'],
+  ['rust', 'Compile', 'Cranelift turns each handler into machine code. Postgres checks each query.'],
+  ['rust', 'Serve', 'Rust parses, validates, queries and answers. No Python runs.'],
+];
+---
+
+<ol class="stages not-content">
+  {stages.map(([side, name, text]) => <li class={side}><b>{name}</b><span>{text}</span></li>)}
+</ol>
+
+<style>
+  .stages {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+    gap: 1.5rem;
+    margin-block: 2rem;
+    padding: 0;
+    list-style: none;
+  }
+  li { border-top: 4px solid var(--side); padding-top: 0.9rem; }
+  .python { --side: var(--python); }
+  .rust { --side: var(--rust); }
+  b {
+    display: block;
+    color: var(--side);
+    font-family: var(--font-display);
+    font-size: 1.4rem;
+  }
+  span { display: block; color: var(--sl-color-gray-2); font-size: var(--sl-text-sm); line-height: 1.6; }
+</style>

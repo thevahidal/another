@@ -1,0 +1,102 @@
+/* Blue is what Python does at startup, orange is what Rust does per request. */
+:root {
+  --sl-font: 'Instrument Sans Variable';
+  --sl-font-mono: 'JetBrains Mono Variable';
+  --font-display: 'Bricolage Grotesque Variable', var(--__sl-font);
+
+  --sl-hue-blue: 222;
+  --brand: #ff5a1f;
+  --python: #86a9ff;
+  --rust: var(--brand);
+  --panel: #131b2b;
+  --mark: #ff5a1f26;
+
+  --sl-color-white: #f3f6fc;
+  --sl-color-gray-1: #dfe5f1;
+  --sl-color-gray-2: #bcc6d9;
+  --sl-color-gray-3: #8b98b1;
+  --sl-color-gray-4: #54617a;
+  --sl-color-gray-5: #29344a;
+  --sl-color-gray-6: #172032;
+  --sl-color-black: #0d1320;
+  --sl-color-accent-low: #3b1c12;
+  --sl-color-accent: var(--brand);
+  --sl-color-accent-high: var(--brand);
+  --sl-color-bg-nav: var(--sl-color-black);
+  --sl-color-bg-sidebar: var(--sl-color-black);
+  --sl-color-hairline: var(--sl-color-gray-5);
+  --sl-color-hairline-shade: var(--sl-color-gray-5);
+}
+
+:root[data-theme='light'] {
+  --python: #2456c9;
+  /* The brand orange is too light for small text here. */
+  --rust: #bf3a08;
+  --panel: #ffffff;
+  --mark: #ff5a1f1f;
+
+  --sl-color-white: #101a30;
+  --sl-color-gray-1: #1c2842;
+  --sl-color-gray-2: #35425e;
+  --sl-color-gray-3: #55627d;
+  --sl-color-gray-4: #8490a8;
+  --sl-color-gray-5: #c3ccdc;
+  --sl-color-gray-6: #e2e8f2;
+  --sl-color-gray-7: #eef2f8;
+  --sl-color-black: #f6f8fc;
+  --sl-color-accent-low: #ffe1d5;
+  --sl-color-accent: var(--rust);
+  --sl-color-accent-high: #6f230a;
+  --sl-color-bg-nav: var(--sl-color-black);
+  --sl-color-hairline: var(--sl-color-gray-5);
+  --sl-color-hairline-shade: var(--sl-color-gray-5);
+}
+
+h1, h2, h3, h4, .site-title {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+}
+
+.site-title {
+  color: var(--sl-color-white);
+  font-weight: 750;
+}
+
+.sl-markdown-content {
+  --sl-text-h2: 1.75rem;
+  --sl-text-h3: 1.3rem;
+}
+
+.sl-markdown-content table {
+  font-size: var(--sl-text-sm);
+  line-height: 1.5;
+}
+
+#starlight__sidebar a[aria-current='page'] {
+  background: var(--sl-color-gray-6);
+  color: var(--sl-color-white);
+  box-shadow: inset 3px 0 var(--rust);
+}
+
+/* Ligatures would show != as a character you can't type. */
+code, pre {
+  font-variant-ligatures: none;
+}
+
+/* Landing page */
+[data-has-hero] .sl-markdown-content h2 {
+  margin-top: 5rem;
+  font-size: clamp(1.9rem, 4vw, 2.75rem);
+  line-height: 1.1;
+  max-width: 20ch;
+}
+
+[data-has-hero] .sl-link-button.primary {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #0d1320;
+}
+
+[data-has-hero] .sl-markdown-content > p {
+  max-width: 42rem;
+}
