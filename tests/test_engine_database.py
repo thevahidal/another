@@ -36,6 +36,8 @@ CREATE TABLE odd (id uuid, price numeric);
 CREATE TABLE changing (id int, value int);
 INSERT INTO changing VALUES (1, 7);
 CREATE TABLE saved (value int);
+CREATE TABLE twice (id int, value int);
+INSERT INTO twice VALUES (1, 0), (2, 0);
 CREATE ROLE limited LOGIN CONNECTION LIMIT 1;
 GRANT SELECT ON users TO limited;
 """
@@ -171,6 +173,7 @@ IR = make_ir(
         "POST", "/saved", respond(result(0), status=201), inputs=[typed("body", "value", "int")],
         queries=[query("INSERT INTO saved VALUES ($1) RETURNING value", {"input": 0})],
     ),
+    handler("POST", "/bump", respond(result(0)), queries=[query("UPDATE twice SET value = value + 1 RETURNING id, value")]),
     handler("GET", "/many", respond(result(15)), queries=[query(f"SELECT {n} AS n") for n in range(16)]),
 )
 
@@ -226,7 +229,7 @@ def engine(database):
     ("/users/1", 200, {"user": USERS[0], "all": USERS, "id": "1"}),
     ("/users/9", 404, {"error": "User not found"}),
     ("/all", 200, USERS),
-    ("/first", 500, {"error": "Internal Server Error"}),
+    ("/first", 200, USERS[0]),
     ("/one/1", 200, {"id": 1}),
     ("/one/9", 200, None),
     ("/list/1", 200, [{"id": 1}]),
@@ -277,11 +280,11 @@ def test_converted_parameters(engine, path, value):
     assert engine.get(path) == (200, dump({"v": value}))
 
 
-def test_queries_of_a_request_run_concurrently(engine):
+def test_queries_of_a_request_share_one_connection(engine):
     status, _, seconds = engine.timed_get("/sleep-twice")
 
     assert status == 200
-    assert 0.5 <= seconds < 0.9
+    assert 1.0 <= seconds < 1.4
 
 
 def test_other_connections_are_served_while_one_waits(engine):
@@ -522,10 +525,17 @@ def test_invalid_input_runs_no_query(database, engine):
     assert database.sql("SELECT value FROM saved") == "5\n"
 
 
+def test_old_write_of_several_rows_answers_the_first(database, engine):
+    with Client(engine.port) as client:
+        client.send(b"POST /bump HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n")
+        assert client.receive()[::2] == (200, '{"id":1,"value":1}')
+    assert database.sql("SELECT value FROM twice ORDER BY id") == "1\n1\n"
+
+
 @pytest.mark.parametrize("kind, sql, message", [
-    ("int", "SELECT $1::text AS x", r"\$1 is text, but the input is int"),
-    ("int", "SELECT $1::bool AS x", r"\$1 is bool, but the input is int"),
-    ("bool", "SELECT $1::int4 AS x", r"\$1 is int4, but the input is bool"),
+    ("int", "SELECT $1::text AS x", r"\$1 is text, but the value is int"),
+    ("int", "SELECT $1::bool AS x", r"\$1 is bool, but the value is int"),
+    ("bool", "SELECT $1::int4 AS x", r"\$1 is int4, but the value is bool"),
 ])
 def test_input_of_the_wrong_type_stops_the_server(database, monkeypatch, kind, sql, message):
     monkeypatch.setenv("DATABASE_URL", database.url)

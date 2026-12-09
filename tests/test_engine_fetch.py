@@ -1,4 +1,5 @@
 import json
+import time
 from concurrent.futures import Future
 
 import pytest
@@ -94,7 +95,7 @@ def engine(url, monkeypatch):
 def ask(engine, path):
     future = Future()
     engine.submit(f"GET {path} HTTP/1.1\r\nHost: a\r\n\r\n".encode(), future.set_result)
-    head, _, body = future.result(10).partition(b"\r\n\r\n")
+    head, _, body = future.result(20).partition(b"\r\n\r\n")
     return int(head[9:12]), body.decode()
 
 
@@ -127,10 +128,11 @@ def test_problems_are_logged(engine, capfd):
     assert ask(engine, "/null")[0] == ask(engine, "/two")[0] == 500
     assert ask(engine, "/divide?n=0")[0] == 422
 
-    lines = capfd.readouterr().err.splitlines()
-    assert lines[0] == "/app.py:9: Loose.tag is null"
-    assert lines[1] == "/app.py:9: more than one row"
-    assert lines[2] == "/app.py:9: ERROR: division by zero"
+    # The abort comes first, so the query is never sent.
+    assert capfd.readouterr().err.splitlines() == [
+        "/app.py:9: Loose.tag is null",
+        "/app.py:9: more than one row",
+    ]
 
 
 def test_startup_warns_about_nullable_columns(url, monkeypatch, capfd):
@@ -181,3 +183,214 @@ def test_queries_are_only_read_in_get(url, monkeypatch):
 
     with pytest.raises(ValueError, match="only in GET handlers"):
         another_engine.Engine(json.dumps(make_ir(route)))
+
+
+DEPENDENT_SCHEMA = """
+CREATE TABLE people (id int PRIMARY KEY, name text NOT NULL, friend int);
+INSERT INTO people VALUES (1, 'Ada', 2), (2, 'Bo', 3), (3, 'Cy', NULL);
+CREATE SEQUENCE counter;
+"""
+PERSON = {"name": "Person", "fields": [["id", "int"], ["name", "str"], ["friend", {"optional": "int"}]]}
+PAIR = {"name": "Pair", "fields": [["person", {"type": 0}], ["friend", {"optional": {"type": 0}}]]}
+
+
+def local(number):
+    return {"local": number}
+
+
+def query(number, sql, *args, mode="maybe", row=None, missing=None):
+    arguments = [{"value": argument, "type": kind} for argument, kind in args]
+    row = row or {"type": 0}
+    fetch = {"local": number, "mode": mode, "row": row, "sql": sql, "args": arguments, "at": f"/app.py:{number}"}
+    if missing:
+        fetch["missing"] = {"status": missing[0], "message": missing[1]}
+    return fetch
+
+
+def one(number, what):
+    return when({"is_none": local(number)}, abort(404, f"{what} not found"))
+
+
+PERSON_BY_ID = "SELECT * FROM people WHERE id = $1"
+FRIEND = {"field": [local(0), 2]}
+DEPENDENT_ROUTES = [
+    reader(
+        "/pair/{id}",
+        {"fetch": [query(0, PERSON_BY_ID, (value(0), "int"))]},
+        one(0, "Person"),
+        {"fetch": [query(1, PERSON_BY_ID, (FRIEND, {"optional": "int"}))]},
+        give({"new": {"type": 1, "values": [local(0), local(1)]}}),
+        inputs=[ID], locals=2,
+    ),
+    reader(
+        "/chain/{id}",
+        {"fetch": [query(0, PERSON_BY_ID, (value(0), "int"))]},
+        one(0, "Person"),
+        {"fetch": [query(1, PERSON_BY_ID, (FRIEND, {"optional": "int"}))]},
+        one(1, "Friend"),
+        {"fetch": [query(2, PERSON_BY_ID, ({"field": [local(1), 2]}, {"optional": "int"}))]},
+        one(2, "Friend of a friend"),
+        give({"list": [{"field": [local(n), 1]} for n in range(3)]}),
+        inputs=[ID], locals=3,
+    ),
+    reader(
+        "/both/{id}/{other}",
+        {"fetch": [query(0, PERSON_BY_ID, (value(0), "int")), query(1, PERSON_BY_ID, (value(1), "int"))]},
+        one(0, "Person"),
+        one(1, "Other"),
+        give({"list": [{"field": [local(0), 1]}, {"field": [local(1), 1]}]}),
+        inputs=[ID, typed("path", "other", "int")], locals=2,
+    ),
+    reader(
+        "/count/{flag}",
+        when(
+            {"==": [value(0), lit("yes")]},
+            {"fetch": [query(0, "SELECT nextval('counter') AS n", row="int")]},
+            give(local(0)),
+        ),
+        {"fetch": [query(1, "SELECT last_value AS n FROM counter", row="int")]},
+        give(local(1)),
+        inputs=[typed("path", "flag", "str")], locals=2,
+    ),
+    reader(
+        "/next/{id}",
+        {"fetch": [query(0, PERSON_BY_ID, ({"+": [value(0), lit(1)]}, "int"))]},
+        give(local(0)),
+        inputs=[ID],
+    ),
+    reader(
+        "/order/{a}/{b}",
+        {"fetch": [
+            query(0, PERSON_BY_ID, (value(0), "int"), missing=(404, "A not found")),
+            query(1, "SELECT 1 / $1::int4 AS x", (value(1), "int"), row="int"),
+        ]},
+        give(local(1)),
+        inputs=[typed("path", "a", "int"), typed("path", "b", "int")], locals=2,
+    ),
+    reader(
+        "/order-many/{b}",
+        {"fetch": [
+            query(0, "SELECT * FROM people WHERE id < 0", mode="many", missing=(410, "Gone")),
+            query(1, "SELECT 1 / $1::int4 AS x", (value(0), "int"), row="int"),
+        ]},
+        give(local(1)),
+        inputs=[typed("path", "b", "int")], locals=2,
+    ),
+    reader(
+        "/limit",
+        when({">": [value(0), lit(100)]}, abort(400, "n: at most 100")),
+        {"fetch": [query(0, "SELECT $1::int4 AS x", (value(0), "int"), row="int")]},
+        give(local(0)),
+        inputs=[typed("query", "n", "int")],
+    ),
+    reader(
+        "/slow",
+        *[{"fetch": [query(n, "SELECT 1 AS x FROM pg_sleep(4)", row="int")]} for n in range(3)],
+        give(local(2)),
+        locals=3,
+    ),
+]
+
+
+@pytest.fixture(scope="module")
+def dependent_url(url, database):  # noqa: F811
+    database.sql(DEPENDENT_SCHEMA)
+    return url
+
+
+def dependent_engine(url, monkeypatch, pool=2):
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("DATABASE_POOL", str(pool))
+    return another_engine.Engine(json.dumps(make_ir(*DEPENDENT_ROUTES, types=[PERSON, PAIR])))
+
+
+ADA, BO, CY = ('{"id":%d,"name":"%s","friend":%s}' % person for person in [(1, "Ada", 2), (2, "Bo", 3), (3, "Cy", "null")])
+
+
+@pytest.mark.parametrize("path, status, body", [
+    ("/pair/1", 200, f'{{"person":{ADA},"friend":{BO}}}'),
+    ("/pair/3", 200, f'{{"person":{CY},"friend":null}}'),
+    ("/pair/9", 404, '{"error":"Person not found"}'),
+    ("/chain/1", 200, '["Ada","Bo","Cy"]'),
+    ("/chain/2", 404, '{"error":"Friend of a friend not found"}'),
+    ("/both/1/3", 200, '["Ada","Cy"]'),
+    ("/both/9/8", 404, '{"error":"Person not found"}'),
+    ("/both/1/8", 404, '{"error":"Other not found"}'),
+    ("/next/1", 200, BO),
+    ("/next/9223372036854775807", 500, ERROR),
+])
+def test_queries_use_earlier_results(dependent_url, monkeypatch, path, status, body):
+    engine = dependent_engine(dependent_url, monkeypatch)
+    try:
+        assert ask(engine, path) == (status, body)
+    finally:
+        engine.close()
+
+
+BIG = 2**40
+
+
+@pytest.mark.parametrize("path, status, body", [
+    ("/order/1/1", 200, "1"),
+    ("/order/1/0", 500, ERROR),
+    ("/order/9/0", 404, '{"error":"A not found"}'),
+    (f"/order/9/{BIG}", 404, '{"error":"A not found"}'),
+    (f"/order/1/{BIG}", 422, '{"error":"Invalid parameter"}'),
+    ("/order-many/0", 410, '{"error":"Gone"}'),
+    ("/limit?n=5", 200, "5"),
+    (f"/limit?n={BIG}", 400, '{"error":"n: at most 100"}'),
+])
+def test_a_group_answers_in_source_order(dependent_url, monkeypatch, path, status, body):
+    engine = dependent_engine(dependent_url, monkeypatch)
+    try:
+        assert ask(engine, path) == (status, body)
+    finally:
+        engine.close()
+
+
+def test_missing_needs_an_error_status(dependent_url, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", dependent_url)
+    code = [{"fetch": [query(0, PERSON_BY_ID, (lit(1), "int"), missing=(200, "fine"))]}, give(local(0))]
+    with pytest.raises(ValueError, match="/app.py:0: missing with status 200"):
+        another_engine.Engine(json.dumps(make_ir(reader("/x", *code), types=[PERSON])))
+
+
+def test_a_query_runs_only_when_reached(dependent_url, monkeypatch):
+    engine = dependent_engine(dependent_url, monkeypatch)
+    try:
+        counted = ask(engine, "/count/yes")
+        assert ask(engine, "/count/no") == counted
+        assert ask(engine, "/count/yes")[1] == str(int(counted[1]) + 1)
+    finally:
+        engine.close()
+
+
+def test_one_connection_serves_many_dependent_requests(dependent_url, monkeypatch):
+    engine = dependent_engine(dependent_url, monkeypatch, pool=1)
+    try:
+        futures = []
+        for _ in range(200):
+            futures.append(Future())
+            engine.submit(b"GET /chain/1 HTTP/1.1\r\nHost: a\r\n\r\n", futures[-1].set_result)
+        assert all(future.result(20).endswith(b'["Ada","Bo","Cy"]') for future in futures)
+    finally:
+        engine.close()
+
+
+def test_a_handler_has_ten_seconds_in_total(dependent_url, monkeypatch, capfd):
+    engine = dependent_engine(dependent_url, monkeypatch)
+    try:
+        start = time.monotonic()
+        assert ask(engine, "/slow") == (500, ERROR)
+        assert 9.5 < time.monotonic() - start < 11
+        assert "Postgres did not answer in time" in capfd.readouterr().err
+        assert ask(engine, "/pair/1")[0] == 200
+    finally:
+        engine.close()
+
+
+def test_at_most_sixteen_queries(dependent_url, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", dependent_url)
+    code = [{"fetch": [query(0, "SELECT 1 AS x", row="int")]}] * 17
+    with pytest.raises(ValueError, match="more than 16 queries"):
+        another_engine.Engine(json.dumps(make_ir(reader("/x", *code, give(local(0))))))

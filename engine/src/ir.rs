@@ -123,11 +123,20 @@ pub struct Fetch {
     pub args: Vec<TypedArgument>,
     /// The file and line.
     pub at: String,
+    /// The answer when `maybe` has no row or `many` an empty list.
+    #[serde(default)]
+    pub missing: Option<Missing>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Missing {
+    pub status: u16,
+    pub message: String,
 }
 
 #[derive(Clone, Deserialize)]
 pub struct TypedArgument {
-    pub value: Argument,
+    pub value: Expression,
     #[serde(rename = "type")]
     pub kind: Type,
 }
@@ -167,7 +176,7 @@ pub enum Statement {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Expression {
     Input(usize),
