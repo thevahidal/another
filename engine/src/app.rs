@@ -1,7 +1,8 @@
 use std::ops::Range;
 
 use crate::compiler::{Compiler, Handler};
-use crate::database::{self, Argument, Query, Settings};
+use crate::data::Kind;
+use crate::database::{self, Argument, Query, Row, Settings};
 use crate::http::Method;
 use crate::inputs::{Input, MAX_INPUTS};
 use crate::ir;
@@ -100,33 +101,53 @@ impl Builder {
         if route.inputs.len() > MAX_INPUTS {
             return Err(format!("more than {MAX_INPUTS} inputs"));
         }
-        self.compiler.add(&route, types)?;
+        let fetches = self.compiler.add(&route, types)?;
         let inputs = route
             .inputs
-            .into_iter()
-            .map(|input| Input::new(input, &param_names))
+            .iter()
+            .map(|input| Input::new(input.clone(), &param_names))
             .collect::<Result<Vec<_>, _>>()?;
 
         let first = self.queries.len();
-        for query in route.queries {
-            let args = query
-                .args
-                .into_iter()
-                .map(|argument| check_argument(argument, &inputs));
-            self.queries.push(Query {
-                id: self.queries.len(),
-                route: name.to_string(),
-                sql: query.sql,
-                mode: query.mode,
-                args: args.collect::<Result<_, _>>()?,
-                types: Vec::new(),
+        for query in &route.queries {
+            let args = query.args.iter().map(|argument| {
+                let kind = match argument {
+                    ir::Argument::Input(index) => inputs.get(*index).map(|input| input.kind),
+                    ir::Argument::Lit(_) => Some(Kind::Str),
+                };
+                check_argument(argument, kind, &inputs)
             });
+            let args = args.collect::<Result<_, _>>()?;
+            self.add_query(name, &query.sql, query.mode, Row::Json, args);
+        }
+        for fetch in fetches {
+            let checked = Row::new(&fetch.row, types).and_then(|row| {
+                let args = fetch.args.iter().map(|argument| {
+                    let kind = argument.kind.scalar().map(|(kind, _)| kind);
+                    check_argument(&argument.value, kind, &inputs)
+                });
+                Ok((row, args.collect::<Result<_, _>>()?))
+            });
+            let (row, args) = checked.map_err(|error| format!("{}: {error}", fetch.at))?;
+            self.add_query(&fetch.at, &fetch.sql, fetch.mode, row, args);
         }
         self.query_ranges.push(first..self.queries.len());
         self.names.push(name.to_string());
         self.patterns.push((method, pattern));
         self.inputs.push(inputs);
         Ok(())
+    }
+
+    fn add_query(&mut self, place: &str, sql: &str, mode: ir::Mode, row: Row, args: Vec<Argument>) {
+        self.queries.push(Query {
+            id: self.queries.len(),
+            place: place.to_string(),
+            sql: sql.to_string(),
+            mode,
+            row,
+            args,
+            types: Vec::new(),
+        });
     }
 
     fn finish(self) -> Result<App, String> {
@@ -156,14 +177,21 @@ impl Builder {
     }
 }
 
-fn check_argument(argument: ir::Argument, inputs: &[Input]) -> Result<Argument, String> {
-    match argument {
-        ir::Argument::Lit(literal) => Ok(Argument::Lit(literal)),
-        ir::Argument::Input(index) => inputs
-            .get(index)
-            .map(|input| Argument::Input(index, input.kind))
-            .ok_or_else(|| format!("unknown input {index}")),
+fn check_argument(
+    argument: &ir::Argument,
+    kind: Option<Kind>,
+    inputs: &[Input],
+) -> Result<Argument, String> {
+    if let ir::Argument::Input(index) = argument
+        && *index >= inputs.len()
+    {
+        return Err(format!("unknown input {index}"));
     }
+    let kind = kind.ok_or("an argument must be str, int or bool")?;
+    Ok(Argument {
+        value: argument.clone(),
+        kind,
+    })
 }
 
 #[cfg(test)]
@@ -225,7 +253,7 @@ mod tests {
         assert!(read.is_ok());
 
         let mut written = Vec::new();
-        let response = (route.handler)(&scalars, results, &mut written, &Bump::new());
+        let response = (route.handler)(&scalars, results, &mut written, &Bump::new(), &[None; _]);
         let response = &app.responses[response as usize];
         let body = response.body.as_deref().unwrap_or(&written);
         String::from_utf8(body.to_vec()).unwrap()

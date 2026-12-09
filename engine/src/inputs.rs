@@ -43,11 +43,10 @@ impl Input {
                 .map(Source::Path)
                 .ok_or_else(|| format!("unknown path input {:?}", input.name))?,
         };
-        let (kind, nullable) = match input.kind {
-            ir::Type::Scalar(kind) => (kind, false),
-            ir::Type::Optional(kind) if let ir::Type::Scalar(kind) = *kind => (kind, true),
-            _ => return Err(format!("unsupported type for input {:?}", input.name)),
-        };
+        let (kind, nullable) = input
+            .kind
+            .scalar()
+            .ok_or_else(|| format!("unsupported type for input {:?}", input.name))?;
         let input = Input {
             source,
             name: input.name,

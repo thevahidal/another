@@ -6,7 +6,7 @@ use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
 
 use crate::data::{Data, Literal, floor_divide, floor_remainder};
 use crate::inputs::Scalars;
-use crate::ir::{Dataclass, Expression, Headers, Route, Statement};
+use crate::ir::{Dataclass, Expression, Fetch, Headers, Route, Statement};
 use crate::json;
 use crate::response::Response;
 
@@ -23,7 +23,10 @@ type Items<'a> = bumpalo::collections::Vec<'a, Data<'a>>;
 
 /// A compiled handler. It writes the body, unless that is constant, and returns
 /// the index of its response.
-pub type Handler = extern "C" fn(&Scalars<'_>, &Results, &mut Vec<u8>, &Bump) -> u32;
+pub type Handler = extern "C" fn(&Scalars<'_>, &Results, &mut Vec<u8>, &Bump, &Fetched<'_>) -> u32;
+
+/// The value of each typed query, or `None` when it failed.
+pub type Fetched<'a> = [Option<Data<'a>>; MAX_QUERIES];
 
 /// `None` ends the handler with a logged 500.
 type Operation = for<'a> fn(Data<'a>, Data<'a>) -> Option<Data<'a>>;
@@ -74,6 +77,10 @@ extern "C" fn make_object<'a>(
     arena.alloc(Data::Object(dataclass, items))
 }
 
+extern "C" fn fetched<'a>(fetched: &'a Fetched<'a>, index: usize) -> Option<&'a Data<'a>> {
+    fetched[index].as_ref()
+}
+
 extern "C" fn scalar_is_none(scalar: &Data) -> bool {
     *scalar == Data::Null
 }
@@ -101,10 +108,11 @@ enum Helper {
     AddItem,
     MakeList,
     MakeObject,
+    Fetched,
 }
 
 impl Helper {
-    const ALL: [Helper; 12] = [
+    const ALL: [Helper; 13] = [
         Helper::Equal,
         Helper::WriteLiteral,
         Helper::WriteScalar,
@@ -117,6 +125,7 @@ impl Helper {
         Helper::AddItem,
         Helper::MakeList,
         Helper::MakeObject,
+        Helper::Fetched,
     ];
 
     /// The address, the number of arguments and the type returned.
@@ -134,6 +143,7 @@ impl Helper {
             Helper::AddItem => (add_item as *const u8, 2, None),
             Helper::MakeList => (make_list as *const u8, 2, Some(POINTER)),
             Helper::MakeObject => (make_object as *const u8, 3, Some(POINTER)),
+            Helper::Fetched => (fetched as *const u8, 2, Some(POINTER)),
         }
     }
 }
@@ -175,12 +185,13 @@ impl Compiler {
         })
     }
 
-    pub fn add(&mut self, route: &Route, types: &[Dataclass]) -> Result<(), String> {
+    /// Returns the typed queries of the route.
+    pub fn add(&mut self, route: &Route, types: &[Dataclass]) -> Result<Vec<Fetch>, String> {
         if route.queries.len() > MAX_QUERIES {
             return Err(format!("more than {MAX_QUERIES} queries"));
         }
         let mut context = self.module.make_context();
-        context.func.signature = signature(&self.module, 4, Some(types::I32));
+        context.func.signature = signature(&self.module, 5, Some(types::I32));
         let mut builder_context = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
 
@@ -198,6 +209,8 @@ impl Compiler {
             results: builder.block_params(entry)[1],
             body: builder.block_params(entry)[2],
             arena: builder.block_params(entry)[3],
+            fetched: builder.block_params(entry)[4],
+            fetches: Vec::new(),
             locals: Vec::new(),
             helpers,
             builder,
@@ -209,6 +222,7 @@ impl Compiler {
         if !function.block(&route.code)? {
             return Err("every path must end in a return or abort".to_string());
         }
+        let fetches = function.fetches;
         function.builder.seal_all_blocks();
         function.builder.finalize(self.module.target_config());
 
@@ -220,7 +234,7 @@ impl Compiler {
             .define_function(id, &mut context)
             .map_err(to_string)?;
         self.handlers.push(id);
-        Ok(())
+        Ok(fetches)
     }
 
     /// Returns the handlers in the order they were added.
@@ -258,6 +272,9 @@ struct FunctionCompiler<'a> {
     results: Value,
     body: Value,
     arena: Value,
+    fetched: Value,
+    /// The typed queries, in the order of their indexes after the 0.4 ones.
+    fetches: Vec<Fetch>,
     locals: Vec<Variable>,
     /// By `Helper`.
     helpers: Vec<FuncRef>,
@@ -291,6 +308,12 @@ impl<'a> FunctionCompiler<'a> {
                 return Err("there is code that never runs".to_string());
             }
             has_ended = match statement {
+                Statement::Fetch(group) => {
+                    for fetch in group {
+                        self.fetch(fetch)?;
+                    }
+                    false
+                }
                 Statement::Let { local, value } => {
                     let value = self.data(value)?;
                     let local = self.local(*local)?;
@@ -605,14 +628,6 @@ impl<'a> FunctionCompiler<'a> {
     fn operate(&mut self, name: &str, left: Value, right: Value, operation: Operation) -> Value {
         let operation = self.constant(operation);
         let result = self.call(Helper::Operate, &[self.arena, operation, left, right]);
-        let next_block = self.builder.create_block();
-        let failed_block = self.builder.create_block();
-        self.builder.set_cold_block(failed_block);
-        self.builder
-            .ins()
-            .brif(result, next_block, &[], failed_block, &[]);
-
-        self.builder.switch_to_block(failed_block);
         let reason = match name {
             "+" | "-" | "*" => "a result over 64 bits",
             "//" => "division by zero or a result over 64 bits",
@@ -621,10 +636,39 @@ impl<'a> FunctionCompiler<'a> {
         };
         let mut response = Response::error(500);
         response.problem = Some(format!("{name} failed: {reason}"));
-        self.respond(response);
-
-        self.builder.switch_to_block(next_block);
+        self.unless_null(result, response);
         result
+    }
+
+    /// Ends the handler with `response` when `address` is null.
+    fn unless_null(&mut self, address: Value, response: Response) {
+        let next_block = self.builder.create_block();
+        let failed_block = self.builder.create_block();
+        self.builder.set_cold_block(failed_block);
+        self.builder
+            .ins()
+            .brif(address, next_block, &[], failed_block, &[]);
+        self.builder.switch_to_block(failed_block);
+        self.respond(response);
+        self.builder.switch_to_block(next_block);
+    }
+
+    /// The query already ran, and a failure was logged.
+    fn fetch(&mut self, fetch: &'a Fetch) -> Result<(), String> {
+        if self.route.method != "GET" {
+            return Err("queries are only in GET handlers until step 6".to_string());
+        }
+        let index = self.route.queries.len() + self.fetches.len();
+        if index >= MAX_QUERIES {
+            return Err(format!("more than {MAX_QUERIES} queries"));
+        }
+        self.fetches.push(fetch.clone());
+        let index = self.builder.ins().iconst(POINTER, index as i64);
+        let value = self.call(Helper::Fetched, &[self.fetched, index]);
+        self.unless_null(value, Response::error(500));
+        let local = self.local(fetch.local)?;
+        self.builder.def_var(local, value);
+        Ok(())
     }
 
     /// Runs only one of the sides.

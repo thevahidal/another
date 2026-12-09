@@ -30,6 +30,18 @@ pub enum Type {
 }
 
 impl Type {
+    /// The kind and whether it may be null, for `str`, `int`, `bool` and their optionals.
+    pub fn scalar(&self) -> Option<(Kind, bool)> {
+        match self {
+            Type::Scalar(kind) => Some((*kind, false)),
+            Type::Optional(inner) => inner
+                .scalar()
+                .filter(|(_, nullable)| !nullable)
+                .map(|(kind, _)| (kind, true)),
+            _ => None,
+        }
+    }
+
     pub fn check(&self, dataclasses: &[Dataclass]) -> Result<(), String> {
         match self {
             Type::Scalar(_) => Ok(()),
@@ -62,7 +74,7 @@ fn ok() -> u16 {
     200
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Input {
     #[serde(rename = "in")]
     pub source: Source,
@@ -79,7 +91,7 @@ fn some<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Literal>, D
     Literal::deserialize(deserializer).map(Some)
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     Path,
@@ -97,11 +109,32 @@ pub struct Query {
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
-    One,
-    All,
+    /// The row, or null without one.
+    #[serde(alias = "one")]
+    Maybe,
+    #[serde(alias = "all")]
+    Many,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
+pub struct Fetch {
+    pub local: usize,
+    pub mode: Mode,
+    pub row: Type,
+    pub sql: String,
+    pub args: Vec<TypedArgument>,
+    /// The file and line.
+    pub at: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct TypedArgument {
+    pub value: Argument,
+    #[serde(rename = "type")]
+    pub kind: Type,
+}
+
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Argument {
     Input(usize),
@@ -115,6 +148,7 @@ pub enum Statement {
         local: usize,
         value: Expression,
     },
+    Fetch(Vec<Fetch>),
     If {
         condition: Expression,
         then: Vec<Statement>,

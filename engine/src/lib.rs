@@ -36,10 +36,18 @@ fn load(py: Python<'_>, ir: &str) -> PyResult<app::App> {
         .map_err(PyValueError::new_err)
 }
 
-/// Escaped, because a problem can quote a request's values.
+/// Control characters are escaped, because a problem can quote a request's values.
 fn log(subject: &str, problem: &str) {
+    let mut line = format!("{subject}: ");
+    for character in problem.chars() {
+        if character.is_control() {
+            line.extend(character.escape_debug());
+        } else {
+            line.push(character);
+        }
+    }
     // `eprintln` would panic when stderr is closed.
-    let _ = writeln!(std::io::stderr(), "{subject}: {}", problem.escape_debug());
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 /// Python writes each signal's number to the stream given to `run`. Tokio's own

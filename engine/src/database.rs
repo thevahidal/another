@@ -1,22 +1,23 @@
 use std::cell::{Cell, RefCell};
 use std::error::Error;
-use std::pin::pin;
+use std::rc::Rc;
 use std::time::Duration;
 
+use bumpalo::Bump;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{StreamExt, TryStreamExt};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::task::JoinHandle;
 use tokio::time::error::Elapsed;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
+use tokio_postgres::error::SqlState;
 use tokio_postgres::error::{DbError, Severity};
-use tokio_postgres::types::Type;
-use tokio_postgres::{Client, Config, NoTls, Row, Statement};
+use tokio_postgres::types::{Kind as PostgresKind, Type};
+use tokio_postgres::{Client, Config, NoTls, Statement};
 
-use crate::compiler::Results;
-use crate::data::{Data, Kind, Literal, is_supported};
+use crate::data::{Data, Kind, is_supported};
 use crate::inputs::Scalars;
-use crate::ir::Mode;
+use crate::ir::{self, Dataclass, Mode};
 use crate::json;
 use crate::log;
 use crate::response::Response;
@@ -35,25 +36,154 @@ const DEFAULT_POOL_SIZE: usize = 2;
 pub struct Query {
     /// Position among the queries of all routes.
     pub id: usize,
-    pub route: String,
+    /// The route, or the file and line of the query.
+    pub place: String,
     pub sql: String,
     pub mode: Mode,
+    pub row: Row,
     pub args: Vec<Argument>,
     /// What Postgres expects for each argument, filled in at startup.
     pub types: Vec<Type>,
 }
 
-pub enum Argument {
-    Input(usize, Kind),
-    Lit(Literal),
+/// What each row becomes.
+pub enum Row {
+    /// JSON with every column. Only in 0.4 handlers.
+    Json,
+    /// The only column.
+    Scalar(Kind, bool),
+    Object(&'static Dataclass),
+}
+
+impl Row {
+    pub fn new(row: &ir::Type, types: &[Dataclass]) -> Result<Self, String> {
+        if let Some((kind, nullable)) = row.scalar() {
+            return Ok(Row::Scalar(kind, nullable));
+        }
+        let ir::Type::Dataclass(index) = row else {
+            return Err("a row must be a dataclass, str, int or bool".to_string());
+        };
+        let dataclass = types
+            .get(*index)
+            .ok_or_else(|| format!("unknown type {index}"))?;
+        for (name, kind) in &dataclass.fields {
+            if kind.scalar().is_none() {
+                let class = &dataclass.name;
+                return Err(format!(
+                    "{class}.{name}: a row can only have str, int and bool fields"
+                ));
+            }
+        }
+        Ok(Row::Object(Box::leak(Box::new(dataclass.clone()))))
+    }
+
+    /// The column name, kind and nullability of each value in a row.
+    fn fields(&self) -> Vec<(&str, Kind, bool)> {
+        match self {
+            Row::Json => Vec::new(),
+            Row::Scalar(kind, nullable) => vec![("", *kind, *nullable)],
+            Row::Object(dataclass) => dataclass
+                .fields
+                .iter()
+                .map(|(name, kind)| {
+                    let (kind, nullable) = kind.scalar().expect("checked in `new`");
+                    (name.as_str(), kind, nullable)
+                })
+                .collect(),
+        }
+    }
+
+    /// How errors name a value.
+    fn describe(&self, field: &str) -> String {
+        match self {
+            Row::Object(dataclass) => format!("{}.{field}", dataclass.name),
+            _ => "the result".to_string(),
+        }
+    }
+}
+
+pub struct Argument {
+    pub value: ir::Argument,
+    pub kind: Kind,
 }
 
 impl Argument {
-    fn scalar<'a>(&'a self, scalars: &Scalars<'a>) -> Data<'a> {
-        match self {
-            Argument::Input(index, _) => scalars[*index],
-            Argument::Lit(literal) => literal.scalar(),
+    fn data<'a>(&'a self, scalars: &Scalars<'a>) -> Data<'a> {
+        match &self.value {
+            ir::Argument::Input(index) => scalars[*index],
+            ir::Argument::Lit(literal) => literal.scalar(),
         }
+    }
+}
+
+/// The rows of one query.
+pub struct Rows {
+    rows: Vec<tokio_postgres::Row>,
+    prepared: Rc<Prepared>,
+}
+
+impl Query {
+    /// The JSON of a query in a 0.4 handler.
+    pub fn write_json(&self, rows: &Rows, json: &mut Vec<u8>) -> Result<(), String> {
+        let write_rows = |json: &mut Vec<u8>| -> Result<(), String> {
+            for (index, row) in rows.rows.iter().enumerate() {
+                if index > 0 {
+                    json.push(b',');
+                }
+                rows.prepared.write_row(row, json)?;
+            }
+            Ok(())
+        };
+        match (self.mode, rows.rows.len()) {
+            (Mode::Many, _) => {
+                json.push(b'[');
+                write_rows(json)?;
+                json.push(b']');
+            }
+            (Mode::Maybe, 0) => json.extend_from_slice(b"null"),
+            (Mode::Maybe, 1) => write_rows(json)?,
+            (Mode::Maybe, _) => return Err("more than one row".to_string()),
+        }
+        Ok(())
+    }
+
+    /// The value of a typed query.
+    pub fn read<'a>(&self, rows: &'a Rows, arena: &'a Bump) -> Result<Data<'a>, String> {
+        match (self.mode, &rows.rows[..]) {
+            (Mode::Maybe, []) => Ok(Data::Null),
+            (Mode::Maybe, [row]) => self.read_row(row, &rows.prepared, arena),
+            (Mode::Maybe, _) => Err("more than one row".to_string()),
+            (Mode::Many, all) => {
+                let mut values = bumpalo::collections::Vec::with_capacity_in(all.len(), arena);
+                for row in all {
+                    values.push(self.read_row(row, &rows.prepared, arena)?);
+                }
+                Ok(Data::List(values.into_bump_slice()))
+            }
+        }
+    }
+
+    fn read_row<'a>(
+        &self,
+        row: &'a tokio_postgres::Row,
+        prepared: &Prepared,
+        arena: &'a Bump,
+    ) -> Result<Data<'a>, String> {
+        let mut values = bumpalo::collections::Vec::with_capacity_in(prepared.columns.len(), arena);
+        for ((field, _, nullable), &column) in self.row.fields().into_iter().zip(&prepared.columns)
+        {
+            let value = row
+                .try_get::<_, Data>(column)
+                .map_err(|error| describe(&error))?;
+            if value == Data::Null && !nullable {
+                return Err(format!("{} is null", self.row.describe(field)));
+            }
+            values.push(value);
+        }
+        Ok(match self.row {
+            Row::Object(dataclass) => Data::Object(dataclass, values.into_bump_slice()),
+            _ => values[0],
+        })
     }
 }
 
@@ -100,13 +230,14 @@ async fn check_all(queries: &mut [Query]) -> Result<Settings, String> {
     for query in queries {
         check_query(&connection, query)
             .await
-            .map_err(|error| format!("{}: {error} in {:?}", query.route, query.sql))?;
+            .map_err(|error| format!("{}: {error} in {:?}", query.place, query.sql))?;
     }
     Ok(settings)
 }
 
 async fn check_query(connection: &Connection, query: &mut Query) -> Result<(), String> {
-    let prepared = Prepared::new(connection, &query.sql).await?;
+    let prepared = Prepared::new(connection, query).await?;
+    warn_about_nulls(connection, query, &prepared).await?;
     let types = prepared.statement.params();
     if types.len() != query.args.len() {
         return Err(format!(
@@ -119,21 +250,49 @@ async fn check_query(connection: &Connection, query: &mut Query) -> Result<(), S
         if !is_supported(expected) {
             return Err(format!("unsupported type {expected} for ${}", number + 1));
         }
-        match argument {
-            Argument::Lit(literal) if !literal.scalar().converts_to(expected) => {
+        match &argument.value {
+            ir::Argument::Lit(literal) if !literal.scalar().converts_to(expected) => {
                 let mut value = Vec::new();
                 literal.scalar().write_json(&mut value);
                 let value = String::from_utf8_lossy(&value);
                 return Err(format!("{value} is not a valid {expected}"));
             }
-            Argument::Input(_, kind) if !kind.fits(expected) => {
-                let (number, kind) = (number + 1, kind.name());
+            ir::Argument::Input(_) if !argument.kind.fits(expected) => {
+                let (number, kind) = (number + 1, argument.kind.name());
                 return Err(format!("${number} is {expected}, but the input is {kind}"));
             }
             _ => {}
         }
     }
     query.types = types.to_vec();
+    Ok(())
+}
+
+/// Postgres does not say whether a result can be null, but a plain column has `not null`.
+async fn warn_about_nulls(
+    connection: &Connection,
+    query: &Query,
+    prepared: &Prepared,
+) -> Result<(), String> {
+    let columns = prepared.statement.columns();
+    for ((field, _, nullable), &index) in query.row.fields().into_iter().zip(&prepared.columns) {
+        let column = &columns[index];
+        let (false, Some(table), Some(number)) = (nullable, column.table_oid(), column.column_id())
+        else {
+            continue;
+        };
+        let sql = "SELECT attnotnull FROM pg_attribute WHERE attrelid = $1 AND attnum = $2";
+        let row = connection.client.query_one(sql, &[&table, &number]).await;
+        let is_not_null: bool = row
+            .and_then(|row| row.try_get(0))
+            .map_err(|error| describe(&error))?;
+        if !is_not_null {
+            let (name, column) = (query.row.describe(field), column.name());
+            let problem =
+                format!("warning: {name} is not optional, but column {column:?} can be null");
+            log(&query.place, &problem);
+        }
+    }
     Ok(())
 }
 
@@ -164,16 +323,15 @@ impl Pool {
         }
     }
 
-    /// Writes the JSON of each query to `results`, or returns the error response.
+    /// Runs every query. `None` is a query that failed, which is logged.
     pub async fn run(
         &self,
         queries: &[Query],
         scalars: &Scalars<'_>,
-        results: &mut Results,
-    ) -> Result<(), Response> {
+    ) -> Result<Vec<Option<Rows>>, Response> {
         let is_valid = queries.iter().all(|query| {
             let mut args = query.args.iter().zip(&query.types);
-            args.all(|(argument, expected)| argument.scalar(scalars).converts_to(expected))
+            args.all(|(argument, expected)| argument.data(scalars).converts_to(expected))
         });
         if !is_valid {
             return Err(Response::error_message(422, "Invalid parameter"));
@@ -182,20 +340,15 @@ impl Pool {
         let Some(mut leases) = self.lease(queries.len()).await else {
             return Err(Response::error(503));
         };
-        let work = execute(&mut leases, queries, scalars, results);
-        let Ok(succeeded) = work.await else {
+        let Ok(rows) = execute(&mut leases, queries, scalars).await else {
             // The connections may still be busy, so they are not reused.
-            log(&queries[0].route, "Postgres did not answer in time");
+            log(&queries[0].place, "Postgres did not answer in time");
             return Err(Response::error(500));
         };
         for lease in leases {
             self.idle.borrow_mut().push(lease.connection);
         }
-        if succeeded {
-            Ok(())
-        } else {
-            Err(Response::error(500))
-        }
+        Ok(rows)
     }
 
     /// Waits for one connection and adds free ones, up to `wanted`.
@@ -273,45 +426,71 @@ impl Pool {
     }
 }
 
-/// Runs all queries at once, sharing the connections. Returns whether all succeeded,
-/// or `Elapsed` when Postgres stopped answering.
+/// Runs all queries at once, sharing the connections, or returns `Elapsed` when
+/// Postgres stopped answering.
 async fn execute(
     leases: &mut [Lease<'_>],
     queries: &[Query],
     scalars: &Scalars<'_>,
-    results: &mut Results,
-) -> Result<bool, Elapsed> {
+) -> Result<Vec<Option<Rows>>, Elapsed> {
     let count = leases.len();
+    let mut rows: Vec<_> = queries.iter().map(|_| None).collect();
+    let mut is_prepared = Vec::new();
     for (index, query) in queries.iter().enumerate() {
         let prepare = leases[index % count].connection.prepare(query);
-        if let Err(error) = timeout(ANSWER_TIMEOUT, prepare).await? {
-            log(&query.route, &error);
-            return Ok(false);
+        let prepared = timeout(ANSWER_TIMEOUT, prepare).await?;
+        if let Err(error) = &prepared {
+            log(&query.place, error);
         }
+        is_prepared.push(prepared.is_ok());
     }
 
     let mut running = FuturesUnordered::new();
-    for (index, (query, json)) in queries.iter().zip(results).enumerate() {
-        let connection = &leases[index % count].connection;
-        running.push(async move { (index, connection.run(query, scalars, json).await) });
+    for (index, query) in queries.iter().enumerate() {
+        if is_prepared[index] {
+            let connection = &leases[index % count].connection;
+            running.push(async move { (index, connection.run(query, scalars).await) });
+        }
     }
 
     // Queries can be waiting for each other, so the limit restarts after each one.
-    let mut failed = Vec::new();
+    let mut stale = Vec::new();
     while let Some((index, outcome)) = timeout(ANSWER_TIMEOUT, running.next()).await? {
-        if let Err(error) = outcome {
-            let connection = &leases[index % count].connection;
-            log(&queries[index].route, &connection.failed(&error));
-            failed.push(index);
+        match outcome {
+            Ok(result) => rows[index] = Some(result),
+            Err(error) if is_stale(&error) => stale.push(index),
+            Err(error) => {
+                let connection = &leases[index % count].connection;
+                log(&queries[index].place, &connection.failed(&error));
+            }
         }
     }
     drop(running);
 
-    for &index in &failed {
-        // Preparing again recovers from a changed table.
-        leases[index % count].connection.prepared[queries[index].id] = None;
+    // A migration changed a table, so the query is checked and run once more.
+    for index in stale {
+        let (query, connection) = (&queries[index], &mut leases[index % count].connection);
+        connection.prepared[query.id] = None;
+        let retry = async {
+            connection.prepare(query).await?;
+            let result = connection.run(query, scalars).await;
+            result.map_err(|error| connection.failed(&error))
+        };
+        match timeout(ANSWER_TIMEOUT, retry).await? {
+            Ok(result) => rows[index] = Some(result),
+            Err(problem) => log(&query.place, &problem),
+        }
     }
-    Ok(failed.is_empty())
+    Ok(rows)
+}
+
+fn is_stale(error: &tokio_postgres::Error) -> bool {
+    error.as_db_error().is_some_and(|error| {
+        *error.code() == SqlState::FEATURE_NOT_SUPPORTED
+            && error
+                .message()
+                .starts_with("cached plan must not change result type")
+    })
 }
 
 struct Connection {
@@ -320,7 +499,7 @@ struct Connection {
     /// Postgres reports a fatal error before it closes the socket.
     ended: Cell<bool>,
     /// By query id, prepared on first use.
-    prepared: Vec<Option<Prepared>>,
+    prepared: Vec<Option<Rc<Prepared>>>,
 }
 
 impl Connection {
@@ -354,7 +533,7 @@ impl Connection {
 
     async fn prepare(&mut self, query: &Query) -> Result<(), String> {
         if self.prepared[query.id].is_none() {
-            self.prepared[query.id] = Some(Prepared::new(self, &query.sql).await?);
+            self.prepared[query.id] = Some(Rc::new(Prepared::new(self, query).await?));
         }
         Ok(())
     }
@@ -363,32 +542,42 @@ impl Connection {
         &self,
         query: &Query,
         scalars: &Scalars<'_>,
-        json: &mut Vec<u8>,
-    ) -> Result<(), tokio_postgres::Error> {
-        let prepared = self.prepared[query.id].as_ref().expect("prepared before");
-        let args = query.args.iter().map(|arg| arg.scalar(scalars));
-        let mut rows = pin!(self.client.query_raw(&prepared.statement, args).await?);
+    ) -> Result<Rows, tokio_postgres::Error> {
+        let prepared = Rc::clone(self.prepared[query.id].as_ref().expect("prepared before"));
+        let args = query.args.iter().map(|arg| arg.data(scalars));
+        let rows = self.client.query_raw(&prepared.statement, args).await?;
+        let rows = rows.try_collect().await?;
+        Ok(Rows { rows, prepared })
+    }
 
-        json.clear();
-        if query.mode == Mode::All {
-            json.push(b'[');
-        }
-        let mut count = 0;
-        while let Some(row) = rows.try_next().await? {
-            count += 1;
-            match query.mode {
-                Mode::One if count > 1 => continue,
-                Mode::All if count > 1 => json.push(b','),
-                _ => {}
+    /// Declares the type of each argument that Postgres cannot infer.
+    async fn prepare_statement(&self, query: &Query) -> Result<Statement, String> {
+        let unspecified = Type::new(String::new(), 0, PostgresKind::Simple, String::new());
+        let mut declared = Vec::new();
+        loop {
+            let error = match self.client.prepare_typed(&query.sql, &declared).await {
+                Ok(statement) => return Ok(statement),
+                Err(error) => error,
+            };
+            let number = error
+                .as_db_error()
+                .filter(|error| *error.code() == SqlState::INDETERMINATE_DATATYPE)
+                .and_then(|error| error.message().rsplit_once('$')?.1.parse::<usize>().ok())
+                .filter(|&number| {
+                    declared
+                        .get(number - 1)
+                        .is_none_or(|kind: &Type| kind.oid() == 0)
+                });
+            let Some((number, argument)) =
+                number.and_then(|number| Some((number, query.args.get(number - 1)?)))
+            else {
+                return Err(self.failed(&error));
+            };
+            if declared.len() < number {
+                declared.resize(number, unspecified.clone());
             }
-            prepared.write_row(&row, json)?;
+            declared[number - 1] = argument.kind.postgres();
         }
-        match query.mode {
-            Mode::All => json.push(b']'),
-            Mode::One if count == 0 => json.extend_from_slice(b"null"),
-            Mode::One => {}
-        }
-        Ok(())
     }
 }
 
@@ -400,15 +589,24 @@ impl Drop for Connection {
 
 struct Prepared {
     statement: Statement,
-    /// The JSON before each value, like `{"id":` and `,"name":`.
+    /// The JSON before each value, like `{"id":` and `,"name":`. Only in 0.4 handlers.
     keys: Vec<Vec<u8>>,
+    /// The column of each field.
+    columns: Vec<usize>,
 }
 
 impl Prepared {
-    async fn new(connection: &Connection, sql: &str) -> Result<Self, String> {
-        let prepare = connection.client.prepare(sql).await;
-        let statement = prepare.map_err(|error| connection.failed(&error))?;
+    async fn new(connection: &Connection, query: &Query) -> Result<Self, String> {
+        let statement = connection.prepare_statement(query).await?;
         let mut keys = Vec::new();
+        if !matches!(query.row, Row::Json) {
+            let columns = find_columns(&statement, query)?;
+            return Ok(Prepared {
+                statement,
+                keys,
+                columns,
+            });
+        }
         for (index, column) in statement.columns().iter().enumerate() {
             let name = column.name();
             if !is_supported(column.type_()) {
@@ -432,20 +630,57 @@ impl Prepared {
             key.push(b':');
             keys.push(key);
         }
-        Ok(Prepared { statement, keys })
+        Ok(Prepared {
+            statement,
+            keys,
+            columns: Vec::new(),
+        })
     }
 
-    fn write_row(&self, row: &Row, json: &mut Vec<u8>) -> Result<(), tokio_postgres::Error> {
+    fn write_row(&self, row: &tokio_postgres::Row, json: &mut Vec<u8>) -> Result<(), String> {
         if self.keys.is_empty() {
             json.push(b'{');
         }
         for (index, key) in self.keys.iter().enumerate() {
             json.extend_from_slice(key);
-            row.try_get::<_, Data>(index)?.write_json(json);
+            let value = row
+                .try_get::<_, Data>(index)
+                .map_err(|error| describe(&error))?;
+            value.write_json(json);
         }
         json.push(b'}');
         Ok(())
     }
+}
+
+/// The column of each field, checked against its type.
+fn find_columns(statement: &Statement, query: &Query) -> Result<Vec<usize>, String> {
+    let columns = statement.columns();
+    let is_scalar = matches!(query.row, Row::Scalar(..));
+    if is_scalar && columns.len() != 1 {
+        return Err(format!("expected one column, got {}", columns.len()));
+    }
+    let mut found = Vec::new();
+    for (field, kind, _) in query.row.fields() {
+        let name = query.row.describe(field);
+        let mut matching =
+            (0..columns.len()).filter(|&index| is_scalar || columns[index].name() == field);
+        let index = matching
+            .next()
+            .ok_or_else(|| format!("{name} has no column"))?;
+        if matching.next().is_some() {
+            return Err(format!("{name} has more than one column"));
+        }
+        let column = &columns[index];
+        if !kind.reads(column.type_()) {
+            let (kind, column_name, column_type) = (kind.name(), column.name(), column.type_());
+            return Err(format!(
+                "{name} is {kind}, but column {column_name:?} is {column_type}"
+            ));
+        }
+        found.push(index);
+    }
+    Ok(found)
 }
 
 fn describe(error: &tokio_postgres::Error) -> String {

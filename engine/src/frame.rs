@@ -1,9 +1,9 @@
 use bumpalo::Bump;
 
 use crate::app::App;
-use crate::compiler::Results;
+use crate::compiler::{MAX_QUERIES, Results};
 use crate::data::Data;
-use crate::database::Pool;
+use crate::database::{Pool, Row};
 use crate::http::{self, Request};
 use crate::inputs;
 use crate::log;
@@ -64,13 +64,35 @@ impl Frame {
             &mut self.text,
             &mut scalars,
         )?;
-        if let Some(database) = database
-            && !route.queries.is_empty()
-        {
-            let queries = &app.queries[route.queries.clone()];
-            database.run(queries, &scalars, &mut self.results).await?;
+        let queries = &app.queries[route.queries.clone()];
+        let rows = match database {
+            Some(database) if !queries.is_empty() => database.run(queries, &scalars).await?,
+            _ => Vec::new(),
+        };
+        let mut fetched = [None; MAX_QUERIES];
+        for (index, (query, rows)) in queries.iter().zip(&rows).enumerate() {
+            let read = match (&query.row, rows) {
+                (Row::Json, Some(rows)) => query.write_json(rows, &mut self.results[index]),
+                (Row::Json, None) => return Err(Response::error(500)),
+                (_, Some(rows)) => query.read(rows, &self.arena).map(|value| {
+                    fetched[index] = Some(value);
+                }),
+                (_, None) => Ok(()),
+            };
+            if let Err(problem) = read {
+                log(&query.place, &problem);
+                if matches!(query.row, Row::Json) {
+                    return Err(Response::error(500));
+                }
+            }
         }
-        let response = (route.handler)(&scalars, &self.results, &mut self.body, &self.arena);
+        let response = (route.handler)(
+            &scalars,
+            &self.results,
+            &mut self.body,
+            &self.arena,
+            &fetched,
+        );
         let response = &app.responses[response as usize];
         if let Some(problem) = &response.problem {
             log(&route.name, problem);

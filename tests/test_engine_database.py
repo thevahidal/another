@@ -226,7 +226,7 @@ def engine(database):
     ("/users/1", 200, {"user": USERS[0], "all": USERS, "id": "1"}),
     ("/users/9", 404, {"error": "User not found"}),
     ("/all", 200, USERS),
-    ("/first", 200, USERS[0]),
+    ("/first", 500, {"error": "Internal Server Error"}),
     ("/one/1", 200, {"id": 1}),
     ("/one/9", 200, None),
     ("/list/1", 200, [{"id": 1}]),
@@ -395,13 +395,14 @@ def test_frozen_connection_is_replaced(database, start):
     assert "did not answer in time" in engine.stop()
 
 
-def test_changed_table_recovers(database, start):
+def test_changed_table_recovers_at_once(database, start):
     engine = start(pool=1)
     assert engine.get("/changing") == (200, '{"id":1,"value":7}')
 
     database.sql("ALTER TABLE changing ALTER COLUMN value TYPE text")
-    assert engine.get("/changing")[0] == 500
     assert engine.get("/changing") == (200, '{"id":1,"value":"7"}')
+    database.sql("ALTER TABLE changing ALTER COLUMN value TYPE int USING value::int")
+    assert engine.get("/changing") == (200, '{"id":1,"value":7}')
 
 
 def test_reconnects_after_a_drop(database, start):

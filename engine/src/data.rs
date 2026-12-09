@@ -166,6 +166,23 @@ impl Kind {
         )
     }
 
+    /// Whether a column of this type can be read as this kind.
+    pub fn reads(self, column: &Type) -> bool {
+        match self {
+            Kind::Str => [Type::TEXT, Type::VARCHAR].contains(column),
+            _ => self.fits(column),
+        }
+    }
+
+    /// The type to declare when Postgres cannot infer one.
+    pub fn postgres(self) -> Type {
+        match self {
+            Kind::Str => Type::TEXT,
+            Kind::Int => Type::INT8,
+            Kind::Bool => Type::BOOL,
+        }
+    }
+
     /// Whether Postgres can take this kind where it expects `expected`.
     pub fn fits(self, expected: &Type) -> bool {
         match self {
