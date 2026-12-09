@@ -186,6 +186,8 @@ Any other handler with queries is one read-write transaction:
 - `abort`, a missing row or any failure rolls everything back.
 - A deadlock is a logged 500.
 - A connection lost during `COMMIT` is a logged 500 and is never retried, because nobody knows if it was saved.
+- If a table changed under a prepared query before `COMMIT`, the handler is rolled back and runs once more from the start.
+  Nothing was saved and a handler has no other effects, so this is safe.
 
 A handler has 10 seconds in total, waiting for a connection included. After that it is rolled back and a logged 500.
 

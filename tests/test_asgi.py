@@ -40,11 +40,11 @@ async def started(app):
     incoming, outgoing = asyncio.Queue(), asyncio.Queue()
     task = asyncio.create_task(app({"type": "lifespan"}, incoming.get, outgoing.put))
     await incoming.put({"type": "lifespan.startup"})
-    assert await outgoing.get() == {"type": "lifespan.startup.complete"}
+    assert await asyncio.wait_for(outgoing.get(), 10) == {"type": "lifespan.startup.complete"}
     yield
     await incoming.put({"type": "lifespan.shutdown"})
-    assert await outgoing.get() == {"type": "lifespan.shutdown.complete"}
-    await task
+    assert await asyncio.wait_for(outgoing.get(), 10) == {"type": "lifespan.shutdown.complete"}
+    await asyncio.wait_for(task, 10)
 
 
 async def call(app, method, path, query=b"", headers=(), messages=({"type": "http.request"},)):
