@@ -10,7 +10,10 @@ MAX_DEPTH = 125  # The engine reads 127 levels of JSON, and a route is inside tw
 def compile_app(app) -> str:
     types = Types()
     routes = [compile_route(route, types) for route in app.routes]
-    return json.dumps({"version": 5, "types": types.items, "routes": routes})
+    ir = {"version": 5, "types": types.items, "routes": routes}
+    if types.tables:
+        ir["schema"] = list(types.tables.values())
+    return json.dumps(ir)
 
 
 def compile_route(route, types: Types) -> dict:

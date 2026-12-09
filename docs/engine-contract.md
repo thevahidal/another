@@ -51,6 +51,13 @@ inputs, each in declared order. A missing `bearer` is a 401 `Bearer token requir
 | Missing value | 422 `{"error": "query.page: required"}` |
 | Wrong type or out of range | 422 `{"error": "body.title: expected str"}` |
 
+## Native database
+
+`database="native:<path>"` selects it (`native::memory:` keeps nothing). A call on a `Model` carries a `plan` next to its `sql`, and the IR has a top-level `schema` with the tables of the models. The engine runs the plan, or the `sql` on Postgres, so the compiler does not know which. A query without a plan is refused on the native database.
+
+- A plan is `{"op": "select" | "count" | "insert" | "update" | "delete", "table", ...}` with a condition tree `{"c": "and" | "or" | "not" | "cmp" | "null" | "flag" | "argnull", ...}`. `arg` is a position in the query's `args`.
+- The file is a log: a header line naming the tables, then one JSON line for each committed transaction, which is synced before the answer. A last line that is cut off is dropped when the file is opened, and the file is locked.
+
 ## Postgres
 
 - `database` (a url, no TLS yet), needed only if some route has queries; without it the engine refuses to start. Each

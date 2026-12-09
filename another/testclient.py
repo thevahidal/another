@@ -21,7 +21,7 @@ class TestClient:
 
     def __init__(self, app, database: str | None = None) -> None:
         """With `database`, everything until `close()` is one transaction that is rolled back."""
-        self.engine = InProcessEngine(app, database)
+        self.engine = InProcessEngine(app, database, testing=True)
 
     def __enter__(self):
         return self

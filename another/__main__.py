@@ -6,6 +6,7 @@ import another_engine
 
 from .app import Another
 from .compiler import compile_app
+from .engine import engine_arguments
 from .exceptions import CompileError
 
 
@@ -36,7 +37,9 @@ def main() -> None:
         sys.exit(f"Cannot compile {args.app}\n{e}")
 
     try:
-        arguments = app.database.engine_arguments() if app.database else {}
+        arguments = engine_arguments(app, ir)
+        if arguments.get("database", "").startswith("native:"):
+            print(f"database: native, {arguments['database'].removeprefix('native:')}", file=sys.stderr)
         another_engine.serve(ir, args.host, args.port, args.workers, **arguments)
     except ValueError as e:
         sys.exit(f"Cannot serve {args.app}\n{e}")

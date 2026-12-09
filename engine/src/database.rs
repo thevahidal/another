@@ -49,6 +49,8 @@ pub struct Query {
     pub is_batch: bool,
     /// What Postgres expects for each argument, filled in at startup.
     pub types: Vec<Type>,
+    /// What the native database runs, instead of `sql`.
+    pub plan: Option<crate::native::Plan>,
 }
 
 /// What each row becomes.
@@ -95,7 +97,7 @@ impl Row {
     }
 
     /// The column name, kind and nullability of each value in a row.
-    fn fields(&self) -> Vec<(&str, Kind, bool)> {
+    pub(crate) fn fields(&self) -> Vec<(&str, Kind, bool)> {
         match self {
             Row::Count => Vec::new(),
             Row::Scalar(kind, nullable) => vec![("", *kind, *nullable)],
@@ -111,7 +113,7 @@ impl Row {
     }
 
     /// How errors name a value.
-    fn describe(&self, field: &str) -> String {
+    pub(crate) fn describe(&self, field: &str) -> String {
         match self {
             Row::Object(dataclass) => format!("{}.{field}", dataclass.name),
             _ => "the result".to_string(),

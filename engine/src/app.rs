@@ -1,8 +1,9 @@
 use std::ops::Range;
 
+use crate::backend::{self, Settings};
 use crate::compiler::{Compiler, Handler};
 use crate::data::Kind;
-use crate::database::{self, Query, Row, Settings};
+use crate::database::{Query, Row};
 use crate::http::Method;
 use crate::inputs::{Input, MAX_INPUTS};
 use crate::ir;
@@ -22,6 +23,7 @@ pub struct App {
     pub method_not_allowed: Response,
     /// Present when some route has queries.
     pub database: Option<Settings>,
+    pub schema: Vec<ir::TableDef>,
 }
 
 pub struct Route {
@@ -50,7 +52,13 @@ impl App {
     ) -> Result<Self, String> {
         let mut app = App::from_ir(json)?;
         if !app.queries.is_empty() {
-            app.database = Some(database::check(&mut app.queries, url, pool, rollback)?);
+            app.database = Some(backend::check(
+                &mut app.queries,
+                url,
+                pool,
+                rollback,
+                &app.schema,
+            )?);
         }
         Ok(app)
     }
@@ -81,7 +89,9 @@ impl App {
                 .add(&name, route, &ir.types)
                 .map_err(|error| format!("{name}: {error}"))?;
         }
-        builder.finish()
+        let mut app = builder.finish()?;
+        app.schema = ir.schema;
+        Ok(app)
     }
 
     pub fn route(&self, found: Match) -> Option<&Route> {
@@ -158,7 +168,9 @@ impl Builder {
                 let (row, args, missing) =
                     checked.map_err(|error| format!("{}: {error}", fetch.at))?;
                 self.add_query(&fetch.at, &fetch.sql, fetch.mode, row, args, missing);
-                self.queries.last_mut().expect("just added").is_batch = fetch.each.is_some();
+                let added = self.queries.last_mut().expect("just added");
+                added.is_batch = fetch.each.is_some();
+                added.plan = fetch.plan.clone();
             }
             group_ranges.push(start..self.queries.len() - first);
         }
@@ -193,6 +205,7 @@ impl Builder {
             missing,
             is_batch: false,
             types: Vec::new(),
+            plan: None,
         });
     }
 
@@ -221,6 +234,7 @@ impl Builder {
             not_found: Response::error(404),
             method_not_allowed: Response::error(405),
             database: None,
+            schema: Vec::new(),
         })
     }
 }

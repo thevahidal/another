@@ -1,0 +1,67 @@
+---
+title: The built-in database
+description: Store models in one file inside the engine, with nothing to install. Experimental.
+---
+
+:::caution
+Experimental. It is small on purpose, and [Postgres](/another/connectors/postgres/) is the choice for production until it has run on real work. What it cannot do yet is listed at the end.
+:::
+
+An app that only calls [Models](/another/guides/models/) and names no database uses this one. The data goes to `another.data` in the directory where you start the server, and the server prints the path when it starts:
+
+```python title="main.py"
+from typing import Annotated
+
+from another import Another
+from another.db import Create, Model
+from another.validate import Length
+
+app = Another()
+
+class Note(Model):
+    id: int
+    title: Annotated[str, Length(1, 80)]
+    done: bool = False
+
+@app.post("/notes", status=201)
+def add_note(note: Create[Note]) -> Note:
+    return Note.create(note)
+
+@app.get("/notes")
+def list_notes(done: bool | None = None) -> list[Note]:
+    return Note.filter(Note.done == done).all()
+```
+
+```console
+$ python -m another run main:app
+database: native, another.data
+$ curl localhost:8000/notes -H "content-type: application/json" -d '{"title": "Buy milk"}'
+{"id":1,"title":"Buy milk","done":false}
+```
+
+To choose the file, or to say it out loud, name it:
+
+```python
+from another.databases.native import Native
+
+app = Another(database=Native("data/notes.data"))
+```
+
+`TestClient` always gives each test a fresh database in memory, whatever the app names, so tests never touch a file. `Native(":memory:")` does the same in a server.
+
+## How it keeps your data
+
+- Each handler that writes is one transaction. The changes are appended to the file as one line, and the engine waits until the disk has it before it answers. A handler that fails, or answers with an error, changes nothing.
+- When the server starts it replays the file. A last line that was cut off, because the process was killed in the middle of a write, is dropped. Anything that was answered is there: a test kills a writer with `SIGKILL` and checks this.
+- A damaged line in the middle of the file is not guessed at. The server refuses to start and says where.
+- The file is locked, so a second process cannot open it and corrupt it. Run one server per file. Its workers are threads of that process, so `--workers` is fine.
+- An `int` key that you do not give is the next number. A key that exists is a 409. A missing value for a column that cannot be null is a 422.
+
+## What it cannot do yet
+
+- **Change a table.** If the models no longer match the file, the server refuses to start and says so. Migrations are next, and until then start a new file.
+- **Run SQL.** It runs calls on a Model, not `one(...)` or `many(...)`. The server says which query when it refuses.
+- **Look anything up but the key fast.** `get` and `filter(Note.id == ...)` are a tree lookup. Any other filter reads the table. All of it lives in memory.
+- **Compact the file.** It grows with every change.
+- **Compare a `Decimal`** column, or change a key with `update`.
+- **Let readers wait for nothing.** While a handler writes, other handlers wait for it.

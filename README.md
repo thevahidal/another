@@ -50,6 +50,41 @@ $ curl localhost:8000/rooms/seven
 
 The [tutorial](https://thevahidal.github.io/another/tutorial/menu/) builds a small café API and needs nothing but this install.
 
+## With a database
+
+The built-in database needs nothing installed. Name a model and the data goes to a file next to where you start the server:
+
+```python
+# main.py
+from typing import Annotated
+
+from another import Another
+from another.db import Create, Model
+from another.validate import Length
+
+app = Another()
+
+class Note(Model):
+    id: int
+    title: Annotated[str, Length(1, 80)]
+    done: bool = False
+
+@app.post("/notes", status=201)
+def add_note(note: Create[Note]) -> Note:
+    return Note.create(note)
+
+@app.get("/notes")
+def list_notes(done: bool | None = None) -> list[Note]:
+    return Note.filter(Note.done == done).all()
+```
+
+```console
+$ curl localhost:8000/notes -H "content-type: application/json" -d '{"title": "Buy milk"}'
+{"id":1,"title":"Buy milk","done":false}
+```
+
+`Create[Note]` is the body for a new note: the model's fields and checks, without the `id`. The title is checked once, on the model. Each change is on disk before the answer. It is experimental, [and small on purpose](https://thevahidal.github.io/another/guides/native/).
+
 ## With Postgres
 
 ```python

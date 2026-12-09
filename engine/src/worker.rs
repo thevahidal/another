@@ -13,9 +13,9 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep};
 
 use crate::app::App;
+use crate::backend::Pool;
 use crate::clock::Clock;
 use crate::connection;
-use crate::database::Pool;
 use crate::inprocess;
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);

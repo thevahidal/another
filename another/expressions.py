@@ -32,6 +32,8 @@ class Types:
     def __init__(self) -> None:
         self.items = []
         self.numbers = {}
+        # The Models whose tables the native database creates.
+        self.tables = {}
 
     def number(self, cls) -> int:
         if cls not in self.numbers:

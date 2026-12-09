@@ -147,7 +147,7 @@ class HandlerCompiler(ExpressionCompiler, OrmCompiler):
         if self.query_count > MAX_QUERIES:
             raise self.error(node, f"more than {MAX_QUERIES} queries in one handler")
 
-        each = None
+        each = plan = None
         if find_global(self.handler, call.func) in QUERIES:
             arguments = self.bind(call, function)
             row = find_global(self.handler, arguments["row"]) if "row" in arguments else int
@@ -162,7 +162,7 @@ class HandlerCompiler(ExpressionCompiler, OrmCompiler):
             else:
                 sql, args = self.sql(arguments["query"])
         else:
-            _, row, sql, args = self.orm(call)
+            _, row, sql, args, plan = self.orm(call)
         if is_get and writes(sql):
             raise self.error(call, f"this SQL writes, but a {self.route.method} handler only reads: use another method")
 
@@ -176,6 +176,8 @@ class HandlerCompiler(ExpressionCompiler, OrmCompiler):
             fetch["row"] = self.types.type(row)
         if each:
             fetch["each"] = each
+        if plan:
+            fetch["plan"] = plan
 
         hint = list[row] if function is many else row
         before = self.scope

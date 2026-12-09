@@ -1,3 +1,4 @@
+import json
 import weakref
 from concurrent.futures import Future
 from urllib.parse import quote
@@ -5,19 +6,45 @@ from urllib.parse import quote
 import another_engine
 
 from .compiler import compile_app
+from .databases.native import MEMORY, Native
 
 MAX_BODY = 1024 * 1024  # Same as MAX_BODY in engine/src/http.rs.
 # These describe the client's connection. The engine gets a complete request instead.
 CONNECTION_HEADERS = {b"connection", b"content-length", b"expect", b"host", b"transfer-encoding"}
 
 
+def fetches(ir) -> list:
+    """Every query in the compiled app."""
+    if isinstance(ir, dict):
+        found = [item for item in ir.get("fetch", []) if isinstance(item, dict)]
+        return found + [item for value in ir.values() for item in fetches(value)]
+    if isinstance(ir, list):
+        return [item for value in ir for item in fetches(value)]
+    return []
+
+
+def engine_arguments(app, ir: str, testing: bool = False) -> dict:
+    """What tells the engine which database to use. An app that only calls Models and names none gets a Native one."""
+    database = app.database
+    if database is None:
+        queries = fetches(json.loads(ir))
+        if not queries or any("plan" not in query for query in queries):
+            return {}
+        database = Native()
+    if testing and isinstance(database, Native):
+        database = Native(MEMORY)
+    return database.engine_arguments()
+
+
 class InProcessEngine:
-    def __init__(self, app, database: str | None = None) -> None:
+    def __init__(self, app, database: str | None = None, testing: bool = False) -> None:
         """`database` is a url that replaces the app's, with everything one transaction that is rolled back."""
-        arguments = app.database.engine_arguments() if app.database else {}
+        ir = compile_app(app)
         if database is not None:
             arguments = {"database": database, "rollback": True}
-        self.engine = another_engine.Engine(compile_app(app), **arguments)
+        else:
+            arguments = engine_arguments(app, ir, testing)
+        self.engine = another_engine.Engine(ir, **arguments)
         # Also closes it when it is garbage collected and before Python exits.
         self.close = weakref.finalize(self, self.engine.close)
 
