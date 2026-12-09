@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.8.0](https://github.com/thevahidal/another/compare/v0.7.0...v0.8.0) (2026-12-09)
+
+
+### Features
+
+* built-in native database, the default for apps that only call Models ([30c4cd3](https://github.com/thevahidal/another/commit/30c4cd36c6eade3a9ea849a7b425622d1d9672c0))
+* Create[Model] body keeps the model's constraints, create(body), validate with constraints in the docs ([3e2e7b2](https://github.com/thevahidal/another/commit/3e2e7b24843299124917f91c87458d71a9812b4b))
+* db diff, apply and check compare the models with the live database ([96bffee](https://github.com/thevahidal/another/commit/96bffee4218ccddbd1fbf84a331d80da5353b442))
+
+
+### Bug Fixes
+
+* native log survives failed writes and cut characters, no decimal sort or key, Create drops annotated int keys ([bb3af8b](https://github.com/thevahidal/another/commit/bb3af8bdb437271f1aea8809fddca14720abf62b))
+
 ## [0.7.0](https://github.com/thevahidal/another/compare/v0.6.0...v0.7.0) (2026-12-09)
 
 

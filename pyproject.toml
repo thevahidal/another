@@ -1,12 +1,12 @@
 [project]
 name = "another"
-version = "0.7.0"
+version = "0.8.0"
 description = ""
 authors = [{ name = "Vahid Al", email = "thevahidal@gmail.com" }]
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
-    "another-engine==0.7.0", # x-release-please-version
+    "another-engine==0.8.0", # x-release-please-version
 ]
 
 [project.optional-dependencies]
