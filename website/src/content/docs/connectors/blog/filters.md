@@ -38,4 +38,4 @@ Three things are going on:
 - **A missing filter is `NULL`.** `author` is `int | None`, and `$1::int8 IS NULL OR ...` makes the condition true when it is not given. The query is a constant, so this is how a filter becomes optional.
 - **The limit is capped in SQL.** Handlers can't compare with `<` yet, but Postgres can: `least(greatest($3::int8, 0), 100)` keeps it between 0 and 100. The response still shows the limit that was asked for.
 
-Next: [one post and its comments](/another/tutorial/one-post/).
+Next: [one post and its comments](/another/connectors/blog/one-post/).

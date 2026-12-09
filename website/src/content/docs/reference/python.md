@@ -88,7 +88,7 @@ If the whole of `data` is empty or false, such as `None`, `[]` or `0`, the body 
 
 ## Queries
 
-`db.one("SQL", ...)` and `db.all("SQL", ...)`, where the SQL is a literal string and each argument is an input, `req.params["name"]` or a string literal. [Database](/another/guides/database/) has the details.
+`db.one("SQL", ...)` and `db.all("SQL", ...)`, where the SQL is a literal string and each argument is an input, `req.params["name"]` or a string literal. [Postgres](/another/connectors/postgres/) has the details.
 
 ## Inputs
 

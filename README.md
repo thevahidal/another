@@ -9,7 +9,7 @@ Nobody asked. Here it is anyway.
 
 "Another" Python backend framework. It reads your handlers once, compiles them to machine code and answers requests from a Rust server. If a handler can't be compiled, the server doesn't start and tells you the file and line.
 
-**[Documentation](https://thevahidal.github.io/another/)** · [Tutorial](https://thevahidal.github.io/another/tutorial/first-route/) · [What compiles](https://thevahidal.github.io/another/reference/python/) · [Roadmap](https://thevahidal.github.io/another/project/roadmap/)
+**[Documentation](https://thevahidal.github.io/another/)** · [Tutorial](https://thevahidal.github.io/another/tutorial/menu/) · [What compiles](https://thevahidal.github.io/another/reference/python/) · [Roadmap](https://thevahidal.github.io/another/project/roadmap/)
 
 ## Install
 
@@ -45,7 +45,7 @@ $ curl localhost:8000/rooms/seven
 {"error": "path.id: expected int"}
 ```
 
-It also queries Postgres. The [tutorial](https://thevahidal.github.io/another/tutorial/first-route/) builds a small blog API with filters, paging and joins.
+The [tutorial](https://thevahidal.github.io/another/tutorial/menu/) builds a small café API and needs nothing but this install. To use a database, add the [Postgres connector](https://thevahidal.github.io/another/connectors/postgres/).
 
 ## Before you use it
 

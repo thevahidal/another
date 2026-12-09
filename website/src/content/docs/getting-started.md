@@ -85,4 +85,4 @@ Put your `main.py` there and run it with `uv run --extra native python -m anothe
 
 ## Next
 
-Build something with a database in the [tutorial](/another/tutorial/first-route/), or go straight to [typed inputs](/another/guides/inputs/).
+Build a small café API in the [tutorial](/another/tutorial/menu/), or go straight to [typed inputs](/another/guides/inputs/).

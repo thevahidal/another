@@ -4,11 +4,11 @@ description: Create the tutorial database and serve a health route.
 ---
 
 import { Code } from '@astrojs/starlight/components';
-import schema from '../../../../../examples/blog/schema.sql?raw';
+import schema from '../../../../../../examples/blog/schema.sql?raw';
 
-In this tutorial you build a read-only blog API: posts with filters and paging, comments and authors. The finished app is [examples/blog](https://github.com/thevahidal/another/tree/main/examples/blog) in the repository.
+In this tutorial you build a read-only blog API on Postgres: posts with filters and paging, comments and authors. The finished app is [examples/blog](https://github.com/thevahidal/another/tree/main/examples/blog) in the repository.
 
-You need another [installed](/another/getting-started/), and a Postgres server you can create a database on.
+If you are new to another, do the [first tutorial](/another/tutorial/menu/) before this one. You need a Postgres server you can create a database on.
 
 ## Create the database
 
@@ -38,7 +38,7 @@ def health(req):
     return Response({"status": "ok"})
 ```
 
-Every handler takes the request as its first argument, even when it doesn't use it. `HTTPException` and `db` are for the next steps.
+`HTTPException` and `db` are for the next steps.
 
 ```bash
 python -m another run app:app
@@ -47,12 +47,6 @@ python -m another run app:app
 ```console
 $ curl localhost:8000/health
 {"status": "ok"}
-$ curl localhost:8000/nothing
-{"error": "Not Found"}
-$ curl -X POST localhost:8000/health
-{"error": "Method Not Allowed"}
 ```
 
-You get `404` and `405` without writing them.
-
-Next: [list the posts](/another/tutorial/list-posts/).
+Next: [list the posts](/another/connectors/blog/list-posts/).

@@ -45,12 +45,27 @@ export default defineConfig({
       sidebar: [
         'getting-started',
         {
-          label: 'Tutorial: a blog API',
-          items: ['tutorial/first-route', 'tutorial/list-posts', 'tutorial/filters', 'tutorial/one-post'],
+          label: 'Tutorial: a café API',
+          items: ['tutorial/menu', 'tutorial/drink', 'tutorial/order'],
         },
         {
           label: 'Guides',
-          items: ['guides/inputs', 'guides/database', 'guides/errors', 'guides/testing', 'guides/production', 'guides/asgi'],
+          items: ['guides/inputs', 'guides/errors', 'guides/testing', 'guides/production', 'guides/asgi'],
+        },
+        {
+          label: 'Connectors',
+          items: [
+            'connectors/postgres',
+            {
+              label: 'Tutorial: a blog API',
+              items: [
+                'connectors/blog/setup',
+                'connectors/blog/list-posts',
+                'connectors/blog/filters',
+                'connectors/blog/one-post',
+              ],
+            },
+          ],
         },
         {
           label: 'Reference',

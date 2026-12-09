@@ -1,9 +1,9 @@
 ---
-title: Database
-description: Query Postgres with db.one and db.all.
+title: Postgres
+description: Connect an app to Postgres and query it with db.one and db.all.
 ---
 
-`db` talks to Postgres. Set `DATABASE_URL` before starting the server.
+Postgres is a connector: an app works without it, and uses it through `db`. It comes with `another[native]`, and it is the only connector so far. Set `DATABASE_URL` before starting the server.
 
 ```python title="main.py"
 from another import Another, HTTPException, Response, db
@@ -24,7 +24,7 @@ $ curl localhost:8000/authors/1
 {"author": {"id": 1, "name": "Ada"}, "posts": [{"id": 1, "title": "Hello, engine"}, {"id": 2, "title": "Why 100% compiled?"}]}
 ```
 
-The examples on this page use the tables from the [tutorial](/another/tutorial/first-route/).
+The examples on this page use the tables from the [blog tutorial](/another/connectors/blog/setup/).
 
 - `db.one` gives the first row, or `None`.
 - `db.all` gives a list of rows, which may be empty.

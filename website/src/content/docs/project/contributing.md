@@ -12,7 +12,7 @@ You need [uv](https://docs.astral.sh/uv/), and [Rust](https://rustup.rs) for the
 | `another/` | The framework and the compiler, in Python |
 | `engine/` | The server, in Rust |
 | `tests/` | Tests for both |
-| `examples/blog/` | The app from the [tutorial](/another/tutorial/first-route/) |
+| `examples/blog/` | The app from the [blog tutorial](/another/connectors/blog/setup/) |
 | `bench/` | [Benchmarks](/another/project/benchmarks/) |
 | `docs/` | Goals and design notes |
 | `website/` | This site |

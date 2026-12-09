@@ -46,4 +46,4 @@ GET /posts: unsupported type date for column "published_on" in "SELECT id, publi
 
 At startup the engine asks Postgres to prepare every query. A typo in a table or column name is caught in the same way.
 
-Next: [filters and paging](/another/tutorial/filters/).
+Next: [filters and paging](/another/connectors/blog/filters/).

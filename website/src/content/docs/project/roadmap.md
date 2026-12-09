@@ -19,7 +19,7 @@ The way handlers are written will also be redesigned in 0.5, so code for 0.4 wil
 
 ## Ideas for after 1.0
 
-- A built-in database: in memory, with a write-ahead log, transactions and indexes
+- A built-in database, so an app can store data without Postgres: in memory, with a write-ahead log, transactions and indexes
 - Replication: read replicas, writes confirmed by a follower, Raft failover
 - Routes as MCP tools, and request replay
 
