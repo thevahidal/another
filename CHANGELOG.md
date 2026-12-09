@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.6.0](https://github.com/thevahidal/another/compare/v0.5.0...v0.6.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* raise HTTPError subclasses instead of abort, and move queries to another.db
+
+### Features
+
+* build the engine for Windows and stop the server without Unix sockets ([091d4d0](https://github.com/thevahidal/another/commit/091d4d0eb8c94d6830aa79d469487cadaf5b2fd1))
+* check Length, Range, Pattern and Email constraints on input ([84ef58c](https://github.com/thevahidal/another/commit/84ef58c77293beaddc6f842ae87bd02958bea96f))
+* Model classes compile get, filter, create, update and delete to SQL ([b57fbc6](https://github.com/thevahidal/another/commit/b57fbc6c50b82a64dbfd699f041c2f478e46b918))
+* raise HTTPError subclasses instead of abort, and move queries to another.db ([f69ba54](https://github.com/thevahidal/another/commit/f69ba542e6db085bd1a7077cdd64269f63eff468))
+* read headers, cookies and bearer tokens as typed inputs ([b67210f](https://github.com/thevahidal/another/commit/b67210f14e5f758c086f6e65c324533029be6745))
+
+
+### Bug Fixes
+
+* ORM skip rule only under and, first with limit, optional constrained inputs, Rust regex syntax ([635bfe7](https://github.com/thevahidal/another/commit/635bfe7eadf767af311568c1fc8cf17c0346bbc4))
+
+
+### Documentation
+
+* describe raise, inputs, validation and models ([065aaaf](https://github.com/thevahidal/another/commit/065aaafbb35c60e0d0e5fdb1445566e19b4a8ef0))
+* drop machine details, require PG_BIN ([2ee0b2a](https://github.com/thevahidal/another/commit/2ee0b2a30fc5944db9527a7c574204e07f135483))
+* lead the README Postgres example with models ([1a08500](https://github.com/thevahidal/another/commit/1a08500a01f5c5bb7bc856dd8ded74a4b2abcb4b))
+* say how to configure the database in the README ([aafd6d4](https://github.com/thevahidal/another/commit/aafd6d46cfa8e2061817063a9d4849861d085f4c))
+* Windows support and header inputs in the contract ([6fbc6d3](https://github.com/thevahidal/another/commit/6fbc6d31e5ff75f626e214caebe7da71169a02de))
+
 ## [0.5.0](https://github.com/thevahidal/another/compare/v0.4.2...v0.5.0) (2026-12-09)
 
 
