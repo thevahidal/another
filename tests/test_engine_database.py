@@ -559,7 +559,6 @@ def test_input_of_the_wrong_type_stops_the_server(database, monkeypatch, kind, s
     (query("SELEC 1"), "syntax error"),
     (query("SELECT * FROM missing"), 'relation "missing" does not exist'),
     (query("SELECT id FROM odd", row=ID), 'Id.id is int, but column "id" is uuid'),
-    (query("SELECT 1 AS x FROM odd WHERE price = $1", lit("1")), r"unsupported type numeric for \$1"),
     (query("SELECT 1 AS x WHERE 1 = $1"), "expected 1 arguments, got 0"),
     (query("SELECT 1 AS x", lit("1")), "expected 0 arguments, got 1"),
     (query("SELECT 1 AS x, 2 AS x"), "X.x has more than one column"),

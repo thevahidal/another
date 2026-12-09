@@ -508,7 +508,7 @@ mod tests {
                 "not a int",
             ),
             (
-                json!({"in": "query", "name": "a", "type": "decimal"}),
+                json!({"in": "query", "name": "a", "type": "nope"}),
                 "invalid IR",
             ),
         ];

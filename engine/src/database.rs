@@ -17,7 +17,7 @@ use tokio_postgres::types::{Kind as PostgresKind, Type};
 use tokio_postgres::{Client, Config, NoTls, Statement};
 
 use crate::compiler::{Arguments, MAX_ITEMS};
-use crate::data::{Data, Kind, is_supported};
+use crate::data::{Data, Kind, Numeric, is_supported};
 use crate::ir::{self, Dataclass, Mode};
 use crate::log;
 use crate::response::Response;
@@ -155,13 +155,26 @@ impl Query {
         for ((field, _, nullable), &column) in self.row.fields().into_iter().zip(&prepared.columns)
         {
             // Text is copied, because the rows are gone before the handler ends.
-            let value = match row.try_get(column).map_err(|error| describe(&error))? {
-                Data::Text(text) => Data::Text(arena.alloc_str(text)),
-                Data::Null => Data::Null,
-                Data::Bool(value) => Data::Bool(value),
-                Data::Int(value) => Data::Int(value),
-                Data::Float(value) => Data::Float(value),
-                Data::List(_) | Data::Object(..) => unreachable!("not read from Postgres"),
+            let value = if *row.columns()[column].type_() == Type::NUMERIC {
+                let value = row.try_get::<_, Option<Numeric>>(column);
+                match value.map_err(|error| describe(&error))? {
+                    Some(Numeric(text)) => Data::Decimal(arena.alloc_str(&text)),
+                    None => Data::Null,
+                }
+            } else {
+                match row.try_get(column).map_err(|error| describe(&error))? {
+                    Data::Text(text) => Data::Text(arena.alloc_str(text)),
+                    Data::Null => Data::Null,
+                    Data::Bool(value) => Data::Bool(value),
+                    Data::Int(value) => Data::Int(value),
+                    Data::Float(value) => Data::Float(value),
+                    Data::Date(days) => Data::Date(days),
+                    Data::DateTime(micros) => Data::DateTime(micros),
+                    Data::Uuid(bytes) => Data::Uuid(bytes),
+                    Data::Decimal(_) | Data::List(_) | Data::Object(..) => {
+                        unreachable!("not read from Postgres as Data")
+                    }
+                }
             };
             if value == Data::Null && !nullable {
                 return Err(format!("{} is null", self.row.describe(field)));
@@ -247,7 +260,11 @@ async fn check_query(connection: &Connection, query: &mut Query) -> Result<(), S
     }
     for (number, (argument, expected)) in query.args.iter().zip(types).enumerate() {
         if !is_supported(expected) {
-            return Err(format!("unsupported type {expected} for ${}", number + 1));
+            let hint = hint(expected);
+            return Err(format!(
+                "unsupported type {expected} for ${}{hint}",
+                number + 1
+            ));
         }
         if !argument.fits(expected) {
             let (number, kind) = (number + 1, argument.name());
@@ -852,13 +869,23 @@ fn find_columns(statement: &Statement, query: &Query) -> Result<Vec<usize>, Stri
         let column = &columns[index];
         if !kind.reads(column.type_()) {
             let (kind, column_name, column_type) = (kind.name(), column.name(), column.type_());
+            let hint = hint(column_type);
             return Err(format!(
-                "{name} is {kind}, but column {column_name:?} is {column_type}"
+                "{name} is {kind}, but column {column_name:?} is {column_type}{hint}"
             ));
         }
         found.push(index);
     }
     Ok(found)
+}
+
+/// A `timestamp` has no time zone, so Python could not tell which moment it is.
+fn hint(kind: &Type) -> &'static str {
+    if *kind == Type::TIMESTAMP {
+        "; use timestamptz, which knows the time zone"
+    } else {
+        ""
+    }
 }
 
 fn describe(error: &tokio_postgres::Error) -> String {

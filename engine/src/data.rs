@@ -5,6 +5,7 @@ use bytes::BytesMut;
 use serde::Deserialize;
 use tokio_postgres::types::{FromSql, IsNull, ToSql, Type};
 
+use crate::formats::{self, Decimal};
 use crate::ir::Dataclass;
 use crate::json;
 
@@ -18,6 +19,13 @@ pub enum Data<'a> {
     Int(i64),
     /// Never NaN or infinite.
     Float(f64),
+    /// Days since 1970-01-01, within Python's years 1 to 9999.
+    Date(i64),
+    /// Microseconds since 1970 in UTC, within Python's years 1 to 9999.
+    DateTime(i64),
+    Uuid([u8; 16]),
+    /// Any text `Decimal::parse` takes, which keeps its digits as written.
+    Decimal(&'a str),
     Text(&'a str),
     List(&'a [Data<'a>]),
     Object(&'a Dataclass, &'a [Data<'a>]),
@@ -33,6 +41,11 @@ impl<'a> Data<'a> {
                 output.extend_from_slice(itoa::Buffer::new().format(*number).as_bytes());
             }
             Data::Float(number) => json::write_float(output, *number),
+            Data::Date(_) | Data::DateTime(_) | Data::Uuid(_) | Data::Decimal(_) => {
+                let mut text = String::new();
+                self.write_text(&mut text);
+                json::write_string(output, &text);
+            }
             Data::Text(text) => json::write_string(output, text),
             Data::List(items) => {
                 output.push(b'[');
@@ -60,12 +73,27 @@ impl<'a> Data<'a> {
         }
     }
 
+    /// As `str()` in Python, for the kinds JSON has no type for.
+    fn write_text(&self, output: &mut String) {
+        match self {
+            Data::Date(days) => formats::write_date(output, *days),
+            Data::DateTime(micros) => formats::write_datetime(output, *micros),
+            Data::Uuid(bytes) => formats::write_uuid(output, bytes),
+            Data::Decimal(text) => decimal(text).write(output),
+            _ => unreachable!("JSON has a type for {self:?}"),
+        }
+    }
+
     /// As in Python.
     pub fn is_true(&self) -> bool {
-        !matches!(
-            self,
-            Data::Null | Data::Bool(false) | Data::Int(0) | Data::Text("") | Data::List([])
-        ) && *self != Data::Float(0.0)
+        match self {
+            Data::Decimal(text) => !decimal(text).is_zero(),
+            Data::Float(value) => *value != 0.0,
+            _ => !matches!(
+                self,
+                Data::Null | Data::Bool(false) | Data::Int(0) | Data::Text("") | Data::List([])
+            ),
+        }
     }
 
     /// As `==` in Python, where `1 == 1.0`.
@@ -80,6 +108,9 @@ impl<'a> Data<'a> {
             (Data::Object(left, a), Data::Object(right, b)) => {
                 left == right && a.iter().zip(b).all(|(a, b)| a.equals(*b))
             }
+            (Data::Decimal(left), Data::Decimal(right)) => {
+                decimal(left).same_value(&decimal(right))
+            }
             _ => self == other,
         }
     }
@@ -93,6 +124,8 @@ impl<'a> Data<'a> {
             (Data::Int(left), Data::Float(right)) => Some(compare_exactly(left, right)),
             (Data::Float(left), Data::Int(right)) => Some(compare_exactly(right, left).reverse()),
             (Data::Text(left), Data::Text(right)) => Some(left.cmp(right)),
+            (Data::Date(left), Data::Date(right)) => Some(left.cmp(&right)),
+            (Data::DateTime(left), Data::DateTime(right)) => Some(left.cmp(&right)),
             _ => None,
         }
     }
@@ -240,6 +273,10 @@ pub enum Kind {
     Int,
     Bool,
     Float,
+    Decimal,
+    Date,
+    Datetime,
+    Uuid,
 }
 
 impl Kind {
@@ -249,6 +286,10 @@ impl Kind {
             Kind::Int => "int",
             Kind::Bool => "bool",
             Kind::Float => "float",
+            Kind::Decimal => "decimal",
+            Kind::Date => "date",
+            Kind::Datetime => "datetime with a time zone",
+            Kind::Uuid => "uuid",
         }
     }
 
@@ -259,6 +300,10 @@ impl Kind {
                 | (Kind::Int, Data::Int(_))
                 | (Kind::Bool, Data::Bool(_))
                 | (Kind::Float, Data::Float(_))
+                | (Kind::Decimal, Data::Decimal(_))
+                | (Kind::Date, Data::Date(_))
+                | (Kind::Datetime, Data::DateTime(_))
+                | (Kind::Uuid, Data::Uuid(_))
         )
     }
 
@@ -266,6 +311,9 @@ impl Kind {
     pub fn read(self, value: Data<'_>) -> Option<Data<'_>> {
         match (self, value) {
             (Kind::Float, Data::Int(value)) => Some(Data::Float(value as f64)),
+            (Kind::Decimal | Kind::Date | Kind::Datetime | Kind::Uuid, Data::Text(text)) => {
+                self.parse(text)
+            }
             _ if self.accepts(value) => Some(value),
             _ => None,
         }
@@ -282,6 +330,10 @@ impl Kind {
             }
             (Kind::Int, _) => None,
             (Kind::Float, _) => parse_float(text).map(Data::Float),
+            (Kind::Decimal, _) => Decimal::parse(text).map(|_| Data::Decimal(text)),
+            (Kind::Date, _) => formats::parse_date(text).map(Data::Date),
+            (Kind::Datetime, _) => formats::parse_datetime(text).map(Data::DateTime),
+            (Kind::Uuid, _) => formats::parse_uuid(text).map(Data::Uuid),
             (Kind::Str, _) => Some(Data::Text(text)),
         }
     }
@@ -301,6 +353,10 @@ impl Kind {
             Kind::Int => Type::INT8,
             Kind::Bool => Type::BOOL,
             Kind::Float => Type::FLOAT8,
+            Kind::Decimal => Type::NUMERIC,
+            Kind::Date => Type::DATE,
+            Kind::Datetime => Type::TIMESTAMPTZ,
+            Kind::Uuid => Type::UUID,
         }
     }
 
@@ -311,9 +367,35 @@ impl Kind {
             Kind::Int => [Type::INT2, Type::INT4, Type::INT8].contains(expected),
             Kind::Bool => *expected == Type::BOOL,
             Kind::Float => [Type::FLOAT4, Type::FLOAT8].contains(expected),
+            _ => *expected == self.postgres(),
         }
     }
 }
+
+/// A `Data::Decimal`, which was checked when it was made.
+fn decimal(text: &str) -> Decimal {
+    Decimal::parse(text).expect("a checked decimal")
+}
+
+/// A Postgres `numeric`, which `Data` cannot borrow because its text has to be made.
+pub struct Numeric(pub String);
+
+impl<'a> FromSql<'a> for Numeric {
+    fn from_sql(_: &Type, raw: &'a [u8]) -> Result<Self, AnyError> {
+        let decimal = Decimal::from_postgres(raw).ok_or("NaN or infinity cannot be a Decimal")?;
+        let mut text = String::new();
+        decimal.write(&mut text);
+        Ok(Numeric(text))
+    }
+
+    fn accepts(kind: &Type) -> bool {
+        *kind == Type::NUMERIC
+    }
+}
+
+/// Postgres counts days and microseconds from 2000-01-01.
+const POSTGRES_DAYS: i64 = 10_957;
+const POSTGRES_MICROS: i64 = POSTGRES_DAYS * formats::MICROS_PER_DAY;
 
 /// The longest number in a path or query.
 const MAX_NUMBER_TEXT: usize = 4000;
@@ -337,6 +419,10 @@ pub fn is_supported(kind: &Type) -> bool {
         Type::INT8,
         Type::FLOAT4,
         Type::FLOAT8,
+        Type::NUMERIC,
+        Type::DATE,
+        Type::TIMESTAMPTZ,
+        Type::UUID,
         Type::TEXT,
         Type::VARCHAR,
     ]
@@ -352,6 +438,17 @@ impl<'a> FromSql<'a> for Data<'a> {
             Type::INT8 => Data::Int(i64::from_sql(kind, raw)?),
             Type::FLOAT4 => finite(f32::from_sql(kind, raw)?.into())?,
             Type::FLOAT8 => finite(f64::from_sql(kind, raw)?)?,
+            Type::DATE => {
+                let days = i64::from(i32::from_sql(kind, raw)?) + POSTGRES_DAYS;
+                in_python(days, 1)?;
+                Data::Date(days)
+            }
+            Type::TIMESTAMPTZ => {
+                let micros = i64::from_sql(kind, raw)?.saturating_add(POSTGRES_MICROS);
+                in_python(micros, formats::MICROS_PER_DAY)?;
+                Data::DateTime(micros)
+            }
+            Type::UUID => Data::Uuid(raw.try_into()?),
             _ => Data::Text(<&str>::from_sql(kind, raw)?),
         })
     }
@@ -382,9 +479,33 @@ impl ToSql for Data<'_> {
                 single.to_sql(kind, output)
             }
             (Data::Float(value), Type::FLOAT8) => value.to_sql(kind, output),
+            (Data::Date(days), Type::DATE) => {
+                i32::try_from(days - POSTGRES_DAYS)?.to_sql(kind, output)
+            }
+            (Data::DateTime(micros), Type::TIMESTAMPTZ) => {
+                (micros - POSTGRES_MICROS).to_sql(kind, output)
+            }
+            (Data::Uuid(bytes), Type::UUID) => {
+                output.extend_from_slice(&bytes);
+                Ok(IsNull::No)
+            }
+            (Data::Decimal(text), Type::NUMERIC) => {
+                let mut raw = Vec::new();
+                decimal(text)
+                    .to_postgres(&mut raw)
+                    .ok_or("too large for numeric")?;
+                output.extend_from_slice(&raw);
+                Ok(IsNull::No)
+            }
             (Data::Text(text), Type::FLOAT4 | Type::FLOAT8) => {
                 let value = parse_float(text).ok_or("not a number")?;
                 Data::Float(value).to_sql(kind, output)
+            }
+            (Data::Text(text), Type::NUMERIC | Type::DATE | Type::TIMESTAMPTZ | Type::UUID) => {
+                let kind_of = [Kind::Decimal, Kind::Date, Kind::Datetime, Kind::Uuid];
+                let parsed = kind_of.iter().find(|of| of.postgres() == *kind);
+                let value = parsed.and_then(|of| of.parse(text)).ok_or("not valid")?;
+                value.to_sql(kind, output)
             }
             (Data::Text(text), Type::BOOL) => parse_bool(text)?.to_sql(kind, output),
             (Data::Text(text), Type::INT2) => text.parse::<i16>()?.to_sql(kind, output),
@@ -400,6 +521,16 @@ impl ToSql for Data<'_> {
     }
 
     tokio_postgres::types::to_sql_checked!();
+}
+
+/// Postgres has dates Python cannot have, like infinity or 4713 BC.
+fn in_python(value: i64, per_day: i64) -> Result<(), AnyError> {
+    let range = formats::FIRST_DAY * per_day..(formats::LAST_DAY + 1) * per_day;
+    if range.contains(&value) {
+        Ok(())
+    } else {
+        Err("a date outside the years 1 to 9999".into())
+    }
 }
 
 /// Python has no NaN or infinity in JSON, so neither comes from Postgres.

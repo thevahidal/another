@@ -4,6 +4,7 @@ mod compiler;
 mod connection;
 mod data;
 mod database;
+mod formats;
 mod frame;
 mod http;
 mod inprocess;
