@@ -3,9 +3,10 @@ use tokio::time::Instant;
 
 use crate::app::App;
 use crate::app::Route;
+use crate::backend::{self, Lease, Pool};
 use crate::compiler::{FETCH, MAX_QUERIES};
 use crate::data::Data;
-use crate::database::{HANDLER_TIMEOUT, Lease, Pool};
+use crate::database::HANDLER_TIMEOUT;
 use crate::http::{self, Request};
 use crate::inputs;
 use crate::inputs::Scalars;
@@ -165,7 +166,7 @@ async fn run<'a>(
         // In source order, so that the first query that cannot go on decides.
         for (index, rows) in group.clone().zip(rows) {
             let query = &queries[index];
-            let value = query.read(&rows?, arena).map_err(|problem| {
+            let value = backend::read(query, &rows?, arena).map_err(|problem| {
                 log(&query.place, &problem);
                 Response::error(500)
             })?;

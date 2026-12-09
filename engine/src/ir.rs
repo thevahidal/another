@@ -10,6 +10,23 @@ pub struct App {
     pub version: u32,
     pub types: Vec<Dataclass>,
     pub routes: Vec<Route>,
+    /// The tables of the models, for the native database.
+    #[serde(default)]
+    pub schema: Vec<TableDef>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct TableDef {
+    pub name: String,
+    pub key: Option<String>,
+    pub columns: Vec<ColumnDef>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ColumnDef {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: Type,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -158,6 +175,9 @@ pub struct Fetch {
     /// Missing for `execute`.
     pub row: Option<Type>,
     pub sql: String,
+    /// What the native database runs, for a call on a Model.
+    #[serde(default)]
+    pub plan: Option<crate::native::Plan>,
     pub args: Vec<TypedArgument>,
     /// The file and line.
     pub at: String,

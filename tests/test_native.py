@@ -1,0 +1,297 @@
+import json
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from typing import Annotated
+
+import pytest
+
+from another import Another
+from another.databases.native import Native
+from another.db import Create, Model, desc, many
+from another.engine import InProcessEngine
+from another.errors import Conflict, NotFound
+from another.testclient import TestClient
+from another.validate import Length
+
+
+class Note(Model):
+    id: int
+    title: Annotated[str, Length(1, 50)]
+    done: bool
+    tag: str | None = None
+
+
+class Other(Model, table="notes"):
+    id: int
+    text: str
+
+
+class Tag(Model, key="name"):
+    name: str
+    uses: int
+
+
+def build(database=None) -> Another:
+    app = Another(database=database)
+
+    @app.post("/notes", status=201)
+    def add(note: Create[Note]) -> Note:
+        return Note.create(note)
+
+    @app.get("/notes")
+    def notes(done: bool | None = None, tag: str | None = None, limit: int = 10, offset: int = 0) -> list[Note]:
+        return Note.filter(Note.done == done, Note.tag == tag).order_by(desc(Note.id)).limit(limit).offset(offset).all()
+
+    @app.get("/titles")
+    def titles() -> list[Note]:
+        return Note.order_by(Note.title).all()
+
+    @app.get("/notes/{id}")
+    def one(id: int) -> Note:
+        return Note.get(id)
+
+    @app.get("/first")
+    def first() -> Note | None:
+        return Note.order_by(desc(Note.title)).first()
+
+    @app.put("/notes/{id}/done")
+    def finish(id: int) -> None:
+        changed = Note.filter(Note.id == id).update(done=True)
+        if not changed:
+            raise NotFound("No such note")
+
+    @app.delete("/notes/{id}")
+    def remove(id: int) -> None:
+        Note.filter(Note.id == id).delete()
+
+    @app.get("/count")
+    def count(done: bool | None = None) -> int:
+        return Note.count(Note.done == done)
+
+    @app.post("/lost")
+    def lost(note: Create[Note]) -> Note:
+        created = Note.create(note)
+        raise Conflict("changed my mind")
+
+    @app.post("/tags/{name}", status=201)
+    def tag(name: str) -> Tag:
+        return Tag.create(name=name, uses=1)
+
+    return app
+
+
+def note(title="milk", done=False, **more):
+    return {"title": title, "done": done} | more
+
+
+def titles_of(response):
+    return [item["title"] for item in response.json()]
+
+
+@pytest.fixture
+def client():
+    with TestClient(build()) as client:
+        yield client
+
+
+def test_an_app_with_only_models_needs_no_database(client):
+    created = client.post("/notes", json_body=note()).json()
+    assert created == {"id": 1, "title": "milk", "done": False, "tag": None}
+    assert client.post("/notes", json_body=note("eggs")).json()["id"] == 2
+    assert titles_of(client.get("/notes")) == ["eggs", "milk"]
+    assert client.get("/notes/1").json()["title"] == "milk"
+    assert client.get("/notes/9").json() == {"error": "Note not found"}
+    assert client.get("/count").json() == 2
+
+
+def test_filters_order_limit_offset(client):
+    for title, done, tag in [("b", True, "x"), ("a", False, "x"), ("c", True, None), ("d", False, "y")]:
+        client.post("/notes", json_body=note(title, done, tag=tag))
+    assert titles_of(client.get("/notes", query={"done": "true"})) == ["c", "b"]
+    assert titles_of(client.get("/notes", query={"done": "false", "tag": "y"})) == ["d"]
+    assert titles_of(client.get("/notes", query={"limit": 2, "offset": 1})) == ["c", "a"]
+    assert titles_of(client.get("/titles")) == ["a", "b", "c", "d"]
+    assert client.get("/first").json()["title"] == "d"
+    assert client.get("/count", query={"done": "true"}).json() == 2
+
+
+def test_update_delete_and_missing_rows(client):
+    client.post("/notes", json_body=note())
+    assert client.put("/notes/1/done").status_code == 204
+    assert client.get("/notes/1").json()["done"] is True
+    assert client.put("/notes/7/done").json() == {"error": "No such note"}
+    assert client.delete("/notes/1").status_code == 204
+    assert client.get("/count").json() == 0
+    assert client.get("/first").body == b"null"
+
+
+def test_a_failed_handler_leaves_nothing(client):
+    assert client.post("/lost", json_body=note()).status_code == 409
+    assert client.get("/count").json() == 0
+    assert client.post("/notes", json_body=note()).json()["id"] == 2
+
+
+def test_a_key_that_exists_is_a_conflict(client):
+    assert client.post("/tags/a").status_code == 201
+    assert client.post("/tags/a").status_code == 409
+    assert client.post("/tags/b").status_code == 201
+
+
+def test_checks_come_from_the_model(client):
+    assert client.post("/notes", json_body=note("")).json() == {"error": "body.title: length must be 1 to 50"}
+
+
+def call(engine, method, path, body=None):
+    data = json.dumps(body).encode() if body is not None else b""
+    headers = [(b"content-type", b"application/json")] if body is not None else []
+    status, _, content = engine.send(method, path, b"", headers, data).result(timeout=30)
+    return status, json.loads(content) if content else None
+
+
+def test_data_survives_a_restart(tmp_path):
+    path = str(tmp_path / "notes.data")
+    first = InProcessEngine(build(Native(path)))
+    assert call(first, "POST", "/notes", note("milk"))[0] == 201
+    assert call(first, "POST", "/notes", note("eggs"))[0] == 201
+    call(first, "PUT", "/notes/1/done")
+    call(first, "DELETE", "/notes/2")
+    first.close()
+
+    second = InProcessEngine(build(Native(path)))
+    assert call(second, "GET", "/notes")[1] == [{"id": 1, "title": "milk", "done": True, "tag": None}]
+    assert call(second, "POST", "/notes", note("tea"))[1]["id"] == 3
+    second.close()
+
+
+def test_a_half_written_commit_is_dropped(tmp_path):
+    path = tmp_path / "notes.data"
+    engine = InProcessEngine(build(Native(str(path))))
+    call(engine, "POST", "/notes", note("milk"))
+    engine.close()
+    size = path.stat().st_size
+    with open(path, "ab") as file:
+        file.write(b'{"changes":[{"Insert":{"table":"notes","row":[2,"ha')
+
+    engine = InProcessEngine(build(Native(str(path))))
+    assert titles_of_status(call(engine, "GET", "/notes")) == ["milk"]
+    assert path.stat().st_size == size
+    assert call(engine, "POST", "/notes", note("tea"))[1]["id"] == 2
+    engine.close()
+
+
+def titles_of_status(result):
+    return [item["title"] for item in result[1]]
+
+
+def test_a_damaged_log_is_refused(tmp_path):
+    path = tmp_path / "notes.data"
+    engine = InProcessEngine(build(Native(str(path))))
+    for title in ("a", "b", "c"):
+        call(engine, "POST", "/notes", note(title))
+    engine.close()
+    lines = path.read_text().splitlines(keepends=True)
+    lines[2] = "not json\n"
+    path.write_text("".join(lines))
+    with pytest.raises(ValueError, match="damaged at commit 2"):
+        InProcessEngine(build(Native(str(path))))
+
+
+def test_a_file_of_other_tables_is_refused(tmp_path):
+    path = str(tmp_path / "notes.data")
+    InProcessEngine(build(Native(path))).close()
+
+    app = Another(database=Native(path))
+
+    @app.get("/other")
+    def other() -> list[Other]:
+        return Other.all()
+
+    with pytest.raises(ValueError, match="other tables than the models now say"):
+        InProcessEngine(app)
+
+
+def test_writers_take_turns(tmp_path):
+    engine = InProcessEngine(build(Native(str(tmp_path / "notes.data"))))
+    with ThreadPoolExecutor(8) as pool:
+        statuses = list(pool.map(lambda number: call(engine, "POST", "/notes", note(f"n{number}"))[0], range(40)))
+    assert statuses == [201] * 40
+    ids = [item["id"] for item in call(engine, "GET", "/titles")[1]]
+    assert sorted(ids) == list(range(1, 41))
+    engine.close()
+
+
+WRITER = textwrap.dedent("""
+    import sys
+    from test_native import build, call, note
+    from another.databases.native import Native
+    from another.engine import InProcessEngine
+
+    engine = InProcessEngine(build(Native(sys.argv[1])))
+    for number in range(100000):
+        status, body = call(engine, "POST", "/notes", note(f"n{number}"))
+        print(body["id"], flush=True)
+""")
+
+
+def test_what_was_answered_survives_a_kill(tmp_path):
+    path = tmp_path / "notes.data"
+    here = os.path.dirname(__file__)
+    process = subprocess.Popen(
+        [sys.executable, "-c", WRITER, str(path)], stdout=subprocess.PIPE, text=True,
+        env={**os.environ, "PYTHONPATH": here},
+    )
+    answered = []
+    for line in process.stdout:
+        answered.append(int(line))
+        if len(answered) == 200:
+            break
+    process.send_signal(signal.SIGKILL)
+    answered.extend(int(line) for line in process.stdout if line.strip())
+    process.wait()
+
+    engine = InProcessEngine(build(Native(str(path))))
+    stored = call(engine, "GET", "/count")[1]
+    assert stored >= max(answered) >= 200
+    first = call(engine, "GET", "/notes/1")
+    assert first[1]["title"] == "n0"
+    engine.close()
+
+
+def test_sql_is_not_run_by_the_native_database():
+    app = Another(database=Native(":memory:"))
+
+    @app.get("/raw")
+    def raw() -> list[int]:
+        return many(int, t"select 1")
+
+    with pytest.raises(ValueError, match="not SQL"):
+        InProcessEngine(app)
+
+
+def test_sql_without_a_database_asks_for_one():
+    app = Another()
+
+    @app.get("/raw")
+    def raw() -> list[int]:
+        return many(int, t"select 1")
+
+    with pytest.raises(ValueError, match="no database"):
+        InProcessEngine(app)
+
+
+def test_the_path_must_be_text():
+    with pytest.raises(ValueError):
+        Native("")
+
+
+def test_one_process_at_a_time_has_the_file(tmp_path):
+    path = str(tmp_path / "notes.data")
+    first = InProcessEngine(build(Native(path)))
+    with pytest.raises(ValueError, match="open in another process"):
+        InProcessEngine(build(Native(path)))
+    first.close()

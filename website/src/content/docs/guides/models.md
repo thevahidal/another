@@ -1,6 +1,6 @@
 ---
 title: Models
-description: Read and write Postgres tables from classes, with raw SQL when you need it.
+description: Read and write tables from classes, in the built-in database or Postgres.
 ---
 
 A `Model` is a dataclass for one table. Its fields are the columns. The compiler turns calls on it into SQL, so no handler runs Python and the queries are checked at startup like any other.

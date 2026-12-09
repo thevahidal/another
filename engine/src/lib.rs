@@ -1,4 +1,5 @@
 mod app;
+mod backend;
 mod checks;
 mod clock;
 mod compiler;
@@ -12,6 +13,7 @@ mod inprocess;
 mod inputs;
 mod ir;
 mod json;
+mod native;
 mod response;
 mod router;
 mod server;
