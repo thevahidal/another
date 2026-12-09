@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.0](https://github.com/thevahidal/another/compare/v0.6.0...v0.7.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* set the database in code with Another(database=Postgres(...)), no environment variables
+
+### Features
+
+* Column maps an attribute to another column name, clear error for reserved names ([56d91b5](https://github.com/thevahidal/another/commit/56d91b5f6f7cfb6974e79c6778f430c17dffc760))
+* set the database in code with Another(database=Postgres(...)), no environment variables ([a79ec86](https://github.com/thevahidal/another/commit/a79ec86c84b9c2beebf628e01a64442fbea0d003))
+
 ## [0.6.0](https://github.com/thevahidal/another/compare/v0.5.0...v0.6.0) (2026-12-09)
 
 
