@@ -1,5 +1,5 @@
 use bumpalo::Bump;
-use cranelift::codegen::ir::{FuncRef, Inst};
+use cranelift::codegen::ir::{BlockCall, FuncRef, Inst, JumpTableData, MemFlagsData};
 use cranelift::prelude::*;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
@@ -21,9 +21,24 @@ pub type Results = [Vec<u8>; MAX_QUERIES];
 /// The values of a list or dataclass while it is made.
 type Items<'a> = bumpalo::collections::Vec<'a, Data<'a>>;
 
-/// A compiled handler. It writes the body, unless that is constant, and returns
-/// the index of its response.
-pub type Handler = extern "C" fn(&Scalars<'_>, &Results, &mut Vec<u8>, &Bump, &Fetched<'_>) -> u32;
+/// A compiled handler. It writes the body, unless that is constant, and returns the
+/// index of its response, or `FETCH` plus a group of queries to run before `resume`
+/// continues after them. Its locals are kept in memory meanwhile.
+pub type Handler = extern "C" fn(
+    &Scalars<'_>,
+    &Results,
+    &mut Vec<u8>,
+    &Bump,
+    &Fetched<'_>,
+    *mut &Data<'_>,
+    &mut Arguments<'_>,
+    usize,
+) -> u32;
+
+pub const FETCH: u32 = 1 << 31;
+
+/// The arguments of the group of queries that the handler waits for.
+pub type Arguments<'a> = Vec<Data<'a>>;
 
 /// The value of each typed query, or `None` when it failed.
 pub type Fetched<'a> = [Option<Data<'a>>; MAX_QUERIES];
@@ -77,6 +92,10 @@ extern "C" fn make_object<'a>(
     arena.alloc(Data::Object(dataclass, items))
 }
 
+extern "C" fn add_argument<'a>(arguments: &mut Arguments<'a>, value: &Data<'a>) {
+    arguments.push(*value);
+}
+
 extern "C" fn fetched<'a>(fetched: &'a Fetched<'a>, index: usize) -> Option<&'a Data<'a>> {
     fetched[index].as_ref()
 }
@@ -109,10 +128,11 @@ enum Helper {
     MakeList,
     MakeObject,
     Fetched,
+    AddArgument,
 }
 
 impl Helper {
-    const ALL: [Helper; 13] = [
+    const ALL: [Helper; 14] = [
         Helper::Equal,
         Helper::WriteLiteral,
         Helper::WriteScalar,
@@ -126,6 +146,7 @@ impl Helper {
         Helper::MakeList,
         Helper::MakeObject,
         Helper::Fetched,
+        Helper::AddArgument,
     ];
 
     /// The address, the number of arguments and the type returned.
@@ -144,6 +165,7 @@ impl Helper {
             Helper::MakeList => (make_list as *const u8, 2, Some(POINTER)),
             Helper::MakeObject => (make_object as *const u8, 3, Some(POINTER)),
             Helper::Fetched => (fetched as *const u8, 2, Some(POINTER)),
+            Helper::AddArgument => (add_argument as *const u8, 2, None),
         }
     }
 }
@@ -185,19 +207,24 @@ impl Compiler {
         })
     }
 
-    /// Returns the typed queries of the route.
-    pub fn add(&mut self, route: &Route, types: &[Dataclass]) -> Result<Vec<Fetch>, String> {
+    /// Returns the groups of typed queries in the route.
+    pub fn add(&mut self, route: &Route, types: &[Dataclass]) -> Result<Vec<Vec<Fetch>>, String> {
         if route.queries.len() > MAX_QUERIES {
             return Err(format!("more than {MAX_QUERIES} queries"));
         }
         let mut context = self.module.make_context();
-        context.func.signature = signature(&self.module, 5, Some(types::I32));
+        context.func.signature = signature(&self.module, 8, Some(types::I32));
         let mut builder_context = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
 
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
+        // Filled last, when every place to resume is known.
+        let dispatch = builder.create_block();
         builder.switch_to_block(entry);
+        builder.ins().jump(dispatch, &[]);
+        let start = builder.create_block();
+        builder.switch_to_block(start);
 
         let helpers = self
             .helpers
@@ -210,19 +237,21 @@ impl Compiler {
             body: builder.block_params(entry)[2],
             arena: builder.block_params(entry)[3],
             fetched: builder.block_params(entry)[4],
-            fetches: Vec::new(),
-            locals: Vec::new(),
+            locals: builder.block_params(entry)[5],
+            arguments: builder.block_params(entry)[6],
+            groups: Vec::new(),
+            resumes: vec![start],
             helpers,
             builder,
             route,
             types,
             responses: &mut self.responses,
         };
-        function.declare_locals();
         if !function.block(&route.code)? {
             return Err("every path must end in a return or abort".to_string());
         }
-        let fetches = function.fetches;
+        function.jump_to_resume(entry, dispatch);
+        let groups = function.groups;
         function.builder.seal_all_blocks();
         function.builder.finalize(self.module.target_config());
 
@@ -234,7 +263,7 @@ impl Compiler {
             .define_function(id, &mut context)
             .map_err(to_string)?;
         self.handlers.push(id);
-        Ok(fetches)
+        Ok(groups)
     }
 
     /// Returns the handlers in the order they were added.
@@ -273,9 +302,12 @@ struct FunctionCompiler<'a> {
     body: Value,
     arena: Value,
     fetched: Value,
-    /// The typed queries, in the order of their indexes after the 0.4 ones.
-    fetches: Vec<Fetch>,
-    locals: Vec<Variable>,
+    locals: Value,
+    arguments: Value,
+    /// Each group's queries are numbered in order, after the 0.4 ones.
+    groups: Vec<Vec<Fetch>>,
+    /// Where to continue: at the start, then after each group.
+    resumes: Vec<Block>,
     /// By `Helper`.
     helpers: Vec<FuncRef>,
     route: &'a Route,
@@ -290,14 +322,19 @@ enum Part<'a> {
 }
 
 impl<'a> FunctionCompiler<'a> {
-    /// They start as null, so that no IR can read an invalid address.
-    fn declare_locals(&mut self) {
-        let null = self.constant(Data::Null);
-        for _ in 0..self.route.locals {
-            let local = self.builder.declare_var(POINTER);
-            self.builder.def_var(local, null);
-            self.locals.push(local);
-        }
+    fn jump_to_resume(&mut self, entry: Block, dispatch: Block) {
+        self.builder.switch_to_block(dispatch);
+        let resume = self.builder.block_params(entry)[7];
+        let pool = &mut self.builder.func.dfg.value_lists;
+        let calls: Vec<_> = self
+            .resumes
+            .iter()
+            .map(|&block| BlockCall::new(block, [], pool))
+            .collect();
+        let table = JumpTableData::new(calls[0], &calls);
+        let table = self.builder.create_jump_table(table);
+        let resume = self.builder.ins().ireduce(types::I32, resume);
+        self.builder.ins().br_table(resume, table);
     }
 
     /// Returns whether every path through the block ends the handler.
@@ -309,15 +346,12 @@ impl<'a> FunctionCompiler<'a> {
             }
             has_ended = match statement {
                 Statement::Fetch(group) => {
-                    for fetch in group {
-                        self.fetch(fetch)?;
-                    }
+                    self.fetch(group)?;
                     false
                 }
                 Statement::Let { local, value } => {
                     let value = self.data(value)?;
-                    let local = self.local(*local)?;
-                    self.builder.def_var(local, value);
+                    self.set_local(*local, value)?;
                     false
                 }
                 Statement::If {
@@ -538,8 +572,11 @@ impl<'a> FunctionCompiler<'a> {
                 Ok(self.builder.ins().select(holds, yes, no))
             }
             Expression::Local(index) => {
-                let local = self.local(*index)?;
-                Ok(self.builder.use_var(local))
+                let address = self.local(*index)?;
+                Ok(self
+                    .builder
+                    .ins()
+                    .load(POINTER, MemFlagsData::trusted(), address, 0))
             }
             Expression::New { dataclass, values } => {
                 let dataclass = self.dataclass(*dataclass, values)?.clone();
@@ -653,21 +690,46 @@ impl<'a> FunctionCompiler<'a> {
         self.builder.switch_to_block(next_block);
     }
 
-    /// The query already ran, and a failure was logged.
-    fn fetch(&mut self, fetch: &'a Fetch) -> Result<(), String> {
+    /// Gives the arguments, waits for the queries and sets their locals. A failed
+    /// query was logged already.
+    fn fetch(&mut self, group: &'a [Fetch]) -> Result<(), String> {
         if self.route.method != "GET" {
             return Err("queries are only in GET handlers until step 6".to_string());
         }
-        let index = self.route.queries.len() + self.fetches.len();
-        if index >= MAX_QUERIES {
+        let first = self.route.queries.len() + self.groups.iter().map(Vec::len).sum::<usize>();
+        if first + group.len() > MAX_QUERIES {
             return Err(format!("more than {MAX_QUERIES} queries"));
         }
-        self.fetches.push(fetch.clone());
-        let index = self.builder.ins().iconst(POINTER, index as i64);
-        let value = self.call(Helper::Fetched, &[self.fetched, index]);
-        self.unless_null(value, Response::error(500));
-        let local = self.local(fetch.local)?;
-        self.builder.def_var(local, value);
+        for fetch in group {
+            for argument in &fetch.args {
+                let value = self.data(&argument.value)?;
+                self.run(Helper::AddArgument, &[self.arguments, value]);
+            }
+        }
+        let code = self
+            .builder
+            .ins()
+            .iconst(types::I32, i64::from(FETCH) + self.groups.len() as i64);
+        self.builder.ins().return_(&[code]);
+        self.groups.push(group.to_vec());
+
+        let resume = self.builder.create_block();
+        self.resumes.push(resume);
+        self.builder.switch_to_block(resume);
+        for (index, fetch) in (first..).zip(group) {
+            let index = self.builder.ins().iconst(POINTER, index as i64);
+            let value = self.call(Helper::Fetched, &[self.fetched, index]);
+            self.unless_null(value, Response::error(500));
+            self.set_local(fetch.local, value)?;
+        }
+        Ok(())
+    }
+
+    fn set_local(&mut self, index: usize, value: Value) -> Result<(), String> {
+        let address = self.local(index)?;
+        self.builder
+            .ins()
+            .store(MemFlagsData::trusted(), value, address, 0);
         Ok(())
     }
 
@@ -718,9 +780,12 @@ impl<'a> FunctionCompiler<'a> {
         Ok(dataclass)
     }
 
-    fn local(&self, index: usize) -> Result<Variable, String> {
-        let local = self.locals.get(index).copied();
-        local.ok_or_else(|| format!("unknown local {index}"))
+    /// The address where the local is kept.
+    fn local(&mut self, index: usize) -> Result<Value, String> {
+        if index >= self.route.locals {
+            return Err(format!("unknown local {index}"));
+        }
+        Ok(self.element::<&Data>(self.locals, index))
     }
 
     fn result(&mut self, index: usize) -> Result<Value, String> {

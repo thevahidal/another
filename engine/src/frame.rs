@@ -1,9 +1,10 @@
 use bumpalo::Bump;
+use tokio::time::Instant;
 
 use crate::app::App;
-use crate::compiler::{MAX_QUERIES, Results};
+use crate::compiler::{FETCH, MAX_QUERIES, Results};
 use crate::data::Data;
-use crate::database::{Pool, Row};
+use crate::database::{HANDLER_TIMEOUT, Lease, Pool};
 use crate::http::{self, Request};
 use crate::inputs;
 use crate::log;
@@ -65,34 +66,72 @@ impl Frame {
             &mut scalars,
         )?;
         let queries = &app.queries[route.queries.clone()];
-        let rows = match database {
-            Some(database) if !queries.is_empty() => database.run(queries, &scalars).await?,
-            _ => Vec::new(),
-        };
+        let deadline = Instant::now() + HANDLER_TIMEOUT;
+        let mut lease = None;
         let mut fetched = [None; MAX_QUERIES];
-        for (index, (query, rows)) in queries.iter().zip(&rows).enumerate() {
-            let read = match (&query.row, rows) {
-                (Row::Json, Some(rows)) => query.write_json(rows, &mut self.results[index]),
-                (Row::Json, None) => return Err(Response::error(500)),
-                (_, Some(rows)) => query.read(rows, &self.arena).map(|value| {
-                    fetched[index] = Some(value);
-                }),
-                (_, None) => Ok(()),
-            };
-            if let Err(problem) = read {
-                log(&query.place, &problem);
-                if matches!(query.row, Row::Json) {
+        let locals = self.arena.alloc_slice_fill_copy(route.locals, &Data::Null);
+        let mut arguments = Vec::new();
+
+        let legacy = &queries[route.legacy.clone()];
+        if !legacy.is_empty() {
+            arguments.extend(
+                legacy
+                    .iter()
+                    .flat_map(|query| &query.args)
+                    .map(|arg| arg.data(&scalars)),
+            );
+            let lease = lease.insert(lease_from(database).await?);
+            let rows = lease.run(legacy, &arguments, deadline).await?;
+            arguments.clear();
+            for ((query, rows), json) in legacy.iter().zip(rows).zip(&mut self.results) {
+                let Some(rows) = rows else {
+                    return Err(Response::error(500));
+                };
+                if let Err(problem) = query.write_json(&rows, json) {
+                    log(&query.place, &problem);
                     return Err(Response::error(500));
                 }
             }
         }
-        let response = (route.handler)(
-            &scalars,
-            &self.results,
-            &mut self.body,
-            &self.arena,
-            &fetched,
-        );
+
+        let mut resume = 0;
+        let response = loop {
+            let code = (route.handler)(
+                &scalars,
+                &self.results,
+                &mut self.body,
+                &self.arena,
+                &fetched,
+                locals.as_mut_ptr(),
+                &mut arguments,
+                resume,
+            );
+            let Some(number) = code.checked_sub(FETCH) else {
+                break code;
+            };
+            let group = &route.groups[number as usize];
+            let lease = match &mut lease {
+                Some(lease) => lease,
+                None => lease.insert(lease_from(database).await?),
+            };
+            let rows = lease
+                .run(&queries[group.clone()], &arguments, deadline)
+                .await?;
+            arguments.clear();
+            for (index, rows) in group.clone().zip(rows) {
+                let query = &queries[index];
+                let value = rows.map(|rows| query.read(&rows, &self.arena));
+                fetched[index] = match value {
+                    Some(Ok(value)) => Some(value),
+                    Some(Err(problem)) => {
+                        log(&query.place, &problem);
+                        None
+                    }
+                    None => None,
+                };
+            }
+            resume = number as usize + 1;
+        };
         let response = &app.responses[response as usize];
         if let Some(problem) = &response.problem {
             log(&route.name, problem);
@@ -112,5 +151,12 @@ impl Frame {
             text.clear();
             text.shrink_to(MAX_KEPT);
         }
+    }
+}
+
+async fn lease_from(database: Option<&Pool>) -> Result<Lease<'_>, Response> {
+    match database {
+        Some(database) => database.lease().await,
+        None => Err(Response::error(500)),
     }
 }

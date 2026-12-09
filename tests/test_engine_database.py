@@ -277,11 +277,11 @@ def test_converted_parameters(engine, path, value):
     assert engine.get(path) == (200, dump({"v": value}))
 
 
-def test_queries_of_a_request_run_concurrently(engine):
+def test_queries_of_a_request_share_one_connection(engine):
     status, _, seconds = engine.timed_get("/sleep-twice")
 
     assert status == 200
-    assert 0.5 <= seconds < 0.9
+    assert 1.0 <= seconds < 1.4
 
 
 def test_other_connections_are_served_while_one_waits(engine):
@@ -523,9 +523,9 @@ def test_invalid_input_runs_no_query(database, engine):
 
 
 @pytest.mark.parametrize("kind, sql, message", [
-    ("int", "SELECT $1::text AS x", r"\$1 is text, but the input is int"),
-    ("int", "SELECT $1::bool AS x", r"\$1 is bool, but the input is int"),
-    ("bool", "SELECT $1::int4 AS x", r"\$1 is int4, but the input is bool"),
+    ("int", "SELECT $1::text AS x", r"\$1 is text, but the value is int"),
+    ("int", "SELECT $1::bool AS x", r"\$1 is bool, but the value is int"),
+    ("bool", "SELECT $1::int4 AS x", r"\$1 is int4, but the value is bool"),
 ])
 def test_input_of_the_wrong_type_stops_the_server(database, monkeypatch, kind, sql, message):
     monkeypatch.setenv("DATABASE_URL", database.url)

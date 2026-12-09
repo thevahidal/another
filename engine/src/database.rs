@@ -26,9 +26,9 @@ use crate::worker::local_runtime;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(1);
 const RETRY_DELAY: Duration = Duration::from_millis(50);
-/// How long to make do with fewer connections after Postgres refused one.
-const EXTRA_RETRY_DELAY: Duration = Duration::from_secs(10);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+/// For all queries of a request, waiting for a connection included.
+pub const HANDLER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Postgres enforces the query timeout, so this only passes when it stops answering.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(6);
 const DEFAULT_POOL_SIZE: usize = 2;
@@ -103,15 +103,17 @@ impl Row {
 }
 
 pub struct Argument {
-    pub value: ir::Argument,
+    /// Only in 0.4 handlers. Other handlers compute their arguments.
+    pub value: Option<ir::Argument>,
     pub kind: Kind,
 }
 
 impl Argument {
-    fn data<'a>(&'a self, scalars: &Scalars<'a>) -> Data<'a> {
+    pub fn data<'a>(&'a self, scalars: &Scalars<'a>) -> Data<'a> {
         match &self.value {
-            ir::Argument::Input(index) => scalars[*index],
-            ir::Argument::Lit(literal) => literal.scalar(),
+            Some(ir::Argument::Input(index)) => scalars[*index],
+            Some(ir::Argument::Lit(literal)) => literal.scalar(),
+            None => Data::Null,
         }
     }
 }
@@ -148,7 +150,7 @@ impl Query {
     }
 
     /// The value of a typed query.
-    pub fn read<'a>(&self, rows: &'a Rows, arena: &'a Bump) -> Result<Data<'a>, String> {
+    pub fn read<'a>(&self, rows: &Rows, arena: &'a Bump) -> Result<Data<'a>, String> {
         match (self.mode, &rows.rows[..]) {
             (Mode::Maybe, []) => Ok(Data::Null),
             (Mode::Maybe, [row]) => self.read_row(row, &rows.prepared, arena),
@@ -165,16 +167,20 @@ impl Query {
 
     fn read_row<'a>(
         &self,
-        row: &'a tokio_postgres::Row,
+        row: &tokio_postgres::Row,
         prepared: &Prepared,
         arena: &'a Bump,
     ) -> Result<Data<'a>, String> {
         let mut values = bumpalo::collections::Vec::with_capacity_in(prepared.columns.len(), arena);
         for ((field, _, nullable), &column) in self.row.fields().into_iter().zip(&prepared.columns)
         {
-            let value = row
-                .try_get::<_, Data>(column)
-                .map_err(|error| describe(&error))?;
+            // Text is copied, because the rows are gone before the handler ends.
+            let value = match row.try_get(column).map_err(|error| describe(&error))? {
+                Data::Text(text) => Data::Text(arena.alloc_str(text)),
+                Data::Bool(value) => Data::Bool(value),
+                Data::Int(value) => Data::Int(value),
+                _ => Data::Null,
+            };
             if value == Data::Null && !nullable {
                 return Err(format!("{} is null", self.row.describe(field)));
             }
@@ -255,15 +261,16 @@ async fn check_query(connection: &Connection, query: &mut Query) -> Result<(), S
             return Err(format!("unsupported type {expected} for ${}", number + 1));
         }
         match &argument.value {
-            ir::Argument::Lit(literal) if !literal.scalar().converts_to(expected) => {
+            Some(ir::Argument::Lit(literal)) if !literal.scalar().converts_to(expected) => {
                 let mut value = Vec::new();
                 literal.scalar().write_json(&mut value);
                 let value = String::from_utf8_lossy(&value);
                 return Err(format!("{value} is not a valid {expected}"));
             }
-            ir::Argument::Input(_) if !argument.kind.fits(expected) => {
+            Some(ir::Argument::Lit(_)) => {}
+            _ if !argument.kind.fits(expected) => {
                 let (number, kind) = (number + 1, argument.kind.name());
-                return Err(format!("${number} is {expected}, but the input is {kind}"));
+                return Err(format!("${number} is {expected}, but the value is {kind}"));
             }
             _ => {}
         }
@@ -306,14 +313,6 @@ pub struct Pool {
     query_count: usize,
     idle: RefCell<Vec<Connection>>,
     permits: Semaphore,
-    /// When an extra connection may be opened again.
-    extra_after: Cell<Instant>,
-}
-
-/// A connection that one request has to itself.
-struct Lease<'a> {
-    connection: Connection,
-    _permit: SemaphorePermit<'a>,
 }
 
 impl Pool {
@@ -321,63 +320,24 @@ impl Pool {
         Pool {
             permits: Semaphore::new(settings.pool_size),
             idle: RefCell::default(),
-            extra_after: Cell::new(Instant::now()),
             settings,
             query_count,
         }
     }
 
-    /// Runs every query. `None` is a query that failed, which is logged.
-    pub async fn run(
-        &self,
-        queries: &[Query],
-        scalars: &Scalars<'_>,
-    ) -> Result<Vec<Option<Rows>>, Response> {
-        let is_valid = queries.iter().all(|query| {
-            let mut args = query.args.iter().zip(&query.types);
-            args.all(|(argument, expected)| argument.data(scalars).converts_to(expected))
-        });
-        if !is_valid {
-            return Err(Response::error_message(422, "Invalid parameter"));
-        }
-
-        let Some(mut leases) = self.lease(queries.len()).await else {
-            return Err(Response::error(503));
-        };
-        let Ok(rows) = execute(&mut leases, queries, scalars).await else {
-            // The connections may still be busy, so they are not reused.
-            log(&queries[0].place, "Postgres did not answer in time");
-            return Err(Response::error(500));
-        };
-        for lease in leases {
-            self.idle.borrow_mut().push(lease.connection);
-        }
-        Ok(rows)
-    }
-
-    /// Waits for one connection and adds free ones, up to `wanted`.
-    async fn lease(&self, wanted: usize) -> Option<Vec<Lease<'_>>> {
+    pub async fn lease(&self) -> Result<Lease<'_>, Response> {
         let deadline = Instant::now() + ACCEPT_TIMEOUT;
-        let permit = timeout_at(deadline, self.permits.acquire())
-            .await
-            .ok()?
-            .ok()?;
-        let mut leases = Vec::with_capacity(wanted.min(self.settings.pool_size));
-        leases.push(Lease {
-            connection: self.connection(deadline).await?,
-            _permit: permit,
-        });
-        // Waiting for a permit while holding a connection could deadlock.
-        while leases.len() < wanted
-            && let Ok(permit) = self.permits.try_acquire()
-            && let Some(connection) = self.extra_connection(deadline).await
-        {
-            leases.push(Lease {
-                connection,
+        let permit = timeout_at(deadline, self.permits.acquire()).await;
+        let permit = permit.ok().and_then(Result::ok);
+        let lease = match permit {
+            Some(permit) => self.connection(deadline).await.map(|connection| Lease {
+                pool: self,
+                connection: Some(connection),
                 _permit: permit,
-            });
-        }
-        Some(leases)
+            }),
+            None => None,
+        };
+        lease.ok_or_else(|| Response::error(503))
     }
 
     fn idle_connection(&self) -> Option<Connection> {
@@ -414,70 +374,107 @@ impl Pool {
             }
         }
     }
+}
 
-    async fn extra_connection(&self, deadline: Instant) -> Option<Connection> {
-        if let Some(connection) = self.idle_connection() {
-            return Some(connection);
+/// The connection of one request.
+pub struct Lease<'a> {
+    pool: &'a Pool,
+    /// `None` after Postgres stopped answering, or while a query runs.
+    connection: Option<Connection>,
+    _permit: SemaphorePermit<'a>,
+}
+
+impl Lease<'_> {
+    /// Sends the queries together, each with its own `args` in order. `None` is a query
+    /// that failed, which is logged.
+    pub async fn run(
+        &mut self,
+        queries: &[Query],
+        args: &[Data<'_>],
+        deadline: Instant,
+    ) -> Result<Vec<Option<Rows>>, Response> {
+        let mut rest = args;
+        let args: Vec<_> = queries
+            .iter()
+            .map(|query| {
+                let (own, others) = rest.split_at(query.args.len());
+                rest = others;
+                own
+            })
+            .collect();
+        let is_valid = queries.iter().zip(&args).all(|(query, args)| {
+            let mut args = args.iter().zip(&query.types);
+            args.all(|(argument, expected)| argument.converts_to(expected))
+        });
+        if !is_valid {
+            return Err(Response::error_message(422, "Invalid parameter"));
         }
-        if Instant::now() < self.extra_after.get() {
-            return None;
+
+        // Taken while the queries run, so that it is dropped if the request is.
+        let mut connection = self.connection.take().ok_or_else(|| Response::error(500))?;
+        match timeout_at(deadline, execute(&mut connection, queries, &args)).await {
+            Ok(Ok(rows)) => {
+                self.connection = Some(connection);
+                Ok(rows)
+            }
+            _ => {
+                log(&queries[0].place, "Postgres did not answer in time");
+                Err(Response::error(500))
+            }
         }
-        let connection = self.open(deadline).await;
-        if connection.is_err() {
-            self.extra_after.set(Instant::now() + EXTRA_RETRY_DELAY);
-        }
-        connection.ok()
     }
 }
 
-/// Runs all queries at once, sharing the connections, or returns `Elapsed` when
-/// Postgres stopped answering.
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            self.pool.idle.borrow_mut().push(connection);
+        }
+    }
+}
+
+/// Sends all queries before waiting, or returns `Elapsed` when Postgres stopped answering.
 async fn execute(
-    leases: &mut [Lease<'_>],
+    connection: &mut Connection,
     queries: &[Query],
-    scalars: &Scalars<'_>,
+    args: &[&[Data<'_>]],
 ) -> Result<Vec<Option<Rows>>, Elapsed> {
-    let count = leases.len();
     let mut rows: Vec<_> = queries.iter().map(|_| None).collect();
     let mut is_prepared = Vec::new();
-    for (index, query) in queries.iter().enumerate() {
-        let prepare = leases[index % count].connection.prepare(query);
-        let prepared = timeout(ANSWER_TIMEOUT, prepare).await?;
+    for query in queries {
+        let prepared = timeout(ANSWER_TIMEOUT, connection.prepare(query)).await?;
         if let Err(error) = &prepared {
             log(&query.place, error);
         }
         is_prepared.push(prepared.is_ok());
     }
 
+    let shared = &*connection;
     let mut running = FuturesUnordered::new();
-    for (index, query) in queries.iter().enumerate() {
+    for (index, (query, args)) in queries.iter().zip(args).enumerate() {
         if is_prepared[index] {
-            let connection = &leases[index % count].connection;
-            running.push(async move { (index, connection.run(query, scalars).await) });
+            running.push(async move { (index, shared.run(query, args).await) });
         }
     }
 
-    // Queries can be waiting for each other, so the limit restarts after each one.
+    // Queries wait for the ones before them, so the limit restarts after each one.
     let mut stale = Vec::new();
     while let Some((index, outcome)) = timeout(ANSWER_TIMEOUT, running.next()).await? {
         match outcome {
             Ok(result) => rows[index] = Some(result),
             Err(error) if is_stale(&error) => stale.push(index),
-            Err(error) => {
-                let connection = &leases[index % count].connection;
-                log(&queries[index].place, &connection.failed(&error));
-            }
+            Err(error) => log(&queries[index].place, &shared.failed(&error)),
         }
     }
     drop(running);
 
     // A migration changed a table, so the query is checked and run once more.
     for index in stale {
-        let (query, connection) = (&queries[index], &mut leases[index % count].connection);
+        let query = &queries[index];
         connection.prepared[query.id] = None;
         let retry = async {
             connection.prepare(query).await?;
-            let result = connection.run(query, scalars).await;
+            let result = connection.run(query, args[index]).await;
             result.map_err(|error| connection.failed(&error))
         };
         match timeout(ANSWER_TIMEOUT, retry).await? {
@@ -542,13 +539,9 @@ impl Connection {
         Ok(())
     }
 
-    async fn run(
-        &self,
-        query: &Query,
-        scalars: &Scalars<'_>,
-    ) -> Result<Rows, tokio_postgres::Error> {
+    async fn run(&self, query: &Query, args: &[Data<'_>]) -> Result<Rows, tokio_postgres::Error> {
         let prepared = Rc::clone(self.prepared[query.id].as_ref().expect("prepared before"));
-        let args = query.args.iter().map(|arg| arg.data(scalars));
+        let args = args.iter().copied();
         let rows = self.client.query_raw(&prepared.statement, args).await?;
         let rows = rows.try_collect().await?;
         Ok(Rows { rows, prepared })

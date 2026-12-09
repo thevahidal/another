@@ -127,7 +127,7 @@ pub struct Fetch {
 
 #[derive(Clone, Deserialize)]
 pub struct TypedArgument {
-    pub value: Argument,
+    pub value: Expression,
     #[serde(rename = "type")]
     pub kind: Type,
 }
@@ -167,7 +167,7 @@ pub enum Statement {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Expression {
     Input(usize),

@@ -28,7 +28,12 @@ pub struct Route {
     pub name: String,
     pub handler: Handler,
     pub inputs: Vec<Input>,
+    pub locals: usize,
+    /// In `App::queries`.
     pub queries: Range<usize>,
+    /// The rest are in `queries` too. The 0.4 ones run before the handler.
+    pub legacy: Range<usize>,
+    pub groups: Vec<Range<usize>>,
     pub reads_body: bool,
 }
 
@@ -58,11 +63,9 @@ impl App {
 
         let mut builder = Builder {
             compiler: Compiler::new()?,
-            names: Vec::new(),
             patterns: Vec::new(),
-            inputs: Vec::new(),
             queries: Vec::new(),
-            query_ranges: Vec::new(),
+            routes: Vec::new(),
         };
         for route in ir.routes {
             let name = format!("{} {}", route.method, route.path);
@@ -84,11 +87,19 @@ impl App {
 /// The parts of each route, until all handlers are compiled.
 struct Builder {
     compiler: Compiler,
-    names: Vec<String>,
     patterns: Vec<(Method, Pattern)>,
-    inputs: Vec<Vec<Input>>,
     queries: Vec<Query>,
-    query_ranges: Vec<Range<usize>>,
+    routes: Vec<RouteParts>,
+}
+
+/// What a route has besides its handler.
+struct RouteParts {
+    name: String,
+    inputs: Vec<Input>,
+    locals: usize,
+    queries: Range<usize>,
+    legacy: Range<usize>,
+    groups: Vec<Range<usize>>,
 }
 
 impl Builder {
@@ -101,7 +112,7 @@ impl Builder {
         if route.inputs.len() > MAX_INPUTS {
             return Err(format!("more than {MAX_INPUTS} inputs"));
         }
-        let fetches = self.compiler.add(&route, types)?;
+        let groups = self.compiler.add(&route, types)?;
         let inputs = route
             .inputs
             .iter()
@@ -120,21 +131,35 @@ impl Builder {
             let args = args.collect::<Result<_, _>>()?;
             self.add_query(name, &query.sql, query.mode, Row::Json, args);
         }
-        for fetch in fetches {
-            let checked = Row::new(&fetch.row, types).and_then(|row| {
-                let args = fetch.args.iter().map(|argument| {
-                    let kind = argument.kind.scalar().map(|(kind, _)| kind);
-                    check_argument(&argument.value, kind, &inputs)
+        let legacy = 0..self.queries.len() - first;
+        let mut group_ranges = Vec::new();
+        for group in groups {
+            let start = self.queries.len() - first;
+            for fetch in group {
+                let checked = Row::new(&fetch.row, types).and_then(|row| {
+                    let args = fetch.args.iter().map(|argument| {
+                        let (kind, _) = argument
+                            .kind
+                            .scalar()
+                            .ok_or("an argument must be str, int or bool")?;
+                        Ok(Argument { value: None, kind })
+                    });
+                    Ok((row, args.collect::<Result<_, String>>()?))
                 });
-                Ok((row, args.collect::<Result<_, _>>()?))
-            });
-            let (row, args) = checked.map_err(|error| format!("{}: {error}", fetch.at))?;
-            self.add_query(&fetch.at, &fetch.sql, fetch.mode, row, args);
+                let (row, args) = checked.map_err(|error| format!("{}: {error}", fetch.at))?;
+                self.add_query(&fetch.at, &fetch.sql, fetch.mode, row, args);
+            }
+            group_ranges.push(start..self.queries.len() - first);
         }
-        self.query_ranges.push(first..self.queries.len());
-        self.names.push(name.to_string());
         self.patterns.push((method, pattern));
-        self.inputs.push(inputs);
+        self.routes.push(RouteParts {
+            name: name.to_string(),
+            inputs,
+            locals: route.locals,
+            queries: first..self.queries.len(),
+            legacy,
+            groups: group_ranges,
+        });
         Ok(())
     }
 
@@ -154,15 +179,16 @@ impl Builder {
         let (handlers, responses) = self.compiler.finish()?;
         let routes = handlers
             .into_iter()
-            .zip(self.inputs)
-            .zip(self.query_ranges)
-            .zip(self.names)
-            .map(|(((handler, inputs), queries), name)| Route {
-                name,
+            .zip(self.routes)
+            .map(|(handler, parts)| Route {
+                name: parts.name,
                 handler,
-                reads_body: inputs.iter().any(Input::reads_body),
-                inputs,
-                queries,
+                reads_body: parts.inputs.iter().any(Input::reads_body),
+                inputs: parts.inputs,
+                locals: parts.locals,
+                queries: parts.queries,
+                legacy: parts.legacy,
+                groups: parts.groups,
             })
             .collect();
         Ok(App {
@@ -189,7 +215,7 @@ fn check_argument(
     }
     let kind = kind.ok_or("an argument must be str, int or bool")?;
     Ok(Argument {
-        value: argument.clone(),
+        value: Some(argument.clone()),
         kind,
     })
 }
@@ -253,7 +279,16 @@ mod tests {
         assert!(read.is_ok());
 
         let mut written = Vec::new();
-        let response = (route.handler)(&scalars, results, &mut written, &Bump::new(), &[None; _]);
+        let response = (route.handler)(
+            &scalars,
+            results,
+            &mut written,
+            &Bump::new(),
+            &[None; _],
+            [&Data::Null; 8].as_mut_ptr(),
+            &mut Vec::new(),
+            0,
+        );
         let response = &app.responses[response as usize];
         let body = response.body.as_deref().unwrap_or(&written);
         String::from_utf8(body.to_vec()).unwrap()
