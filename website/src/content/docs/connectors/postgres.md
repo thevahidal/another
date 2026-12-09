@@ -97,11 +97,15 @@ def list_authors() -> list[Author]:
 
 ```text
 Cannot serve main:app
-/app/main.py:19: ERROR: column "nmae" does not exist
-HINT: Perhaps you meant to reference the column "authors.name".
+/app/main.py:30: ERROR: column "nmae" does not exist
+HINT: Perhaps you meant to reference the column "authors.name". in "select id, nmae from authors"
 ```
 
-A field without `| None` that reads a column without `not null` is a warning. It can be fine, as in `where bio is not null`.
+A field without `| None` that reads a column without `not null` is only a warning, because a query such as `where bio is not null` makes it safe:
+
+```text
+/app/main.py:30: warning: Author.bio is not optional, but column "bio" can be null
+```
 
 This also means the database must be reachable when the server starts.
 
