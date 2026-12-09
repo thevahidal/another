@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from another import Another, abort, many, maybe, one
+from another import Another, abort, execute, many, maybe, one
 
 app = Another()
 
@@ -35,6 +35,12 @@ class Post:
 @dataclass
 class Comment:
     id: int
+    name: str
+    content: str
+
+
+@dataclass
+class NewComment:
     name: str
     content: str
 
@@ -98,3 +104,17 @@ def get_author(id: int) -> AuthorPage:
         order by published_on desc, id desc
         """)
     return AuthorPage(author, posts)
+
+
+@app.post("/posts/{id}/comments", status=201)
+def add_comment(id: int, comment: NewComment) -> Comment:
+    return maybe(Comment, t"""
+        insert into comments (post_id, name, content)
+        select id, {comment.name}, {comment.content} from posts where id = {id} and published_on is not null
+        returning id, name, content
+        """) or abort(404, "Post not found")
+
+
+@app.delete("/comments/{id}")
+def delete_comment(id: int) -> None:
+    execute(t"delete from comments where id = {id}") or abort(404, "Comment not found")

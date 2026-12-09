@@ -10,8 +10,8 @@ This is an early version. Know these before you use the engine.
 - **Security.** No TLS, neither for clients nor for Postgres. No authentication, rate limiting or CORS.
 - **Operations.** No access log, metrics, built-in health check or auto-reload.
 - **HTTP.** Only HTTP/1.1 and 1.0. Chunked request bodies are refused. No WebSockets, streaming, static files or responses other than JSON.
-- **Database.** Only Postgres, with [six column types](/another/connectors/postgres/#types). No transactions over several queries.
-- **Stability.** The way handlers are written will change in 0.5, so pin the version you use.
+- **Database.** Only Postgres, with [six column types](/another/connectors/postgres/#types).
+- **Stability.** Until 1.0, a release can change the way handlers are written, so pin the version you use.
 - **Python.** Only [a small subset](/another/reference/python/) compiles, without a fallback.
 - **Platforms.** Linux and macOS. Not Windows.
 

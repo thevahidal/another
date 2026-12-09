@@ -1,29 +1,22 @@
 from __future__ import annotations
 
-from another import Another, Request, Response
+from dataclasses import dataclass
+
+from another import Another
 from another.testclient import TestClient
+
+
+@dataclass
+class Greeting:
+    text: str
 
 
 def test_string_hints():
     app = Another()
 
-    @app.post("/both")
-    def both(request: Request) -> Response:
-        return Response("both")
+    @app.post("/greet")
+    def greet(greeting: Greeting, name: str = "you") -> Greeting | None:
+        return greeting if name == "you" else None
 
-    @app.post("/argument")
-    def argument(request: Request):
-        return Response("argument")
-
-    @app.post("/result")
-    def result(req) -> Response:
-        return Response("result")
-
-    @app.get("/typed")
-    def typed(name: str = "typed") -> str:
-        return name
-
-    client = TestClient(app)
-    for name in ("both", "argument", "result"):
-        assert client.post(f"/{name}").json() == name
-    assert client.get("/typed").json() == "typed"
+    response = TestClient(app).post("/greet", json_body={"text": "hi"})
+    assert response.json() == {"text": "hi"}

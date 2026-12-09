@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import subprocess
 import sys
@@ -134,3 +135,39 @@ def test_blog_example(blog_port, path, status, data):
         response = client.request(get(path))
 
     assert (response[0], response[2]) == (status, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+
+
+def test_blog_writes(blog_port):
+    def ask(method, path, body=None):
+        data = json.dumps(body).encode() if body is not None else b""
+        request = (
+            f"{method} {path} HTTP/1.1\r\nHost: a\r\ncontent-type: application/json\r\n"
+            f"content-length: {len(data)}\r\n\r\n"
+        ).encode() + data
+        with Client(blog_port) as client:
+            status, _, body = client.request(request)
+        return status, json.loads(body) if body else None
+
+    status, comment = ask("POST", "/posts/3/comments", {"name": "Edsger", "content": "Go to considered harmful?"})
+    assert (status, comment["name"], comment["content"]) == (201, "Edsger", "Go to considered harmful?")
+    assert ask("POST", "/posts/4/comments", {"name": "Edsger", "content": "Hi"}) == (404, {"error": "Post not found"})
+    assert ask("POST", "/posts/3/comments", {"name": "Edsger", "content": ""}) == (422, {"error": "Invalid input"})
+    assert ask("DELETE", f"/comments/{comment['id']}") == (204, None)
+    assert ask("DELETE", f"/comments/{comment['id']}") == (404, {"error": "Comment not found"})
+
+
+def test_test_client_rolls_back(blog_port, database):
+    spec = importlib.util.spec_from_file_location("blog_app", BLOG / "app.py")
+    blog = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(blog)
+    with TestClient(blog.app, database=database.url) as client:
+        comments = client.get("/posts/1").json()["comments"]
+
+    with TestClient(blog.app, database=database.url) as client:
+        response = client.post("/posts/1/comments", json_body={"name": "Edsger", "content": "Hi"})
+        assert response.status_code == 201
+        assert client.post("/posts/1/comments", json_body={"name": "Edsger", "content": ""}).status_code == 422
+        assert client.get("/posts/1").json()["comments"] == [*comments, response.json()]
+
+    with TestClient(blog.app, database=database.url) as client:
+        assert client.get("/posts/1").json()["comments"] == comments

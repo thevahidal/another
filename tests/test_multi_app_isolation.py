@@ -1,4 +1,4 @@
-from another import Another, Status
+from another import Another
 from another.testclient import TestClient
 
 
@@ -17,8 +17,8 @@ def test_two_apps_do_not_share_routes():
     client_one = TestClient(app_one)
     client_two = TestClient(app_two)
 
-    assert client_one.get("/only-on-one").status_code == Status.HTTP_200_OK
-    assert client_one.get("/only-on-two").status_code == Status.HTTP_404_NOT_FOUND
+    assert client_one.get("/only-on-one").status_code == 200
+    assert client_one.get("/only-on-two").status_code == 404
 
-    assert client_two.get("/only-on-two").status_code == Status.HTTP_200_OK
-    assert client_two.get("/only-on-one").status_code == Status.HTTP_404_NOT_FOUND
+    assert client_two.get("/only-on-two").status_code == 200
+    assert client_two.get("/only-on-one").status_code == 404

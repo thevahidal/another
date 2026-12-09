@@ -4,9 +4,9 @@ from dataclasses import dataclass
 import pytest
 
 import another
-from another import Another, CompileError, abort, many, maybe, one
+from another import Another, CompileError, abort, execute, many, maybe, one
 from another.compiler import compile_app
-from another.sql import skip_quoted
+from another.sql import skip_quoted, writes
 
 LIMIT = 10
 
@@ -268,6 +268,9 @@ def rejected():
     def in_nested_comment(id: int) -> User:
         return one(User, t"select * from users /* a /* b */ where id = {id} */")
 
+    def execute_or_other(id: int) -> None:
+        execute(t"delete from users") or print("none")
+
     def maybe_int_or_abort(id: int) -> int:
         return maybe(int, t"select count(*) from users") or abort(404)
 
@@ -305,6 +308,7 @@ def rejected():
         (one_str_or_abort, "`one` answers 404 by itself"),
         (one_row_or_abort, "`one` answers 404 by itself"),
         (in_nested_comment, "inside quotes or a comment"),
+        (execute_or_other, "only `abort"),
         (maybe_int_or_abort, "stored as 0 would be false"),
         (optional_row, "row type must be"),
         (list_row, "row type must be"),
@@ -320,21 +324,87 @@ def test_rejected(handler, reason):
         compile_one(handler)
 
 
-@pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
-def test_queries_only_in_get(method):
+@pytest.mark.parametrize("sql, expected", [
+    ("select 1", False),
+    ("  -- a\n /* b /* c */ */ insert into t values (1)", True),
+    ("UPDATE t set a = 1", True),
+    ("with x as (delete from t returning *) select * from x", False),
+    ("/* unclosed insert", False),
+    ("deleted", False),
+])
+def test_writes(sql, expected):
+    assert writes(sql) == expected
+
+
+def test_writes_in_get():
+    def executes(id: int) -> int:
+        return execute(t"delete from users where id = {id}")
+
+    def inserts(id: int) -> int:
+        return one(int, t"insert into users (id) values ({id}) returning id")
+
+    for handler, reason in [(executes, "cannot `execute`"), (inserts, "this SQL writes")]:
+        with pytest.raises(CompileError, match=reason):
+            compile_one(handler)
+
+
+def test_execute():
+    def handler(id: int) -> None:
+        changed = execute(t"update users set name = 'x' where id = {id}") or abort(404, "No user")
+        execute(t"delete from users where id = {changed}")
+
+    route = compile_one(handler, "post")
+    assert without_lines(route["code"]) == [
+        {"fetch": [{"local": 0, "mode": "execute", "sql": "update users set name = 'x' where id = $1",
+                    "args": [{"value": {"input": 0}, "type": "int"}], "at": f"{__file__}:",
+                    "missing": {"status": 404, "message": "No user"}}]},
+        {"fetch": [{"local": 1, "mode": "execute", "sql": "delete from users where id = $1",
+                    "args": [{"value": {"local": 0}, "type": "int"}], "at": f"{__file__}:"}]},
+        {"return": None},
+    ]
+
+
+def test_execute_each():
     def handler(id: int) -> int:
-        return one(int, t"select 1")
+        users = many(User, t"select * from users")
+        return execute(t"insert into seen values ({id}, {user.id})" for user in users)
 
-    with pytest.raises(CompileError, match="only work in GET handlers"):
-        compile_one(handler, method)
+    [_, fetch, _] = compile_one(handler, "post")["code"]
+    assert fetch["fetch"][0]["each"] == {"list": {"local": 0}, "local": 1}
+    assert fetch["fetch"][0]["args"] == [
+        {"value": {"input": 0}, "type": "int"}, {"value": {"field": [{"local": 1}, 0]}, "type": "int"},
+    ]
 
 
-def test_0_4_handlers_only_outside_get():
-    def handler(req):
-        return another.Response({})
+def test_execute_each_refusals():
+    def not_list(id: int) -> int:
+        return execute(t"delete from users where id = {i}" for i in id)
 
-    with pytest.raises(CompileError, match="a GET handler takes typed inputs"):
-        Another().get("/")(handler)
+    def filtered(id: int) -> int:
+        users = many(User, t"select * from users")
+        return execute(t"delete from users where id = {u.id}" for u in users if u.id == id)
+
+    def name_taken(id: int) -> int:
+        users = many(User, t"select * from users")
+        return execute(t"delete from users where id = {id}" for id in users)
+
+    def used_after(id: int) -> int:
+        users = many(User, t"select * from users")
+        execute(t"delete from users where id = {u.id}" for u in users)
+        return u.id
+
+    for handler, reason in [(not_list, "must be a list"), (filtered, "no `if`"), (name_taken, "'id' already has a value"),
+                            (used_after, "'u'")]:
+        with pytest.raises(CompileError, match=reason):
+            compile_one(handler, "post")
+
+
+def test_no_groups_outside_get():
+    def handler(id: int) -> list[str]:
+        user = one(User, t"select * from users where id = {id}")
+        return many(str, t"select name from users")
+
+    assert [len(statement["fetch"]) for statement in compile_one(handler, "post")["code"][:2]] == [1, 1]
 
 
 @pytest.mark.parametrize("function", [one, maybe, many])

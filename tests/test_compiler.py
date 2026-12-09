@@ -6,7 +6,7 @@ from typing import Optional
 import pytest
 
 import another
-from another import Another, CompileError, Response, abort
+from another import Another, CompileError, abort
 from another.compiler import compile_app
 from another.testclient import TestClient
 
@@ -311,9 +311,6 @@ def rejected_handlers():
     def returned_dict() -> Drink:
         return {"name": "tea"}
 
-    def returned_response() -> Drink:
-        return Response({"name": "tea"})
-
     def value_without_type() -> None:
         return 1
 
@@ -507,7 +504,6 @@ def rejected_handlers():
         (unknown_argument, "Drink: got an unexpected keyword argument 'size'"),
         (unpacked, "not supported in calls"),
         (returned_dict, "make a dataclass"),
-        (returned_response, "`Response` cannot be called here"),
         (value_without_type, "return type is None"),
         (no_value, "expected a value of type int"),
         (missing_return, "every path"),
@@ -600,14 +596,6 @@ def test_unsupported_code_is_rejected(handler, reason):
 def test_unsupported_route_options(options, reason):
     with pytest.raises(CompileError, match=reason):
         Another().get("/", **options)(drinks)
-
-
-def test_legacy_handlers_take_no_route_options():
-    def handler(req):
-        return Response({})
-
-    with pytest.raises(CompileError, match="need a handler with a return type"):
-        Another().post("/", status=201)(handler)
 
 
 def test_abort_needs_the_engine():

@@ -2,14 +2,16 @@ import ast
 from dataclasses import is_dataclass, replace
 from http import HTTPStatus
 from types import NoneType
+from typing import get_args, get_origin
 
 from .expressions import ARITHMETIC, ExpressionCompiler, Scope, Types, Value, can_join
-from .language import abort, many, maybe, one
+from .language import abort, execute, many, maybe, one
 from .source import find_function, find_global, statements
-from .sql import skip_quoted
+from .sql import skip_quoted, writes
 from .types import SCALARS, SignatureError, check_type, type_name, without_none
 
-QUERIES = (one, maybe, many)
+QUERIES = (one, maybe, many, execute)
+MODES = {one: "maybe", maybe: "maybe", many: "many", execute: "execute"}
 MAX_QUERIES = 16  # The engine's limit for one handler.
 
 
@@ -67,6 +69,13 @@ class HandlerCompiler(ExpressionCompiler):
                 return self.if_statement(node)
             case ast.Return():
                 return [self.return_statement(node)]
+            case ast.Expr(value=ast.Call(func=function) | ast.BoolOp(values=[ast.Call(func=function), _]) as value) if (
+                find_global(self.handler, function) is execute
+            ):
+                if not (query := self.query(value)):
+                    raise self.error(node, "only `abort(...)` can follow `execute(...) or`")
+                code, _ = query
+                return code
             case ast.Expr(value=ast.Call() as call) if find_global(self.handler, call.func) is abort:
                 return [self.abort(call)]
             case ast.Raise():
@@ -95,7 +104,7 @@ class HandlerCompiler(ExpressionCompiler):
         self.scope = replace(self.scope, names={**self.scope.names, name: value})
 
     def query(self, node) -> tuple | None:
-        """Compiles `one(...)`, `maybe(...)` or `many(...)`, maybe followed by `or abort(...)`."""
+        """Compiles `one(...)`, `maybe(...)`, `many(...)` or `execute(...)`, maybe followed by `or abort(...)`."""
         match node:
             case ast.Call(func=function) if find_global(self.handler, function) in QUERIES:
                 call, fallback = node, None
@@ -107,28 +116,39 @@ class HandlerCompiler(ExpressionCompiler):
                 return None
 
         function = find_global(self.handler, call.func)
-        if self.route.method != "GET":
-            raise self.error(node, "queries only work in GET handlers until writes come in 0.5")
+        is_get = self.route.method == "GET"
+        if function is execute and is_get:
+            raise self.error(node, "a GET handler only reads, so it cannot `execute`: use another method")
         self.query_count += 1
         if self.query_count > MAX_QUERIES:
             raise self.error(node, f"more than {MAX_QUERIES} queries in one handler")
 
         arguments = self.bind(call, function)
-        row = find_global(self.handler, arguments["row"])
+        row = find_global(self.handler, arguments["row"]) if "row" in arguments else int
         if row not in SCALARS and not (isinstance(row, type) and is_dataclass(row)):
             raise self.error(call, "the row type must be a module-level dataclass, or str, int or bool for one column")
         try:
             check_type(row)
         except SignatureError as e:
             raise self.error(call, str(e)) from None
-        sql, args = self.sql(arguments["query"])
+        each = None
+        if function is execute and isinstance(arguments["query"], ast.GeneratorExp):
+            each, sql, args = self.each(arguments["query"])
+        else:
+            sql, args = self.sql(arguments["query"])
+        if is_get and writes(sql):
+            raise self.error(call, "this SQL writes, but a GET handler only reads: use another method")
 
         number = self.new_local()
         local = {"local": number}
         fetch = {
-            "local": number, "mode": "many" if function is many else "maybe", "row": self.types.type(row),
+            "local": number, "mode": MODES[function],
             "sql": sql, "args": args, "at": f"{self.handler.__code__.co_filename}:{call.lineno}",
         }
+        if function is not execute:
+            fetch["row"] = self.types.type(row)
+        if each:
+            fetch["each"] = each
 
         hint = list[row] if function is many else row
         before = self.scope
@@ -145,7 +165,7 @@ class HandlerCompiler(ExpressionCompiler):
             hint = row | None
         self.scope = before
 
-        group = self.joinable
+        group = self.joinable if is_get else None
         if group and not reads_locals(args, group["fetch"]) and not can_fail(args):
             # Sent together with the queries before it.
             group["fetch"].append(fetch)
@@ -155,6 +175,23 @@ class HandlerCompiler(ExpressionCompiler):
             code = [group]
         self.group = group
         return code, Value(local, hint)
+
+    def each(self, node) -> tuple:
+        """Compiles `t"..." for item in items`, which runs the statement once for each item."""
+        match node.generators:
+            case [ast.comprehension(target=ast.Name(id=name), ifs=[], is_async=0, iter=items)]:
+                pass
+            case _:
+                raise self.error(node, "write `execute(t\"...\" for item in items)`, with one `for` and no `if`")
+        items = self.infer(items)
+        if get_origin(items.type) is not list:
+            raise self.error(node, f"`{ast.unparse(node.generators[0].iter)}` must be a list")
+        number = self.new_local()
+        before = self.scope
+        self.name_value(node, name, Value({"local": number}, get_args(items.type)[0]))
+        sql, args = self.sql(node.elt)
+        self.scope = before
+        return {"list": items.ir, "local": number}, sql, args
 
     def sql(self, node) -> tuple:
         """Turns a t-string into SQL with numbered parameters, and their values."""

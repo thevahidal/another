@@ -1,6 +1,6 @@
 # Syntax for 0.5
 
-Steps 1 to 5 of the [plan](#steps) are built. It replaces the handler syntax of 0.4 and needs Python 3.14.
+Steps 1 to 5 of the [plan](#steps) are built, and step 6 is in progress. It replaces the handler syntax of 0.4 and needs Python 3.14.
 
 ```python
 from dataclasses import dataclass
@@ -367,9 +367,8 @@ Values become expression trees, and rows have types.
   500, and a query with `missing` and no row answers with it. So the first query in the code that failed or has no row
   decides, also within a group. Only then are the locals set.
   The compiler only groups queries whose arguments cannot fail, so a 500 from an argument cannot overtake a 404.
-- Until step 6, 0.4 handlers outside GET use the same IR with `queries` on the route, the statement `respond`, and the values
-  `query` and `json`. `req.params["id"]` is a `str` path input. Their JSON is compact too, and `None` and `[]` are no
-  longer written as `{}`.
+- `execute` is a query with `"mode": "execute"` and no `row`. Its local is the `int` number of changed rows, and it may
+  have `missing` from `or abort(...)`. A bare `execute(...)` still gets a local.
 - `fetch` is the only place where a handler waits. The compiler, not the engine, decides what is fetched together.
 - An argument's `type` is its Python type, for checks and for parameters that Postgres cannot infer.
 - `at` lets the engine's startup errors name the file and line.
