@@ -34,6 +34,16 @@ def functions_by_line(source: str) -> dict:
     }
 
 
+def changed_globals(handler) -> set:
+    """Returns the names that a function in the handler's module assigns with `global`."""
+    return global_statements("".join(linecache.getlines(handler.__code__.co_filename, handler.__globals__)))
+
+
+@lru_cache
+def global_statements(source: str) -> set:
+    return {name for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Global) for name in node.names}
+
+
 def statements(function: ast.FunctionDef) -> list:
     return function.body[1:] if ast.get_docstring(function) is not None else function.body
 

@@ -1,6 +1,6 @@
 # Syntax for 0.5
 
-Steps 1 to 3 of the [plan](#steps) are built. It replaces the handler syntax of 0.4 and needs Python 3.14.
+Steps 1 to 4 of the [plan](#steps) are built. It replaces the handler syntax of 0.4 and needs Python 3.14.
 
 ```python
 from dataclasses import dataclass
@@ -362,7 +362,9 @@ Values become expression trees, and rows have types.
 - `{"if": [condition, a, b]}` is `a if condition else b`. Like `and` and `or`, it only computes what Python computes.
 - `{"let": {"local": 0, "value": v}}` gives a name its value. The route's `locals` is the number of names.
 - Constants are sent as `lit`. `-x` is `0 - x`, and `a < b < c` is `a < b and b < c`.
-- Until steps 4 and 6, 0.4 handlers use the same IR with `queries` on the route, the statement `respond`, and the values
+- In step 4 a `fetch` has one query, stands at the top level of a GET handler, and its arguments are only `input` or
+  `lit`, so the engine still sends all queries before the code. `one` is a `maybe` followed by an `if` and an `abort`.
+- Until step 6, 0.4 handlers outside GET use the same IR with `queries` on the route, the statement `respond`, and the values
   `query` and `json`. `req.params["id"]` is a `str` path input. Their JSON is compact too, and `None` and `[]` are no
   longer written as `{}`.
 - `fetch` is the only place where a handler waits. The compiler, not the engine, decides what is fetched together.

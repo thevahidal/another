@@ -7,15 +7,15 @@ from another.testclient import TestClient
 def test_string_hints():
     app = Another()
 
-    @app.get("/both")
+    @app.post("/both")
     def both(request: Request) -> Response:
         return Response("both")
 
-    @app.get("/argument")
+    @app.post("/argument")
     def argument(request: Request):
         return Response("argument")
 
-    @app.get("/result")
+    @app.post("/result")
     def result(req) -> Response:
         return Response("result")
 
@@ -24,5 +24,6 @@ def test_string_hints():
         return name
 
     client = TestClient(app)
-    for name in ("both", "argument", "result", "typed"):
-        assert client.get(f"/{name}").json() == name
+    for name in ("both", "argument", "result"):
+        assert client.post(f"/{name}").json() == name
+    assert client.get("/typed").json() == "typed"

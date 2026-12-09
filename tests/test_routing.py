@@ -1,17 +1,25 @@
-from another import Another, Request, Response, Status
+from dataclasses import dataclass
+
+from another import Another, Status
 from another.testclient import TestClient
+
+
+@dataclass
+class PostId:
+    user_id: str
+    post_id: str
 
 
 def build_app():
     app = Another()
 
     @app.get("/users/{id}")
-    def get_user(req: Request):
-        return Response({"id": req.params["id"]}, status=Status.HTTP_200_OK)
+    def get_user(id: str) -> str:
+        return id
 
     @app.get("/users/{user_id}/posts/{post_id}")
-    def get_post(req: Request):
-        return Response({"user_id": req.params["user_id"], "post_id": req.params["post_id"]}, status=Status.HTTP_200_OK)
+    def get_post(user_id: str, post_id: str) -> PostId:
+        return PostId(user_id, post_id)
 
     return app
 
@@ -21,7 +29,7 @@ def test_path_param_is_captured():
     response = client.get("/users/42")
 
     assert response.status_code == Status.HTTP_200_OK
-    assert response.json() == {"id": "42"}
+    assert response.json() == "42"
 
 
 def test_multiple_path_params_are_captured():
@@ -50,7 +58,7 @@ def test_trailing_newline_does_not_match():
     app = Another()
 
     @app.get("/hello")
-    def hello(req: Request):
-        return Response({})
+    def hello() -> None:
+        return
 
     assert TestClient(app).get("/hello\n").status_code == Status.HTTP_404_NOT_FOUND

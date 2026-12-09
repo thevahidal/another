@@ -12,6 +12,12 @@ from another.testclient import TestClient
 
 LIMIT = 10
 RATIO = 1.5
+CHANGING = 1
+
+
+def change():
+    global CHANGING
+    CHANGING = 2
 
 
 @dataclass
@@ -328,6 +334,9 @@ def rejected_handlers():
     def float_constant() -> int:
         return RATIO
 
+    def changed_constant() -> int:
+        return CHANGING
+
     def assigned_twice() -> int:
         page = 1
         page = 2
@@ -505,6 +514,7 @@ def rejected_handlers():
         (unreachable, "never run"),
         (raised, "write `abort"),
         (float_constant, "'RATIO' is not an input"),
+        (changed_constant, "'CHANGING' is changed with `global`"),
         (assigned_twice, "'page' already has a value"),
         (assigned_input, "'page' already has a value"),
         (augmented, "with a new name"),
@@ -597,7 +607,7 @@ def test_legacy_handlers_take_no_route_options():
         return Response({})
 
     with pytest.raises(CompileError, match="need a handler with a return type"):
-        Another().get("/", status=201)(handler)
+        Another().post("/", status=201)(handler)
 
 
 def test_abort_needs_the_engine():

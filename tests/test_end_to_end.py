@@ -53,20 +53,28 @@ def blog_port(database):
         yield port
 
 
+NAME = USERS[0]["name"]
+
+
 @pytest.mark.parametrize("path, status, data", [
-    ("/users/1", 200, {
-        "user": {"id": 1, "name": USERS[0]["name"], "active": True},
-        "others": [{"id": 2}, {"id": 3}],
-    }),
+    ("/users/1", 200, {"user": {"id": 1, "name": NAME, "active": True}, "others": [2, 3]}),
+    ("/users/2", 200, {"user": {"id": 2, "name": None, "active": None}, "others": [1, 3]}),
     ("/users/9", 404, {"error": "User not found"}),
-    ("/users/abc", 422, {"error": "Invalid parameter"}),
-    ("/one/1", 200, {"id": 1}),
-    ("/one/9", 200, None),
-    ("/all/1", 200, [{"id": 1}]),
-    ("/all/9", 200, []),
-    ("/branches/1", 200, [{"id": 1}, {"again": {"id": 1}}, "1"]),
-    ("/branches/2", 201, {"user": {"id": 2}}),
-    ("/branches/9", 200, {"missing": None, "first": {"id": 1}}),
+    ("/users/abc", 422, {"error": "path.id: expected int"}),
+    ("/maybe/3", 200, {"id": 3, "name": "", "active": False}),
+    ("/maybe/9", 200, None),
+    ("/named/1", 200, {"id": 1, "name": NAME}),
+    ("/named/2", 500, {"error": "Internal Server Error"}),
+    ("/named/9", 404, {"error": "No such user"}),
+    ("/count", 200, 3),
+    ("/count?active=true", 200, 1),
+    ("/count?active=false", 200, 1),
+    ("/first/1", 200, NAME),
+    ("/first/2", 200, "-- {id}"),
+    ("/first/3", 200, "empty"),
+    ("/first/9", 404, {"error": "Not Found"}),
+    ("/first/-1", 422, {"error": "id must not be negative"}),
+    ("/any", 500, {"error": "Internal Server Error"}),
 ])
 def test_handlers_with_queries(port, path, status, data):
     with Client(port) as client:
@@ -79,7 +87,7 @@ def test_client_with_queries(monkeypatch, database):
     monkeypatch.setenv("DATABASE_URL", database.url)
     client = TestClient(database_app.app)
 
-    assert client.get("/one/1").json() == {"id": 1}
+    assert client.get("/maybe/1").json() == {"id": 1, "name": USERS[0]["name"], "active": True}
 
 
 POSTS = [

@@ -22,20 +22,20 @@ class FakeStatus:
 def build_app():
     app = Another()
 
-    @app.get("/")
+    @app.post("/")
     def index(req: Request):
         """Docstrings are fine."""
         return Response({"message": "héllo", "items": [1, 2.5, None, True, -3]})
 
-    @app.post("/users/{id}")
+    @app.put("/users/{id}")
     def create_user(req: Request):
         return Response({"ok": True}, status=Status.HTTP_201_CREATED, headers={"X-Version": 2})
 
-    @app.get("/empty")
+    @app.post("/empty")
     def empty(req):
         return Response([], status=404)
 
-    @app.get("/text")
+    @app.post("/text")
     def text(req):
         return Response("""first
             indented""", headers={"content-type": "text/plain"})
@@ -57,7 +57,7 @@ def call_python(app, method, path):
     pytest.fail(f"no route for {path}")
 
 
-def assert_matches_python(app, *paths, method="GET"):
+def assert_matches_python(app, *paths, method="POST"):
     client = TestClient(app)
     for path in paths:
         response = client.request(method, path)
@@ -67,7 +67,7 @@ def assert_matches_python(app, *paths, method="GET"):
 
 def compile_one(handler, path="/"):
     app = Another()
-    app.get(path)(handler)
+    app.post(path)(handler)
     return json.loads(compile_app(app))["routes"][0]
 
 
@@ -76,7 +76,7 @@ def test_ir_shape_and_route_order():
 
     assert ir["version"] == 5
     assert [(r["method"], r["path"]) for r in ir["routes"]] == [
-        ("GET", "/"), ("POST", "/users/{id}"), ("GET", "/empty"), ("GET", "/text"),
+        ("POST", "/"), ("PUT", "/users/{id}"), ("POST", "/empty"), ("POST", "/text"),
     ]
     assert ir["routes"][1]["code"] == [{"respond": {
         "status": 201,
@@ -89,13 +89,13 @@ def test_responses_match_python():
     app = build_app()
 
     assert_matches_python(app, "/", "/empty", "/text")
-    assert_matches_python(app, "/users/42", method="POST")
+    assert_matches_python(app, "/users/42", method="PUT")
 
 
 def test_code_ir():
     app = Another()
 
-    @app.get("/users/{id}")
+    @app.post("/users/{id}")
     def get_user(req):
         if req.params["id"] == "0":
             raise HTTPException(Status.HTTP_404_NOT_FOUND, "User not found")
@@ -121,7 +121,7 @@ def test_code_ir():
 def test_params_in_data_match_python(value):
     app = Another()
 
-    @app.get("/data/{a}/{b}")
+    @app.post("/data/{a}/{b}")
     def data(request):
         return Response({
             "a": 1,
@@ -130,7 +130,7 @@ def test_params_in_data_match_python(value):
             "a": request.params["a"],
         }, status=201)
 
-    @app.get("/{only}")
+    @app.post("/{only}")
     def only(req):
         return Response(req.params["only"])
 
@@ -144,7 +144,7 @@ def test_params_in_data_match_python(value):
 def test_branches_match_python(a, b):
     app = Another()
 
-    @app.get("/chain/{a}/{b}")
+    @app.post("/chain/{a}/{b}")
     def chain(req):
         if req.params["a"] == "0":
             return Response({"branch": "if"})
@@ -155,7 +155,7 @@ def test_branches_match_python(a, b):
         else:
             raise HTTPException(409, "")
 
-    @app.get("/nested/{a}/{b}")
+    @app.post("/nested/{a}/{b}")
     def nested(req):
         if req.params["a"] == "1":
             if req.params["b"] == "1":
@@ -170,7 +170,7 @@ def test_branches_match_python(a, b):
             return Response({"branch": "after"})
         return Response({"branch": "end"})
 
-    @app.get("/unicode/{a}/{b}")
+    @app.post("/unicode/{a}/{b}")
     def unicode(req):
         if req.params["a"] == "é":
             return Response({"branch": "é"})
@@ -184,8 +184,8 @@ def test_branches_match_python(a, b):
 def test_one_handler_on_two_routes():
     app = Another()
 
-    @app.get("/one/{id}")
-    @app.get("/two/{other}/{id}")
+    @app.post("/one/{id}")
+    @app.post("/two/{other}/{id}")
     def handler(req):
         return Response({"id": req.params["id"]})
 
@@ -654,7 +654,7 @@ def test_sixteen_params_are_allowed():
 def test_queries_ir():
     app = Another()
 
-    @app.get("/users/{id}")
+    @app.post("/users/{id}")
     def get_user(req):
         user = db.one("SELECT id, name FROM users WHERE id = $1", req.params["id"])
         posts = db.all("SELECT title FROM posts WHERE user_id = $1", "7")
@@ -664,8 +664,8 @@ def test_queries_ir():
 
     route = json.loads(compile_app(app))["routes"][0]
     assert route["queries"] == [
-        {"sql": "SELECT id, name FROM users WHERE id = $1", "mode": "one", "args": [{"input": 0}]},
-        {"sql": "SELECT title FROM posts WHERE user_id = $1", "mode": "all", "args": [{"lit": "7"}]},
+        {"sql": "SELECT id, name FROM users WHERE id = $1", "mode": "maybe", "args": [{"input": 0}]},
+        {"sql": "SELECT title FROM posts WHERE user_id = $1", "mode": "many", "args": [{"lit": "7"}]},
     ]
     assert route["code"] == [
         {"if": {
@@ -692,7 +692,7 @@ def generated_app(tmp_path, lines):
     exec(compile(file.read_text(), str(file), "exec"), namespace)
 
     app = Another()
-    app.get("/{id}")(namespace["handler"])
+    app.post("/{id}")(namespace["handler"])
     return app
 
 

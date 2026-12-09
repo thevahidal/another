@@ -134,34 +134,13 @@ A value that can be `None` must be checked before you calculate with it or order
 
 `app.get`, `post`, `put`, `patch`, `delete`, `options` and `head`. A path starts with `/`, and a parameter is a whole segment, like `/users/{id}`. Routes are tried in the order they were added, and the first match wins. A `GET` route does not answer `HEAD`.
 
-## Handlers with queries
+## Queries
 
-:::caution[This will change]
-Queries still need the handlers of 0.4. Typed queries replace them later in 0.5.
-:::
+`name = one(T, t"...")`, `maybe` and `many`, or the same after `return`. `or abort(...)` may follow `maybe` and `many`. A query stands at the top of the handler, not inside an `if`, and each `{...}` in it is an input or a constant. [Postgres](/another/connectors/postgres/) has the details.
 
-Such a handler takes the request as its first argument, `req`, and has no return type. All queries come first, and it answers with `Response` or `HTTPException`:
+## Handlers of 0.4
 
-```python title="main.py"
-from another import Another, HTTPException, Response, db
-
-app = Another()
-
-@app.get("/authors/{id}")
-def get_author(req, id: int):
-    author = db.one("SELECT id, name FROM authors WHERE id = $1", id)
-    posts = db.all("SELECT id, title FROM posts WHERE author_id = $1 ORDER BY id", id)
-    if author is None:
-        raise HTTPException(404, "Author not found")
-    return Response({"author": author, "posts": posts}, status=200, headers={"cache-control": "no-store"})
-```
-
-- The data of a `Response` is made of JSON literals, inputs, `req.params["name"]` and whole query results.
-- `status`, `headers` and the arguments of `HTTPException` are literals. `status` can also be a name such as `Status.HTTP_201_CREATED`.
-
-- Conditions and values work as above, but a name can only hold a query result, and a query argument is an input, `req.params["name"]` or a string.
-
-[Postgres](/another/connectors/postgres/) explains `db`.
+A handler that is not GET can still take the request as `req` and answer with `Response` or `HTTPException`, with queries from `db.one` and `db.all` first. It is for writes, until they come to the new syntax later in 0.5. See [Postgres](/another/connectors/postgres/#writes).
 
 ## What is refused
 
@@ -176,11 +155,10 @@ Everything else. These are the things people reach for first, with what to do to
 | Your own functions, methods such as `name.upper()`, and libraries | Do it in SQL, or in the client |
 | `/` and `float` | `//` and whole numbers, such as cents |
 | Changing a name, as in `n += 1` | A new name |
-| `for`, `while`, `try`, `with`, comprehensions | `if` statements, and lists from `db.all` |
+| `for`, `while`, `try`, `with`, comprehensions | `if` statements, and lists from `many` |
 | A dict as output | A dataclass |
-| `float`, `list`, `dict` and `datetime` inputs | `str` and a cast in SQL, such as `($1::text)::date`. Text that does not convert is answered with `500` |
-| A query after an `if`, or one that uses another's result | A join or subquery |
-| `row["column"]` | Select only the columns you need and return the row |
+| `float`, `list`, `dict` and `datetime` inputs | `str` and a cast in SQL, such as `{day}::date`. Text that does not convert is answered with `500` |
+| A query inside an `if`, or one that uses another's result | A join or subquery |
 | Lambdas and callable objects as handlers | Plain functions |
 
 Lists and nested data as input are [planned for 0.5](/another/project/roadmap/).

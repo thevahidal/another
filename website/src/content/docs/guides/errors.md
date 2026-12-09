@@ -24,7 +24,7 @@ $ curl localhost:8000/rooms/13
 
 The handler stops there, so you don't write `return` or `raise`. The status is a number from 400 to 599. Without a message it is the standard one, such as `Not Found`. Both must be literals or [constants](/another/reference/python/#values).
 
-In a handler [with queries](/another/connectors/postgres/), write `raise HTTPException(404, "...")` instead.
+In a [0.4 handler](/another/reference/python/#handlers-of-04), write `raise HTTPException(404, "...")` instead.
 
 ## Errors you don't write
 

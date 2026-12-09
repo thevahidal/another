@@ -29,7 +29,9 @@ The engine reads `DATABASE_URL` too, so keep it set in the terminal where you ru
 ## Add a first route
 
 ```python title="app.py"
-from another import Another, HTTPException, Response, db
+from dataclasses import dataclass
+
+from another import Another, abort, many, maybe, one
 
 app = Another()
 
@@ -38,7 +40,7 @@ def health() -> str:
     return "ok"
 ```
 
-`HTTPException`, `Response` and `db` are for the next steps.
+`dataclass`, `abort`, `many`, `maybe` and `one` are for the next steps.
 
 ```bash
 python -m another run app:app

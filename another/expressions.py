@@ -6,7 +6,8 @@ from types import NoneType
 from typing import get_args, get_origin
 
 from .exceptions import CompileError
-from .source import find_global
+from .language import many, maybe, one
+from .source import changed_globals, find_global
 from .types import (
     NO_DEFAULT, SCALARS, SignatureError, check_type, fields_of, is_optional, is_valid_literal, type_name, without_none,
 )
@@ -97,7 +98,9 @@ class ExpressionCompiler:
             case ast.IfExp():
                 return self.choice(node, lambda branch: self.value(branch, expected))
 
-        value = self.infer(node)
+        return self.expect(node, self.infer(node), expected)
+
+    def expect(self, node, value: Value, expected) -> dict:
         if value.type != expected and not (is_optional(expected) and value.type in (NoneType, without_none(expected))):
             raise self.error(node, f"expected {type_name(expected)}, got {type_name(value.type)}")
         return value.ir
@@ -169,6 +172,8 @@ class ExpressionCompiler:
             return self.read(value)
 
         constant = find_global(self.handler, node)
+        if node.id in changed_globals(self.handler):
+            raise self.error(node, f"{node.id!r} is changed with `global` in its module, so it is not a constant")
         if type(constant) not in SCALARS:
             raise self.error(node, f"{node.id!r} is not an input, a name assigned before, or a module-level str, int or bool")
         return self.literal(node, constant)
@@ -197,12 +202,11 @@ class ExpressionCompiler:
 
     def join(self, node, left, right):
         """Returns the type of a value that is one of two."""
+        if not can_join(left, right):
+            raise self.error(node, f"this can be {type_name(left)} or {type_name(right)}: use one type")
         if left == right:
             return left
-        types = {without_none(hint) for hint in (left, right)} - {NoneType}
-        if len(types) > 1:
-            raise self.error(node, f"this can be {type_name(left)} or {type_name(right)}: use one type")
-        return types.pop() | None
+        return ({without_none(left), without_none(right)} - {NoneType}).pop() | None
 
     def choice(self, node, compile_branch) -> dict:
         test = self.condition(node.test)
@@ -288,6 +292,8 @@ class ExpressionCompiler:
             return self.length(node, values) if function is len else self.smallest(node, function.__name__, values)
         if isinstance(function, type) and is_dataclass(function):
             return self.new(node, function)
+        if function in (one, maybe, many):
+            raise self.error(node, "a query must stand alone, as in `name = one(...)` or `return many(...)`")
         raise self.error(
             node, f"`{ast.unparse(node.func)}` cannot be called here: only min, max, len and module-level dataclasses can",
         )
@@ -329,3 +335,7 @@ class ExpressionCompiler:
             return inspect.signature(function).bind(*call.args, **{item.arg: item.value for item in call.keywords}).arguments
         except TypeError as e:
             raise self.error(call, f"{function.__name__}: {e}") from None
+
+
+def can_join(left, right) -> bool:
+    return left == right or len({without_none(left), without_none(right)} - {NoneType}) <= 1
