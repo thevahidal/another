@@ -361,3 +361,17 @@ def test_query_limit(tmp_path):
     exec(compile(file.read_text(), str(file), "exec"), namespace)
     app.get("/")(namespace["handler"])
     assert sum(len(statement.get("fetch", [])) for statement in json.loads(compile_app(app))["routes"][0]["code"]) == 16
+
+
+def test_branches_never_share_a_group():
+    def handler(flag: bool) -> int | None:
+        if flag:
+            a = one(int, t"select 1")
+        else:
+            b = one(int, t"select 2")
+            return b
+        return a
+
+    [branch, *_] = compile_one(handler)["code"]
+    assert [len(statement["fetch"]) for statement in branch["if"]["then"]] == [1]
+    assert [statement["fetch"][0]["sql"] for statement in branch["if"]["else"] if "fetch" in statement] == ["select 2"]
