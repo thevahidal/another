@@ -183,6 +183,61 @@ def compile_one(handler):
     return json.loads(compile_app(app))["routes"][0]
 
 
+@dataclass
+class Line:
+    product: int
+    quantity: int = 1
+    note: str | None = None
+
+
+@dataclass
+class Order:
+    customer: str
+    lines: list[Line]
+    tags: list[str] | None = None
+
+
+@dataclass
+class Wrapper:
+    price: float
+
+
+def test_nested_input_ir():
+    def handler(order: Order) -> int:
+        return execute(t"insert into lines values ({order.customer}, {line.product}, {line.quantity})" for line in order.lines)
+
+    ir = json.loads(compile_app(app_with(handler)))
+    [route] = ir["routes"]
+    assert route["inputs"] == [
+        {"in": "body", "name": "customer", "type": "str"},
+        {"in": "body", "name": "lines", "type": {"list": {"type": 0}}},
+        {"in": "body", "name": "tags", "type": {"optional": {"list": "str"}}, "default": None},
+    ]
+    assert ir["types"][0] == {
+        "name": "Line", "fields": [["product", "int"], ["quantity", "int", 1], ["note", {"optional": "str"}, None]],
+    }
+    assert route["code"][0]["fetch"][0]["each"] == {"list": {"input": 1}, "local": 0}
+
+
+def test_nested_input_as_values():
+    def handler(order: Order) -> list[Line]:
+        if len(order.lines) > 2 or order.tags is None:
+            abort(422, "Too many lines")
+        return order.lines
+
+    [route] = json.loads(compile_app(app_with(handler)))["routes"]
+    assert route["code"][0]["if"]["condition"] == {
+        "or": [{">": [{"len": {"input": 1}}, {"lit": 2}]}, {"is_none": {"input": 2}}],
+    }
+    assert route["code"][-1] == {"return": {"input": 1}}
+
+
+def app_with(handler):
+    app = Another()
+    app.post("/orders")(handler)
+    return app
+
+
 def rejected_handlers():
     @dataclass
     class Empty:
@@ -190,7 +245,7 @@ def rejected_handlers():
 
     @dataclass
     class Nested:
-        post: NewPost
+        post: "Nested | None"
 
     @dataclass
     class Factory:
@@ -300,6 +355,9 @@ def rejected_handlers():
     def nested(body: Nested) -> None:
         return
 
+    def nested_float(body: Wrapper) -> None:
+        return
+
     def factory(body: Factory) -> None:
         return
 
@@ -346,7 +404,8 @@ def rejected_handlers():
         (body_default, "no default"),
         (positional_only, "positional-only"),
         (empty, "plain dataclass"),
-        (nested, "str, int or bool"),
+        (nested, "cannot read the type hints|cannot contain itself"),
+        (nested_float, "float is not supported"),
         (factory, "default_factory"),
         (post_init, "plain dataclass"),
         (custom_init, "plain dataclass"),

@@ -160,10 +160,15 @@ def test_blog_writes(blog_port):
     assert ask("DELETE", f"/comments/{comment['id']}") == (404, {"error": "Comment not found"})
 
 
-def test_test_client_rolls_back(blog_port, database):
+def load_blog():
     spec = importlib.util.spec_from_file_location("blog_app", BLOG / "app.py")
     blog = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(blog)
+    return blog
+
+
+def test_test_client_rolls_back(blog_port, database):
+    blog = load_blog()
     with TestClient(blog.app, database=database.url) as client:
         comments = client.get("/posts/1").json()["comments"]
 
@@ -175,3 +180,26 @@ def test_test_client_rolls_back(blog_port, database):
 
     with TestClient(blog.app, database=database.url) as client:
         assert client.get("/posts/1").json()["comments"] == comments
+
+
+def test_blog_nested_input(blog_port, database):
+    with TestClient(load_blog().app, database=database.url) as client:
+        post = {"author_id": 1, "title": "New", "content": "Text", "comments": [{"content": "First"}, {"name": "Grace", "content": "Hi"}]}
+        response = client.post("/posts", json_body=post)
+        assert response.status_code == 201
+        created = response.json()
+        assert created["comments"] == 2
+        page = client.get(f"/posts/{created['id']}").json()
+        assert [(c["name"], c["content"]) for c in page["comments"]] == [("Anonymous", "First"), ("Grace", "Hi")]
+
+        def error(body):
+            response = client.post("/posts", json_body=body)
+            return response.status_code, response.json()
+
+        assert error({**post, "comments": [{"content": 1}]}) == (422, {"error": "body.comments[0].content: expected str"})
+        assert error({**post, "comments": [{}]}) == (422, {"error": "body.comments[0].content: required"})
+        assert error({**post, "comments": {}}) == (422, {"error": "body.comments: expected list"})
+        assert error({**post, "comments": [{"content": ""}]}) == (422, {"error": "Invalid input"})
+        assert error({**post, "author_id": 9}) == (409, {"error": "Conflict"})
+        assert error({**post, "comments": [{"content": "x"}] * 10001}) == (422, {"error": "body.comments: at most 10000 items"})
+        assert client.post("/posts", json_body={**post, "comments": []}).json()["comments"] == 0
