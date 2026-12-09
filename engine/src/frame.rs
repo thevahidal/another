@@ -9,6 +9,7 @@ use crate::database::{HANDLER_TIMEOUT, Lease, Pool};
 use crate::http::{self, Request};
 use crate::inputs;
 use crate::inputs::Scalars;
+use crate::ir::Mode;
 use crate::log;
 use crate::response::Response;
 use crate::router::Match;
@@ -156,8 +157,12 @@ async fn run<'a>(
                 log(&query.place, &problem);
                 Response::error(500)
             })?;
+            let is_missing = match query.mode {
+                Mode::Execute => value == Data::Int(0),
+                _ => matches!(value, Data::Null | Data::List([])),
+            };
             if let Some(missing) = &query.missing
-                && matches!(value, Data::Null | Data::List([]) | Data::Int(0))
+                && is_missing
             {
                 return Ok(missing);
             }

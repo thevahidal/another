@@ -87,6 +87,8 @@ ROUTES = [
     ),
     writer("/count", query(0, "SELECT count(*) FROM accounts", mode="maybe", row="int"), give(local(0)),
            method="GET", inputs=()),
+    writer("/zero", query(0, "SELECT 0 AS n", mode="maybe", row="int", missing=(404, "None")), give(local(0)),
+           method="GET", inputs=()),
     writer("/sneaky/{name}", query(0, "SELECT 1 AS x FROM (SELECT set_config('x.y', $1, false)) AS s", value(0),
                                    mode="maybe", row="int"),
            query(1, "INSERT INTO accounts (name) VALUES ($1) RETURNING id", value(0), mode="maybe", row="int"),
@@ -181,6 +183,10 @@ def test_problems_are_logged(engine, capfd):
     assert ask(engine, "/fail/x")[0] == 500
     assert ask(engine, "/accounts/toolongforit")[0] == 422
     assert capfd.readouterr().err == "/app.py:1: ERROR: division by zero\n"
+
+
+def test_zero_is_a_row(engine):
+    assert ask(engine, "/zero", "GET") == (200, "0")
 
 
 def test_a_get_handler_cannot_write(engine, capfd):
