@@ -1,14 +1,9 @@
 import dataclasses
 import inspect
-import re
-import sys
 import types
 import typing
+from annotationlib import Format
 from dataclasses import dataclass
-from functools import partial
-
-from .exceptions import HTTPException
-from .status import Status
 
 MAX_INPUTS = 32
 TYPES = (str, int, bool)
@@ -26,22 +21,6 @@ class Input:
     nullable: bool = False
     required: bool = True
     default: object = None
-
-    def error(self, problem: str) -> HTTPException:
-        return HTTPException(Status.HTTP_422_UNPROCESSABLE_ENTITY, f"{self.source}.{self.name}: {problem}")
-
-    def read(self, values: dict):
-        if self.name not in values:
-            if self.required:
-                raise self.error("required")
-            return self.default
-
-        value = values[self.name]
-        if self.source != "body":
-            value = parse_text(value, self.type)
-        if not self.accepts(value):
-            raise self.error(f"expected {self.type.__name__}")
-        return value
 
     def accepts(self, value) -> bool:
         if value is None:
@@ -83,43 +62,18 @@ class Inputs:
                 raise InputError(f"query input {name!r} can only be None if its default is None")
             self.items.append(item)
 
-    def read(self, request) -> dict:
-        """Returns the handler's keyword arguments, or raises a 422."""
-        sources = {"path": request.params, "query": request.query, "body": request.body}
-        arguments = {}
-        fields = {}
-
-        for item in self.items:
-            if item.source == "body" and not isinstance(request.body, dict):
-                raise HTTPException(Status.HTTP_422_UNPROCESSABLE_ENTITY, "body: expected object")
-            target = fields if item.source == "body" else arguments
-            target[item.name] = item.read(sources[item.source])
-
-        if self.body_class:
-            arguments[self.body_name] = self.body_class(**fields)
-        return arguments
-
 
 def input_parameters(handler) -> list:
-    options = {}
-    if sys.version_info >= (3, 14):
-        from annotationlib import Format
-        # Hints that do not resolve, such as the request's, only matter on inputs.
-        options["annotation_format"] = Format.FORWARDREF
+    # Hints that do not resolve, such as the request's, only matter on inputs.
+    signature = inspect.signature(handler, follow_wrapped=False, annotation_format=Format.FORWARDREF)
+    parameters = list(signature.parameters.values())[1:]
 
-    try:
-        parameters = list(inspect.signature(handler, follow_wrapped=False, **options).parameters.values())[1:]
-    except ValueError:
-        # Some callables written in C have no signature.
-        return []
-
-    bound = handler.keywords if isinstance(handler, partial) else {}
     inputs = []
     for parameter in parameters:
         has_hint = parameter.annotation is not parameter.empty
         has_default = parameter.default is not parameter.empty
         is_variadic = parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD)
-        if is_variadic or parameter.name in bound or (has_default and not has_hint):
+        if is_variadic or (has_default and not has_hint):
             continue
         if not has_hint:
             raise InputError(f"input {parameter.name!r} needs a type hint")
@@ -136,7 +90,7 @@ def read_hint(handler, parameter):
     if not isinstance(hint, str):
         return hint
     try:
-        return eval(hint, getattr(handler, "__globals__", {}))
+        return eval(hint, handler.__globals__)
     except Exception as e:
         raise InputError(f"cannot read the type hint of {parameter.name!r}: {e}") from None
 
@@ -190,16 +144,6 @@ def make_input(source: str, name: str, hint, *default) -> Input:
         if not item.accepts(item.default):
             raise InputError(f"the default of {name!r} does not match its type")
     return item
-
-
-def parse_text(text: str, expected: type):
-    """Returns the text unchanged when it does not match the type."""
-    if expected is bool:
-        return {"true": True, "false": False}.get(text, text)
-    # int() refuses very long numbers.
-    if expected is int and re.fullmatch("-?[0-9]+", text) and len(text) <= 4000:
-        return int(text)
-    return text
 
 
 def is_valid_literal(value) -> bool:

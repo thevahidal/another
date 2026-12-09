@@ -11,7 +11,7 @@ def build_app():
 
     @app.get("/users/{user_id}/posts/{post_id}")
     def get_post(req: Request):
-        return Response(req.params, status=Status.HTTP_200_OK)
+        return Response({"user_id": req.params["user_id"], "post_id": req.params["post_id"]}, status=Status.HTTP_200_OK)
 
     return app
 

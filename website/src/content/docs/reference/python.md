@@ -3,10 +3,10 @@ title: What compiles
 description: The exact subset of Python the native engine accepts in a handler, and what it refuses.
 ---
 
-This page is about the [native engine](/another/project/how-it-works/). On an [ASGI server](/another/guides/asgi/) a handler can be any Python.
+The [engine](/another/project/how-it-works/) runs every handler, also in tests and on [ASGI servers](/another/guides/asgi/), so these rules always apply.
 
 :::caution[This will change]
-This page describes 0.4. The way handlers are written is being redesigned for 0.5, so expect to change your code.
+The way handlers are written is being redesigned for 0.5, so expect to change your code.
 :::
 
 Only handlers are compiled. The rest of your module runs as normal Python, once, when the app is imported. But a handler can't use values from it, not even constants.
@@ -105,7 +105,8 @@ Everything else. These are the things people reach for first, with what to do to
 | Not supported | Instead |
 |---|---|
 | `req.query`, `req.body`, `req.headers` | [Typed inputs](/another/guides/inputs/) for the first two. Headers can't be read |
-| Middleware, `async def` | Nothing yet. The engine is never blocked by a query |
+| Middleware | Your proxy, or [ASGI middleware](/another/guides/asgi/#middleware) around the app |
+| `async def` | `def`. The engine is never blocked by a query |
 | `<`, `>`, `<=`, `>=`, `in` | Compare in SQL |
 | `and`, `or` | Nested `if`s |
 | Arithmetic, f-strings, function and method calls | Do it in SQL, or in the client |
@@ -115,7 +116,7 @@ Everything else. These are the things people reach for first, with what to do to
 | A query after an `if`, or one that uses another's result | A join or subquery |
 | `float`, `list`, `dict` and `datetime` inputs | `str` and a cast in SQL, such as `($1::text)::date`. Text that does not convert is answered with `500` |
 | A bare `return {...}` | `return Response({...})` |
-| Subclasses of `Another`, lambdas and callable objects as handlers | A plain app and plain functions |
+| Lambdas and callable objects as handlers | Plain functions |
 
 Comparisons, arithmetic, lists and nested data are [planned for 0.5](/another/project/roadmap/).
 

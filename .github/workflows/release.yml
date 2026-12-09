@@ -100,7 +100,7 @@ jobs:
           merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
-  # The engine goes first, so another[native] can be installed as soon as it is published.
+  # The engine goes first, so another can be installed as soon as it is published.
   publish-another:
     needs: publish-engine
     runs-on: ubuntu-24.04

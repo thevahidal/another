@@ -1,6 +1,5 @@
 import ast
 import copy
-import inspect
 import json
 import linecache
 import re
@@ -8,16 +7,13 @@ from functools import lru_cache
 from uuid import uuid4
 
 from . import db
-from .another import Another
 from .exceptions import CompileError, HTTPException, error_at
 from .inputs import is_valid_literal, is_valid_unicode
 from .response import Response
-from .routing import PARAM_PATTERN
 from .status import Status
 
 HEADER_NAME = re.compile(r"[\w!#$%&'*+.^`|~-]+", re.ASCII)
 SERVER_HEADERS = {"connection", "content-length", "date", "transfer-encoding"}
-MAX_PARAMS = 16  # Same as MAX_PARAMS in engine/src/compiler.rs.
 MAX_QUERIES = 16  # The engine's limit for one handler.
 MAX_NESTED_IFS = 32  # The engine rejects JSON nested 128 levels deep; each `if` adds 3.
 VALUE_MARK = uuid4().hex
@@ -28,15 +24,8 @@ REQUEST_HINTS = {
 
 
 def compile_app(app) -> str:
-    if type(app) is not Another:
-        raise error_at(app, f"expected a plain Another app, got {type(app).__name__}")
-
-    if app.middlewares:
-        raise error_at(app.middlewares[0], "middlewares are not supported")
-
     routes = []
-    for route in app.router.routes:
-        check_path(route)
+    for route in app.routes:
         try:
             compiled = HandlerCompiler(route).compile()
         except RecursionError:
@@ -44,19 +33,6 @@ def compile_app(app) -> str:
         routes.append({"method": route.method, "path": route.path, **compiled})
 
     return json.dumps({"version": 4, "routes": routes})
-
-
-def check_path(route) -> None:
-    if not route.path.startswith("/"):
-        raise error_at(route.handler, f"path {route.path!r} must start with '/'")
-    if not is_valid_unicode(route.path):
-        raise error_at(route.handler, f"path {route.path!r} is not valid Unicode")
-    if len(route.param_names) > MAX_PARAMS:
-        raise error_at(route.handler, f"path {route.path!r} has more than {MAX_PARAMS} parameters")
-
-    for segment in route.path.split("/"):
-        if ("{" in segment or "}" in segment) and not PARAM_PATTERN.fullmatch(segment):
-            raise error_at(route.handler, f"path {route.path!r}: a parameter must be a whole segment, like '/{{name}}'")
 
 
 class HandlerCompiler:
@@ -70,9 +46,6 @@ class HandlerCompiler:
 
     def compile(self) -> dict:
         handler = self.handler
-        if not inspect.isfunction(handler):
-            raise error_at(handler, f"handler must be a plain function, got {handler!r}")
-
         function = find_function(handler)
         if isinstance(function, ast.AsyncFunctionDef):
             raise error_at(handler, "async handlers are not supported")
@@ -137,6 +110,8 @@ class HandlerCompiler:
                     return self.error(
                         child, f"{name!r} can only be used whole: select just the columns you need and write `{name}`",
                     )
+                case ast.BinOp() | ast.UnaryOp(op=ast.USub(), operand=ast.Name() | ast.Attribute() | ast.Subscript()):
+                    return self.error(child, f"`{ast.unparse(child)}` is valid Python, but arithmetic is not supported yet")
         return self.error(node, reason)
 
     def block(self, statements, depth: int = 0) -> list:

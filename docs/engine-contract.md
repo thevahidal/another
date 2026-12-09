@@ -116,7 +116,7 @@ def get_user(req):
 - Then step 2 statements, plus `if name is None` / `is not None` (`db.one` results only),
   and `name` as a value anywhere in the response data.
 - Because no query depends on another, the engine sends them all at once.
-- `db` only works under the engine; calling it from Python raises `RuntimeError`.
+- `db` only works in handlers the engine runs; calling it from Python raises `RuntimeError`.
 
 ## IR
 

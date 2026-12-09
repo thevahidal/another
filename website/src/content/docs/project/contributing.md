@@ -3,7 +3,7 @@ title: Contributing
 description: Set up the repository, run the tests and work on these docs.
 ---
 
-You need [uv](https://docs.astral.sh/uv/), and [Rust](https://rustup.rs) for the engine.
+You need [uv](https://docs.astral.sh/uv/) and [Rust](https://rustup.rs).
 
 ## Where things are
 
@@ -19,16 +19,10 @@ You need [uv](https://docs.astral.sh/uv/), and [Rust](https://rustup.rs) for the
 
 ## Run the tests
 
-The Python part alone:
+`uv` builds the engine first. Database tests start their own Postgres. `PG_BIN` is the directory that contains `initdb`, by default Homebrew's `/opt/homebrew/opt/postgresql@17/bin`. If there is no Postgres there, these tests are skipped:
 
 ```bash
-uv run pytest
-```
-
-With the engine, which `uv` builds first. Database tests start their own Postgres. `PG_BIN` is the directory that contains `initdb`, by default Homebrew's `/opt/homebrew/opt/postgresql@17/bin`. If there is no Postgres there, these tests are skipped:
-
-```bash
-PG_BIN=/usr/lib/postgresql/17/bin uv run --extra native pytest
+PG_BIN=/usr/lib/postgresql/17/bin uv run pytest
 ```
 
 The Rust tests:

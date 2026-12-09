@@ -3,12 +3,12 @@ title: Getting started
 description: Install another with its native engine and serve your first compiled handler.
 ---
 
-You need Python 3.10 or later, on Linux or macOS.
+You need Python 3.14 or later, on Linux or macOS.
 
 ## Install
 
 ```bash
-pip install "another[native]"
+pip install another
 ```
 
 The `native` extra adds the engine: the compiler backend and HTTP server, written in Rust.
@@ -78,10 +78,10 @@ To try the latest code, install [Rust](https://rustup.rs) and [uv](https://docs.
 ```bash
 git clone https://github.com/thevahidal/another
 cd another
-uv sync --extra native
+uv sync
 ```
 
-Put your `main.py` there and run it with `uv run --extra native python -m another run main:app`.
+Put your `main.py` there and run it with `uv run python -m another run main:app`.
 
 ## Next
 

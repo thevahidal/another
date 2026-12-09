@@ -1,15 +1,14 @@
-import asyncio
 import json
 from dataclasses import InitVar, dataclass, field
-from functools import partial
 from typing import Optional
+from urllib.parse import urlencode
 
 import pytest
 
-from another import Another, HTTPException, Request, Response, db
-from another.compiler import CompileError, compile_app
+from another import Another, CompileError, HTTPException, Response, db
+from another.compiler import compile_app
+from another.engine import InProcessEngine
 from another.testclient import TestClient
-from test_compiler import run_ir
 
 
 @dataclass
@@ -60,32 +59,17 @@ def save_settings(req, *, settings: Settings):
     return Response(settings.theme)
 
 
-def send(method, path, body=b"", query="", content_type="application/json"):
-    """Returns the status and body, checking that the compiled route gives the same response."""
-    messages = []
+@pytest.fixture(scope="module")
+def send():
+    engine = InProcessEngine(app)
 
-    async def receive():
-        return {"type": "http.request", "body": body, "more_body": False}
+    def send(method, path, body=b"", query="", content_type="application/json"):
+        headers = [(b"content-type", content_type.encode())]
+        status, _, data = engine.send(method, path, query.encode(), headers, body).result()
+        return status, json.loads(data)
 
-    async def collect(message):
-        messages.append(message)
-
-    scope = {
-        "type": "http", "method": method, "path": path, "query_string": query.encode(),
-        "headers": [[b"content-type", content_type.encode()]],
-    }
-    asyncio.run(app(scope, receive, collect))
-    status, text = messages[0]["status"], messages[1]["body"]
-
-    if status not in (400, 422):
-        route, params = app.router.match(method, path)
-        compiled = json.loads(compile_app(app))["routes"][app.router.routes.index(route)]
-        request = Request(scope, {"body": body})
-        sources = {"path": params, "query": request.query, "body": request.body}
-        inputs = [item.read(sources[item.source]) for item in route.inputs.items]
-        assert run_ir(compiled, params, inputs)[::2] == (status, text)
-
-    return status, json.loads(text)
+    yield send
+    engine.close()
 
 
 @pytest.mark.parametrize("body, query, status, data", [
@@ -96,7 +80,7 @@ def send(method, path, body=b"", query="", content_type="application/json"):
     ({"title": "a", "note": "n", "views": 2**63 - 1}, "", 200, {"note": "n", "pinned": False, "views": 2**63 - 1}),
     ({"title": "a", "note": ""}, "", 409, {"error": "Empty note"}),
 ])
-def test_body(body, query, status, data):
+def test_body(send, body, query, status, data):
     assert send("POST", "/users/007/posts", json.dumps(body).encode(), query) == (status, data)
 
 
@@ -111,7 +95,7 @@ def test_body(body, query, status, data):
     ("q=a&page=0", {}),
     ("q=&page=-1", {}),
 ])
-def test_query(query, data):
+def test_query(send, query, data):
     assert send("GET", "/search/x", query=query) == (200, data)
 
 
@@ -137,53 +121,28 @@ def test_query(query, data):
     (b'{"title": "a", "pinned": 1}', "", "1", 422, "body.pinned: expected bool"),
     (b'{"title": "a", "note": 1}', "", "1", 422, "body.note: expected str"),
 ])
-def test_invalid_body_and_path(body, query, path_id, status, error):
+def test_invalid_body_and_path(send, body, query, path_id, status, error):
     assert send("POST", f"/users/{path_id}/posts", body, query) == (status, {"error": error})
 
 
 @pytest.mark.parametrize("value", ["", "1.0", "+1", "1_0", " 1", "١", "0x1", "9223372036854775808", "9" * 5000])
-def test_invalid_int_text(value):
-    assert TestClient(app).get("/search/x", query={"q": "a", "page": value}).json() == {"error": "query.page: expected int"}
+def test_invalid_int_text(send, value):
+    assert send("GET", "/search/x", query=urlencode({"q": "a", "page": value})) == (422, {"error": "query.page: expected int"})
 
 
 @pytest.mark.parametrize("value", ["", "True", "1", "null"])
-def test_invalid_bool_text(value):
-    assert TestClient(app).get("/search/x", query={"q": "a", "exact": value}).json() == {"error": "query.exact: expected bool"}
+def test_invalid_bool_text(send, value):
+    assert send("GET", "/search/x", query=urlencode({"q": "a", "exact": value})) == (422, {"error": "query.exact: expected bool"})
 
 
-def test_missing_query():
+def test_missing_query(send):
     assert send("GET", "/search/x") == (422, {"error": "query.q: required"})
 
 
-def test_body_that_is_not_json_counts_as_empty():
+def test_body_that_is_not_json_counts_as_empty(send):
     assert send("PUT", "/settings", b'{"theme": "dark"}') == (200, "dark")
     assert send("PUT", "/settings", b'{"theme": "dark"}', content_type="text/plain") == (200, "light")
     assert send("PUT", "/settings", b"") == (200, "light")
-
-
-def test_middleware_runs_before_inputs_are_read():
-    app = Another()
-
-    @app.use()
-    def add_page(req):
-        req.query["page"] = "5"
-        return req
-
-    @app.get("/")
-    async def handler(req, page: int):
-        return Response(page)
-
-    assert TestClient(app).get("/").json() == 5
-
-
-def test_untyped_handlers_still_accept_nan():
-    app = Another()
-
-    @app.post("/")
-    def handler(req):
-        return Response({"keys": list(req.body)})
-
-    assert TestClient(app).post("/", json_body={"a": float("nan")}).json() == {"keys": ["a"]}
 
 
 def test_inputs_ir():
@@ -416,6 +375,17 @@ def rejected_handlers():
     def input_arithmetic(req, page: int):
         return Response(page + 1)
 
+    def negative_input(req, page: int):
+        return Response({"page": -page})
+
+    def arithmetic_in_condition(req, page: int):
+        if page * 2 == 4:
+            return Response({})
+        return Response({})
+
+    def negative_literal(req, page: int):
+        return Response({"offset": -1, "page": str(page)})
+
     def input_in_header(req, page: str):
         return Response({}, headers={"x-page": page})
 
@@ -430,7 +400,10 @@ def rejected_handlers():
         (never_none, "never None"),
         (equals_none, "expected an input"),
         (replaced_input, "already used"),
-        (input_arithmetic, "literal"),
+        (input_arithmetic, "`page \\+ 1` is valid Python, but arithmetic is not supported yet"),
+        (negative_input, "`-page` is valid Python"),
+        (arithmetic_in_condition, "`page \\* 2` is valid Python"),
+        (negative_literal, "response data can only contain"),
         (input_in_header, "literal"),
     ]
 
@@ -455,22 +428,6 @@ def test_unsupported_signature_fails_at_registration(handler, reason):
         Another().post("/{id}")(handler)
 
     assert caught.value.line == handler.__code__.co_firstlineno
-
-
-def test_extra_arguments_without_a_hint_are_ignored():
-    app = Another()
-
-    @app.get("/default")
-    def default(req: "Missing", limit=10):
-        return Response({"limit": limit})
-
-    def typed(req, limit: int, service: object):
-        return Response({"limit": limit})
-
-    app.get("/partial")(partial(typed, limit=10, service=object()))
-
-    for path in ("/default", "/partial"):
-        assert TestClient(app).get(path, query={"limit": "99"}).json() == {"limit": 10}
 
 
 def test_ignored_argument_compiles_unless_it_is_used():

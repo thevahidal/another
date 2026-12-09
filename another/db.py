@@ -1,6 +1,6 @@
-def one(sql: str, *args: str):
-    raise RuntimeError("db only works under the native engine: python -m another run module:app")
+def one(sql: str, *args):
+    raise RuntimeError("db only works in a handler that the engine runs, not when you call the handler yourself")
 
 
-def all(sql: str, *args: str):
-    raise RuntimeError("db only works under the native engine: python -m another run module:app")
+def all(sql: str, *args):
+    raise RuntimeError("db only works in a handler that the engine runs, not when you call the handler yourself")
