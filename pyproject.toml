@@ -1,6 +1,6 @@
 [project]
 name = "another"
-version = "0.4.0"
+version = "0.4.1"
 description = ""
 authors = [{ name = "Vahid Al", email = "thevahidal@gmail.com" }]
 readme = "README.md"
@@ -9,7 +9,7 @@ dependencies = []
 
 [project.optional-dependencies]
 native = [
-    "another-engine==0.4.0", # x-release-please-version
+    "another-engine==0.4.1", # x-release-please-version
 ]
 uvicorn = ["uvicorn>=0.20.0"]
 granian = ["granian>=0.2.1"]
