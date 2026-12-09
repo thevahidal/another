@@ -118,7 +118,7 @@ impl Builder {
         let inputs = route
             .inputs
             .iter()
-            .map(|input| Input::new(input.clone(), &param_names))
+            .map(|input| Input::new(input.clone(), &param_names, types))
             .collect::<Result<Vec<_>, _>>()?;
 
         let first = self.queries.len();
@@ -262,6 +262,7 @@ mod tests {
         let mut params = [""; _];
         app.router.capture(index, path, &mut params);
         let (mut scratch, mut text) = Default::default();
+        let arena = Bump::new();
         let mut scalars = [Data::Null; _];
         let inputs = &route.inputs;
         let read = inputs::read(
@@ -271,6 +272,7 @@ mod tests {
             None,
             &mut scratch,
             &mut text,
+            &arena,
             &mut scalars,
         );
         assert!(read.is_ok());

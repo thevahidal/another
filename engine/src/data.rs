@@ -122,7 +122,7 @@ pub fn floor_remainder(left: i64, right: i64) -> Option<i64> {
 }
 
 /// A scalar from the IR.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(untagged)]
 pub enum Literal {
     Null,

@@ -12,9 +12,40 @@ pub struct App {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(from = "RawDataclass")]
 pub struct Dataclass {
     pub name: String,
     pub fields: Vec<(String, Type)>,
+    /// What a missing field of an input becomes. Without one, it is required.
+    pub defaults: Vec<Option<Literal>>,
+}
+
+#[derive(Deserialize)]
+struct RawDataclass {
+    name: String,
+    fields: Vec<RawField>,
+}
+
+#[derive(Deserialize)]
+struct RawField(
+    String,
+    Type,
+    #[serde(default, deserialize_with = "some")] Option<Literal>,
+);
+
+impl From<RawDataclass> for Dataclass {
+    fn from(raw: RawDataclass) -> Self {
+        let (fields, defaults) = raw
+            .fields
+            .into_iter()
+            .map(|RawField(name, kind, default)| ((name, kind), default))
+            .unzip();
+        Dataclass {
+            name: raw.name,
+            fields,
+            defaults,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

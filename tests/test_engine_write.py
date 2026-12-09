@@ -113,7 +113,11 @@ ROUTES += [
     writer("/none", each(insert(name=local(1)), {"list": []}, 1), give(local(0)), inputs=()),
     writer("/scalar", each(insert(name=local(1)), lit(3), 1), give(local(0)), inputs=()),
 ]
-TYPES = [{"name": "Stale", "fields": [["id", "int"]]}]
+ROUTES.append(writer(
+    "/bulk", each(insert(name={"field": [local(1), 0]}), value(0), 1), give(local(0)),
+    inputs=[typed("body", "people", {"list": {"type": 1}})],
+))
+TYPES = [{"name": "Stale", "fields": [["id", "int"]]}, {"name": "Person", "fields": [["name", "str"]]}]
 
 
 @pytest.fixture(scope="module")
@@ -274,3 +278,13 @@ def test_each_rollback_engine_has_its_own_transaction(url, database):  # noqa: F
     finally:
         first.close()
         second.close()
+
+
+def test_execute_over_a_list_from_the_body(engine, database):  # noqa: F811
+    database.sql("TRUNCATE accounts RESTART IDENTITY CASCADE")
+    body = json.dumps({"people": [{"name": "a"}, {"name": "b"}]})
+    future = Future()
+    head = f"POST /bulk HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
+    engine.submit((head + body).encode(), future.set_result)
+    assert future.result(10).endswith(b"\r\n\r\n2")
+    assert names(database) == ["a", "b"]
