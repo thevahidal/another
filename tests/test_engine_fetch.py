@@ -177,14 +177,6 @@ def test_rows_that_do_not_fit_stop_startup(url, monkeypatch, row, sql, message):
         another_engine.Engine(json.dumps(ir))
 
 
-def test_queries_are_only_read_in_get(url, monkeypatch):
-    monkeypatch.setenv("DATABASE_URL", url)
-    route = handler("POST", "/x", fetch("maybe", "int", "SELECT 1"), give(LOCAL), locals=1)
-
-    with pytest.raises(ValueError, match="only in GET handlers"):
-        another_engine.Engine(json.dumps(make_ir(route)))
-
-
 DEPENDENT_SCHEMA = """
 CREATE TABLE people (id int PRIMARY KEY, name text NOT NULL, friend int);
 INSERT INTO people VALUES (1, 'Ada', 2), (2, 'Bo', 3), (3, 'Cy', NULL);

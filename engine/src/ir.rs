@@ -61,9 +61,6 @@ pub struct Route {
     #[serde(default)]
     pub headers: Headers,
     pub inputs: Vec<Input>,
-    /// Only in 0.4 handlers.
-    #[serde(default)]
-    pub queries: Vec<Query>,
     /// How many locals the code uses.
     #[serde(default)]
     pub locals: usize,
@@ -97,13 +94,6 @@ pub enum Source {
     Path,
     Query,
     Body,
-}
-
-#[derive(Deserialize)]
-pub struct Query {
-    pub sql: String,
-    pub mode: Mode,
-    pub args: Vec<Argument>,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
@@ -141,13 +131,6 @@ pub struct TypedArgument {
     pub kind: Type,
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Argument {
-    Input(usize),
-    Lit(Literal),
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Statement {
@@ -167,12 +150,6 @@ pub enum Statement {
     Abort {
         status: u16,
         message: String,
-    },
-    /// Only in 0.4 handlers.
-    Respond {
-        status: u16,
-        headers: Headers,
-        body: Vec<Expression>,
     },
 }
 
@@ -221,8 +198,4 @@ pub enum Expression {
     Min(Box<[Expression; 2]>),
     Max(Box<[Expression; 2]>),
     Len(Box<Expression>),
-    /// The result of a query. Only in 0.4 handlers.
-    Query(usize),
-    /// Text that is already JSON. Only in 0.4 handlers.
-    Json(String),
 }

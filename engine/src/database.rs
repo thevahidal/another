@@ -16,9 +16,7 @@ use tokio_postgres::types::{Kind as PostgresKind, Type};
 use tokio_postgres::{Client, Config, NoTls, Statement};
 
 use crate::data::{Data, Kind, is_supported};
-use crate::inputs::Scalars;
 use crate::ir::{self, Dataclass, Mode};
-use crate::json;
 use crate::log;
 use crate::response::Response;
 use crate::worker::local_runtime;
@@ -41,7 +39,7 @@ pub struct Query {
     pub sql: String,
     pub mode: Mode,
     pub row: Row,
-    pub args: Vec<Argument>,
+    pub args: Vec<Kind>,
     /// The answer when there is no row, or an empty list.
     pub missing: Option<Response>,
     /// What Postgres expects for each argument, filled in at startup.
@@ -50,8 +48,6 @@ pub struct Query {
 
 /// What each row becomes.
 pub enum Row {
-    /// JSON with every column. Only in 0.4 handlers.
-    Json,
     /// The only column.
     Scalar(Kind, bool),
     Object(&'static Dataclass),
@@ -82,7 +78,6 @@ impl Row {
     /// The column name, kind and nullability of each value in a row.
     fn fields(&self) -> Vec<(&str, Kind, bool)> {
         match self {
-            Row::Json => Vec::new(),
             Row::Scalar(kind, nullable) => vec![("", *kind, *nullable)],
             Row::Object(dataclass) => dataclass
                 .fields
@@ -104,22 +99,6 @@ impl Row {
     }
 }
 
-pub struct Argument {
-    /// Only in 0.4 handlers. Other handlers compute their arguments.
-    pub value: Option<ir::Argument>,
-    pub kind: Kind,
-}
-
-impl Argument {
-    pub fn data<'a>(&'a self, scalars: &Scalars<'a>) -> Data<'a> {
-        match &self.value {
-            Some(ir::Argument::Input(index)) => scalars[*index],
-            Some(ir::Argument::Lit(literal)) => literal.scalar(),
-            None => Data::Null,
-        }
-    }
-}
-
 /// The rows of one query.
 pub struct Rows {
     rows: Vec<tokio_postgres::Row>,
@@ -127,30 +106,6 @@ pub struct Rows {
 }
 
 impl Query {
-    /// The JSON of a query in a 0.4 handler.
-    pub fn write_json(&self, rows: &Rows, json: &mut Vec<u8>) -> Result<(), String> {
-        let write_rows = |json: &mut Vec<u8>| -> Result<(), String> {
-            for (index, row) in rows.rows.iter().enumerate() {
-                if index > 0 {
-                    json.push(b',');
-                }
-                rows.prepared.write_row(row, json)?;
-            }
-            Ok(())
-        };
-        match (self.mode, rows.rows.len()) {
-            (Mode::Many, _) => {
-                json.push(b'[');
-                write_rows(json)?;
-                json.push(b']');
-            }
-            (Mode::Maybe, 0) => json.extend_from_slice(b"null"),
-            // A 0.4 handler may have written already, so it keeps the first row.
-            (Mode::Maybe, _) => rows.prepared.write_row(&rows.rows[0], json)?,
-        }
-        Ok(())
-    }
-
     /// The value of a typed query.
     pub fn read<'a>(&self, rows: &Rows, arena: &'a Bump) -> Result<Data<'a>, String> {
         match (self.mode, &rows.rows[..]) {
@@ -238,11 +193,7 @@ async fn check_all(queries: &mut [Query]) -> Result<Settings, String> {
     for query in queries {
         check_query(&connection, query)
             .await
-            .map_err(|error| match query.row {
-                // Without a file and line, the SQL says which query it is.
-                Row::Json => format!("{}: {error} in {:?}", query.place, query.sql),
-                _ => format!("{}: {error}", query.place),
-            })?;
+            .map_err(|error| format!("{}: {error}", query.place))?;
     }
     Ok(settings)
 }
@@ -262,19 +213,9 @@ async fn check_query(connection: &Connection, query: &mut Query) -> Result<(), S
         if !is_supported(expected) {
             return Err(format!("unsupported type {expected} for ${}", number + 1));
         }
-        match &argument.value {
-            Some(ir::Argument::Lit(literal)) if !literal.scalar().converts_to(expected) => {
-                let mut value = Vec::new();
-                literal.scalar().write_json(&mut value);
-                let value = String::from_utf8_lossy(&value);
-                return Err(format!("{value} is not a valid {expected}"));
-            }
-            Some(ir::Argument::Lit(_)) => {}
-            _ if !argument.kind.fits(expected) => {
-                let (number, kind) = (number + 1, argument.kind.name());
-                return Err(format!("${number} is {expected}, but the value is {kind}"));
-            }
-            _ => {}
+        if !argument.fits(expected) {
+            let (number, kind) = (number + 1, argument.name());
+            return Err(format!("${number} is {expected}, but the value is {kind}"));
         }
     }
     query.types = types.to_vec();
@@ -588,7 +529,7 @@ impl Connection {
             if declared.len() < number {
                 declared.resize(number, unspecified.clone());
             }
-            declared[number - 1] = argument.kind.postgres();
+            declared[number - 1] = argument.postgres();
         }
     }
 }
@@ -601,8 +542,6 @@ impl Drop for Connection {
 
 struct Prepared {
     statement: Statement,
-    /// The JSON before each value, like `{"id":` and `,"name":`. Only in 0.4 handlers.
-    keys: Vec<Vec<u8>>,
     /// The column of each field.
     columns: Vec<usize>,
 }
@@ -610,58 +549,8 @@ struct Prepared {
 impl Prepared {
     async fn new(connection: &Connection, query: &Query) -> Result<Self, String> {
         let statement = connection.prepare_statement(query).await?;
-        let mut keys = Vec::new();
-        if !matches!(query.row, Row::Json) {
-            let columns = find_columns(&statement, query)?;
-            return Ok(Prepared {
-                statement,
-                keys,
-                columns,
-            });
-        }
-        for (index, column) in statement.columns().iter().enumerate() {
-            let name = column.name();
-            if !is_supported(column.type_()) {
-                return Err(format!(
-                    "unsupported type {} for column {name:?}",
-                    column.type_()
-                ));
-            }
-            if statement.columns()[..index]
-                .iter()
-                .any(|earlier| earlier.name() == name)
-            {
-                return Err(format!("duplicate column {name:?}"));
-            }
-            let mut key = if index == 0 {
-                b"{".to_vec()
-            } else {
-                b",".to_vec()
-            };
-            json::write_string(&mut key, name);
-            key.push(b':');
-            keys.push(key);
-        }
-        Ok(Prepared {
-            statement,
-            keys,
-            columns: Vec::new(),
-        })
-    }
-
-    fn write_row(&self, row: &tokio_postgres::Row, json: &mut Vec<u8>) -> Result<(), String> {
-        if self.keys.is_empty() {
-            json.push(b'{');
-        }
-        for (index, key) in self.keys.iter().enumerate() {
-            json.extend_from_slice(key);
-            let value = row
-                .try_get::<_, Data>(index)
-                .map_err(|error| describe(&error))?;
-            value.write_json(json);
-        }
-        json.push(b'}');
-        Ok(())
+        let columns = find_columns(&statement, query)?;
+        Ok(Prepared { statement, columns })
     }
 }
 

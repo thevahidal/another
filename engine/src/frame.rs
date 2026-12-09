@@ -2,7 +2,7 @@ use bumpalo::Bump;
 use tokio::time::Instant;
 
 use crate::app::App;
-use crate::compiler::{FETCH, MAX_QUERIES, Results};
+use crate::compiler::{FETCH, MAX_QUERIES};
 use crate::data::Data;
 use crate::database::{HANDLER_TIMEOUT, Lease, Pool};
 use crate::http::{self, Request};
@@ -22,7 +22,6 @@ pub struct Frame {
     /// The decoded text of the inputs.
     text: String,
     scratch: Vec<u8>,
-    results: Results,
     /// What the handler computes.
     arena: Bump,
     /// The response body, unless the response has its own.
@@ -72,30 +71,10 @@ impl Frame {
         let locals = self.arena.alloc_slice_fill_copy(route.locals, &Data::Null);
         let mut arguments = Vec::new();
 
-        let legacy = &queries[route.legacy.clone()];
-        if !legacy.is_empty() {
-            arguments.extend(
-                legacy
-                    .iter()
-                    .flat_map(|query| &query.args)
-                    .map(|arg| arg.data(&scalars)),
-            );
-            let lease = lease.insert(lease_from(database).await?);
-            let rows = lease.run(legacy, &arguments, deadline).await?;
-            arguments.clear();
-            for ((query, rows), json) in legacy.iter().zip(rows).zip(&mut self.results) {
-                if let Err(problem) = query.write_json(&rows?, json) {
-                    log(&query.place, &problem);
-                    return Err(Response::error(500));
-                }
-            }
-        }
-
         let mut resume = 0;
         let response = loop {
             let code = (route.handler)(
                 &scalars,
-                &self.results,
                 &mut self.body,
                 &self.arena,
                 &fetched,
@@ -141,8 +120,7 @@ impl Frame {
     /// Must be called before the next request.
     pub fn clear(&mut self) {
         self.arena.reset();
-        let buffers = [&mut self.query, &mut self.body];
-        for buffer in self.results.iter_mut().chain(buffers) {
+        for buffer in [&mut self.query, &mut self.body] {
             buffer.clear();
             buffer.shrink_to(MAX_KEPT);
         }

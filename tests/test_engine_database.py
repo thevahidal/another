@@ -16,7 +16,7 @@ pytest.importorskip("another_engine")
 
 import another_engine
 from test_engine import (
-    Client, abort, dump, free_port, handler, lit, make_ir, route, start_engine, texts, typed, value, when,
+    Client, dump, free_port, give, handler, lit, make_ir, route, start_engine, texts, typed, value,
 )
 
 POSTGRES = Path(os.environ.get("PG_BIN", "/opt/homebrew/opt/postgresql@17/bin"))
@@ -33,11 +33,9 @@ INSERT INTO users VALUES
     (2, NULL, NULL, NULL, NULL, NULL),
     (3, '', 'c@example.com', 0, -1, false);
 CREATE TABLE odd (id uuid, price numeric);
-CREATE TABLE changing (id int, value int);
+CREATE TABLE changing (id int NOT NULL, value int NOT NULL);
 INSERT INTO changing VALUES (1, 7);
-CREATE TABLE saved (value int);
-CREATE TABLE twice (id int, value int);
-INSERT INTO twice VALUES (1, 0), (2, 0);
+CREATE TABLE saved (value int NOT NULL);
 CREATE ROLE limited LOGIN CONNECTION LIMIT 1;
 GRANT SELECT ON users TO limited;
 """
@@ -89,93 +87,110 @@ def database(tmp_path_factory):
         database.stop()
 
 
-def query(sql, *args, mode="maybe"):
-    return {"sql": sql, "mode": mode, "args": args}
+def optional(kind):
+    return {"optional": kind}
 
 
-def result(index):
-    return {"query": index}
+def dataclass(name, *fields):
+    return {"name": name, "fields": [list(field) for field in fields]}
 
 
-def sleep(seconds):
-    return query(f"SELECT 1 AS x FROM pg_sleep({seconds})")
+TYPES = [
+    dataclass("User", ("id", "int"), ("name", optional("str")), ("email", optional("str")),
+              ("small", optional("int")), ("big", optional("int")), ("active", optional("bool"))),
+    dataclass("Id", ("id", "int")),
+    dataclass("X", ("x", "int")),
+    dataclass("Text", ("v", "str")),
+    dataclass("Flag", ("v", "bool")),
+    dataclass("Number", ("v", "int")),
+    dataclass("Large", ("n", "int"), ("t", "str")),
+    dataclass("Typed", ("small", optional("int")), ("big", optional("int")), ("flag", optional("bool")),
+              ("text", optional("str")), ("number", optional("int"))),
+    dataclass("Saved", ("value", "int")),
+    dataclass("Changing", ("id", "int"), ("value", "int")),
+    dataclass("N", ("n", "int")),
+    dataclass("Profile", ("user", {"type": 0}), ("all", {"list": {"type": 0}}), ("id", "str")),
+]
+USER, ID, X, TEXT, FLAG, NUMBER, LARGE, TYPED, SAVED, CHANGING, N = ({"type": n} for n in range(11))
 
 
-def is_none(index):
-    return {"is_none": result(index)}
+def query(sql, *args, row=X, mode="maybe", local=0, missing=None):
+    """`args` are values, sent as text."""
+    fetch = {"local": local, "mode": mode, "row": row, "sql": sql, "at": None,
+             "args": [{"value": argument, "type": "str"} for argument in args]}
+    if missing:
+        fetch["missing"] = {"status": missing[0], "message": missing[1]}
+    return fetch
 
 
-def text(json_text):
-    return {"json": json_text}
+def reads(method, path, *queries, inputs=(), status=200):
+    """Runs the queries one after another and returns the last result."""
+    code = [{"fetch": [query]} for query in queries]
+    return handler(method, path, *code, give({"local": len(queries) - 1}),
+                   inputs=list(inputs), locals=len(queries), status=status)
 
 
-def respond(*body, status=200):
-    return {"respond": {"status": status, "headers": [["content-type", "application/json"]], "body": body}}
+def sleep(seconds, local=0):
+    return query(f"SELECT 1 AS x FROM pg_sleep({seconds})", local=local)
 
 
-def optional(name, kind):
-    return typed("query", name, {"optional": kind}, default=None)
+def typed_optional(name, kind):
+    return typed("query", name, optional(kind), default=None)
 
 
 ALL_USERS = "SELECT * FROM users ORDER BY id"
-IR = make_ir(
+BY_ID = "SELECT id FROM users WHERE id = $1"
+ROUTES = [
     route("GET", "/hello", "hello"),
     handler(
         "GET", "/users/{id}",
-        when(is_none(0), abort(404, "User not found")),
-        respond(text('{"user":'), result(0), text(',"all":'), result(1), text(',"id":'), value(0), text("}")),
-        inputs=texts("id"),
-        queries=[query("SELECT * FROM users WHERE id = $1", value(0)), query(ALL_USERS, mode="many")],
+        {"fetch": [
+            query("SELECT * FROM users WHERE id = $1", value(0), row=USER, missing=(404, "User not found")),
+            query(ALL_USERS, row=USER, mode="many", local=1),
+        ]},
+        give({"new": {"type": 11, "values": [{"local": 0}, {"local": 1}, value(0)]}}),
+        inputs=texts("id"), locals=2,
     ),
-    handler("HEAD", "/all", respond(result(0)), queries=[query(ALL_USERS, mode="many")]),
-    handler("GET", "/all", respond(result(0)), queries=[query(ALL_USERS, mode="many")]),
-    handler("GET", "/first", respond(result(0)), queries=[query(ALL_USERS)]),
-    handler("GET", "/one/{id}", respond(result(0)), inputs=texts("id"), queries=[query("SELECT id FROM users WHERE id = $1", value(0))]),
-    handler(
-        "GET", "/list/{id}", respond(result(0)),
-        inputs=texts("id"), queries=[query("SELECT id FROM users WHERE id = $1", value(0), mode="many")],
-    ),
-    handler(
-        "GET", "/wrapped/{id}",
-        when({"not": is_none(0)}, respond(text('{"found":'), result(0), text("}"))),
-        respond(text("["), result(0), text("]")),
-        inputs=texts("id"), queries=[query("SELECT id FROM users WHERE id = $1", value(0))],
-    ),
-    handler("GET", "/text/{v}", respond(result(0)), inputs=texts("v"), queries=[query("SELECT $1::text AS v", value(0))]),
-    handler("GET", "/bool/{v}", respond(result(0)), inputs=texts("v"), queries=[query("SELECT $1::bool AS v", value(0))]),
-    handler("GET", "/big/{v}", respond(result(0)), inputs=texts("v"), queries=[query("SELECT $1::int8 AS v", value(0))]),
-    handler(
-        "GET", "/literal", respond(result(0)),
-        queries=[query("SELECT $1::int4 AS a, $2::text AS \"b\"\"é\"", lit("-5"), lit("é'"))],
-    ),
-    handler("GET", "/divide/{v}", respond(result(0)), inputs=texts("v"), queries=[query("SELECT 1 / $1::int4 AS v", value(0))]),
-    handler("GET", "/changing", respond(result(0)), queries=[query("SELECT * FROM changing")]),
-    handler("GET", "/large", respond(result(0)), queries=[
-        query("SELECT n, repeat('x', 1000) AS t FROM generate_series(1, 5000) AS n", mode="many"),
-    ]),
-    handler("GET", "/sleep", respond(result(0)), queries=[sleep(0.5)]),
-    handler("GET", "/sleep-twice", respond(result(0)), queries=[sleep(0.5), sleep(0.5)]),
-    handler("GET", "/sleep-long-twice", respond(result(0)), queries=[sleep(3.5), sleep(3.5)]),
-    handler("GET", "/sleep-long", respond(result(0)), queries=[sleep(1.8)]),
-    handler("GET", "/sleep-forever", respond(result(0)), queries=[sleep(60)]),
-    handler(
-        "GET", "/typed", respond(result(0)),
-        inputs=[
-            optional("small", "int"), optional("big", "int"),
-            optional("flag", "bool"), optional("text", "str"), optional("number", "str"),
-        ],
-        queries=[query(
+    reads("HEAD", "/all", query(ALL_USERS, row=USER, mode="many")),
+    reads("GET", "/all", query(ALL_USERS, row=USER, mode="many")),
+    reads("GET", "/first", query(ALL_USERS, row=USER)),
+    reads("GET", "/one/{id}", query(BY_ID, value(0), row=ID), inputs=texts("id")),
+    reads("GET", "/list/{id}", query(BY_ID, value(0), row=ID, mode="many"), inputs=texts("id")),
+    reads("GET", "/text/{v}", query("SELECT $1::text AS v", value(0), row=TEXT), inputs=texts("v")),
+    reads("GET", "/bool/{v}", query("SELECT $1::bool AS v", value(0), row=FLAG), inputs=texts("v")),
+    reads("GET", "/big/{v}", query("SELECT $1::int8 AS v", value(0), row=NUMBER), inputs=texts("v")),
+    reads("GET", "/divide/{v}", query("SELECT 1 / $1::int4 AS v", value(0), row=NUMBER), inputs=texts("v")),
+    reads("GET", "/changing", query("SELECT * FROM changing", row=CHANGING)),
+    reads("GET", "/large", query(
+        "SELECT n, repeat('x', 1000) AS t FROM generate_series(1, 5000) AS n", row=LARGE, mode="many",
+    )),
+    reads("GET", "/sleep", sleep(0.5)),
+    reads("GET", "/sleep-twice", sleep(0.5), sleep(0.5, local=1)),
+    reads("GET", "/sleep-long-twice", sleep(3.5), sleep(3.5, local=1)),
+    reads("GET", "/sleep-long", sleep(1.8)),
+    reads("GET", "/sleep-forever", sleep(60)),
+    reads(
+        "GET", "/typed",
+        query(
             "SELECT $1::int2 AS small, $2::int8 AS big, $3::bool AS flag, $4::text AS text, $5::int4 AS number",
-            *[{"input": n} for n in range(5)],
-        )],
+            *[value(n) for n in range(5)], row=TYPED,
+        ),
+        inputs=[
+            typed_optional("small", "int"), typed_optional("big", "int"),
+            typed_optional("flag", "bool"), typed_optional("text", "str"), typed_optional("number", "str"),
+        ],
     ),
-    handler(
-        "POST", "/saved", respond(result(0), status=201), inputs=[typed("body", "value", "int")],
-        queries=[query("INSERT INTO saved VALUES ($1) RETURNING value", {"input": 0})],
+    reads(
+        "POST", "/saved", query("INSERT INTO saved VALUES ($1) RETURNING value", value(0), row=SAVED),
+        inputs=[typed("body", "value", "int")], status=201,
     ),
-    handler("POST", "/bump", respond(result(0)), queries=[query("UPDATE twice SET value = value + 1 RETURNING id, value")]),
-    handler("GET", "/many", respond(result(15)), queries=[query(f"SELECT {n} AS n") for n in range(16)]),
-)
+    reads("GET", "/many", *[query(f"SELECT {n} AS n", row=N, local=n) for n in range(16)]),
+]
+for number, route_ir in enumerate(ROUTES):
+    for statement in route_ir["code"]:
+        for fetch in statement.get("fetch", []):
+            fetch["at"] = f"{route_ir['method']} {route_ir['path']}"
+IR = make_ir(*ROUTES, types=TYPES)
 
 
 def get(path):
@@ -229,14 +244,11 @@ def engine(database):
     ("/users/1", 200, {"user": USERS[0], "all": USERS, "id": "1"}),
     ("/users/9", 404, {"error": "User not found"}),
     ("/all", 200, USERS),
-    ("/first", 200, USERS[0]),
+    ("/first", 500, {"error": "Internal Server Error"}),
     ("/one/1", 200, {"id": 1}),
     ("/one/9", 200, None),
     ("/list/1", 200, [{"id": 1}]),
     ("/list/9", 200, []),
-    ("/wrapped/1", 200, {"found": {"id": 1}}),
-    ("/wrapped/9", 200, [None]),
-    ("/literal", 200, {"a": -5, 'b"é': "é'"}),
     ("/many", 200, {"n": 15}),
 ])
 def test_results(engine, path, status, data):
@@ -402,10 +414,13 @@ def test_changed_table_recovers_at_once(database, start):
     engine = start(pool=1)
     assert engine.get("/changing") == (200, '{"id":1,"value":7}')
 
+    database.sql("ALTER TABLE changing ALTER COLUMN value TYPE int8")
+    assert engine.get("/changing") == (200, '{"id":1,"value":7}')
     database.sql("ALTER TABLE changing ALTER COLUMN value TYPE text")
-    assert engine.get("/changing") == (200, '{"id":1,"value":"7"}')
+    assert engine.get("/changing") == (500, '{"error":"Internal Server Error"}')
     database.sql("ALTER TABLE changing ALTER COLUMN value TYPE int USING value::int")
     assert engine.get("/changing") == (200, '{"id":1,"value":7}')
+    assert 'Changing.value is int, but column "value" is text' in engine.stop()
 
 
 def test_reconnects_after_a_drop(database, start):
@@ -525,40 +540,35 @@ def test_invalid_input_runs_no_query(database, engine):
     assert database.sql("SELECT value FROM saved") == "5\n"
 
 
-def test_old_write_of_several_rows_answers_the_first(database, engine):
-    with Client(engine.port) as client:
-        client.send(b"POST /bump HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n")
-        assert client.receive()[::2] == (200, '{"id":1,"value":1}')
-    assert database.sql("SELECT value FROM twice ORDER BY id") == "1\n1\n"
-
-
 @pytest.mark.parametrize("kind, sql, message", [
-    ("int", "SELECT $1::text AS x", r"\$1 is text, but the value is int"),
-    ("int", "SELECT $1::bool AS x", r"\$1 is bool, but the value is int"),
-    ("bool", "SELECT $1::int4 AS x", r"\$1 is int4, but the value is bool"),
+    ("int", "SELECT 1 AS x WHERE $1::text IS NOT NULL", r"\$1 is text, but the value is int"),
+    ("int", "SELECT 1 AS x WHERE $1::bool", r"\$1 is bool, but the value is int"),
+    ("bool", "SELECT 1 AS x WHERE $1::int4 > 0", r"\$1 is int4, but the value is bool"),
 ])
 def test_input_of_the_wrong_type_stops_the_server(database, monkeypatch, kind, sql, message):
     monkeypatch.setenv("DATABASE_URL", database.url)
-    broken = handler("GET", "/broken", respond(result(0)), inputs=[typed("query", "x", kind)], queries=[query(sql, {"input": 0})])
+    broken = reads("GET", "/broken", query(sql, value(0)), inputs=[typed("query", "x", kind)])
+    broken["code"][0]["fetch"][0]["args"][0]["type"] = kind
+    broken["code"][0]["fetch"][0]["at"] = "GET /broken"
 
     with pytest.raises(ValueError, match=f"GET /broken: .*{message}"):
-        another_engine.serve(json.dumps(make_ir(broken)), "127.0.0.1", free_port())
+        another_engine.serve(json.dumps(make_ir(broken, types=TYPES)), "127.0.0.1", free_port())
 
 
 @pytest.mark.parametrize("broken, message", [
     (query("SELEC 1"), "syntax error"),
     (query("SELECT * FROM missing"), 'relation "missing" does not exist'),
-    (query("SELECT id FROM odd"), 'unsupported type uuid for column "id"'),
+    (query("SELECT id FROM odd", row=ID), 'Id.id is int, but column "id" is uuid'),
     (query("SELECT 1 AS x FROM odd WHERE price = $1", lit("1")), r"unsupported type numeric for \$1"),
     (query("SELECT 1 AS x WHERE 1 = $1"), "expected 1 arguments, got 0"),
     (query("SELECT 1 AS x", lit("1")), "expected 0 arguments, got 1"),
-    (query("SELECT 1 AS x WHERE 1 = $1", lit("one")), '"one" is not a valid int4'),
-    (query("SELECT 1 AS x, 2 AS x"), 'duplicate column "x"'),
+    (query("SELECT 1 AS x, 2 AS x"), "X.x has more than one column"),
     (query("SELECT 1 AS x; DROP TABLE users"), "multiple commands"),
 ])
 def test_bad_queries_stop_the_server(database, monkeypatch, broken, message):
     monkeypatch.setenv("DATABASE_URL", database.url)
-    ir = make_ir(handler("GET", "/broken", respond(result(0)), queries=[broken]))
+    broken["at"] = "GET /broken"
+    ir = make_ir(reads("GET", "/broken", broken), types=TYPES)
 
     with pytest.raises(ValueError, match=f"GET /broken: .*{message}"):
         another_engine.serve(json.dumps(ir), "127.0.0.1", free_port())

@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use crate::compiler::{Compiler, Handler};
 use crate::data::Kind;
-use crate::database::{self, Argument, Query, Row, Settings};
+use crate::database::{self, Query, Row, Settings};
 use crate::http::Method;
 use crate::inputs::{Input, MAX_INPUTS};
 use crate::ir;
@@ -31,8 +31,7 @@ pub struct Route {
     pub locals: usize,
     /// In `App::queries`.
     pub queries: Range<usize>,
-    /// The rest are in `queries` too. The 0.4 ones run before the handler.
-    pub legacy: Range<usize>,
+    /// In `queries`.
     pub groups: Vec<Range<usize>>,
     pub reads_body: bool,
 }
@@ -98,7 +97,6 @@ struct RouteParts {
     inputs: Vec<Input>,
     locals: usize,
     queries: Range<usize>,
-    legacy: Range<usize>,
     groups: Vec<Range<usize>>,
 }
 
@@ -120,18 +118,6 @@ impl Builder {
             .collect::<Result<Vec<_>, _>>()?;
 
         let first = self.queries.len();
-        for query in &route.queries {
-            let args = query.args.iter().map(|argument| {
-                let kind = match argument {
-                    ir::Argument::Input(index) => inputs.get(*index).map(|input| input.kind),
-                    ir::Argument::Lit(_) => Some(Kind::Str),
-                };
-                check_argument(argument, kind, &inputs)
-            });
-            let args = args.collect::<Result<_, _>>()?;
-            self.add_query(name, &query.sql, query.mode, Row::Json, args, None);
-        }
-        let legacy = 0..self.queries.len() - first;
         let mut group_ranges = Vec::new();
         for group in groups {
             let start = self.queries.len() - first;
@@ -151,7 +137,7 @@ impl Builder {
                             .kind
                             .scalar()
                             .ok_or("an argument must be str, int or bool")?;
-                        Ok(Argument { value: None, kind })
+                        Ok(kind)
                     });
                     Ok((row, args.collect::<Result<_, String>>()?, missing))
                 });
@@ -167,7 +153,6 @@ impl Builder {
             inputs,
             locals: route.locals,
             queries: first..self.queries.len(),
-            legacy,
             groups: group_ranges,
         });
         Ok(())
@@ -179,7 +164,7 @@ impl Builder {
         sql: &str,
         mode: ir::Mode,
         row: Row,
-        args: Vec<Argument>,
+        args: Vec<Kind>,
         missing: Option<Response>,
     ) {
         self.queries.push(Query {
@@ -206,7 +191,6 @@ impl Builder {
                 inputs: parts.inputs,
                 locals: parts.locals,
                 queries: parts.queries,
-                legacy: parts.legacy,
                 groups: parts.groups,
             })
             .collect();
@@ -222,27 +206,9 @@ impl Builder {
     }
 }
 
-fn check_argument(
-    argument: &ir::Argument,
-    kind: Option<Kind>,
-    inputs: &[Input],
-) -> Result<Argument, String> {
-    if let ir::Argument::Input(index) = argument
-        && *index >= inputs.len()
-    {
-        return Err(format!("unknown input {index}"));
-    }
-    let kind = kind.ok_or("an argument must be str, int or bool")?;
-    Ok(Argument {
-        value: Some(argument.clone()),
-        kind,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compiler::Results;
     use crate::data::Data;
     use crate::inputs::{self, MAX_PARAMS};
     use bumpalo::Bump;
@@ -276,7 +242,7 @@ mod tests {
         App::from_ir(&json!({"version": 5, "types": types, "routes": routes}).to_string())
     }
 
-    fn run(app: &App, method: Method, path: &str, results: &Results) -> String {
+    fn body(app: &App, method: Method, path: &str) -> String {
         let Match::Route(index) = app.router.find(method, path) else {
             return format!("{:?}", app.router.find(method, path));
         };
@@ -300,7 +266,6 @@ mod tests {
         let mut written = Vec::new();
         let response = (route.handler)(
             &scalars,
-            results,
             &mut written,
             &Bump::new(),
             &[None; _],
@@ -311,10 +276,6 @@ mod tests {
         let response = &app.responses[response as usize];
         let body = response.body.as_deref().unwrap_or(&written);
         String::from_utf8(body.to_vec()).unwrap()
-    }
-
-    fn body(app: &App, method: Method, path: &str) -> String {
-        run(app, method, path, &Results::default())
     }
 
     #[test]
@@ -510,77 +471,6 @@ mod tests {
     }
 
     #[test]
-    fn old_handlers_compute_values() {
-        let sum = json!({"+": [{"lit": 1}, {"lit": 2}]});
-        let code = json!([{"respond": {"status": 200, "headers": [], "body": [{"json": "["}, sum, {"json": "]"}]}}]);
-        let app = build(json!([route("GET", "/", code)])).unwrap();
-        assert_eq!(body(&app, Method::Get, "/"), "[3]");
-    }
-
-    #[test]
-    fn old_handlers_receive_query_results() {
-        let query = |mode| json!({"sql": "", "mode": mode, "args": []});
-        let respond = |body| json!([{"respond": {"status": 200, "headers": [], "body": body}}]);
-        let is_none = |index: usize| json!({"is_none": {"query": index}});
-        let mut route = route(
-            "GET",
-            "/",
-            json!([
-                when(is_none(0), lit("none"), json!([])),
-                when(
-                    json!({"not": is_none(1)}),
-                    respond(json!([{"query": 0}, {"json": ";"}, {"query": 2}])),
-                    json!([])
-                ),
-                respond(json!([{"query": 2}]))[0],
-            ]),
-        );
-        route["queries"] = json!([query("maybe"), query("maybe"), query("many")]);
-        let app = build(json!([route])).unwrap();
-
-        let cases = [
-            (["null", "{}", "[]"], "\"none\""),
-            (["{}", "{}", "[]"], "{};[]"),
-            (["{}", "null", "[]"], "[]"),
-        ];
-        for (texts, expected) in cases {
-            let mut results = Results::default();
-            for (result, text) in results.iter_mut().zip(texts) {
-                *result = text.into();
-            }
-            assert_eq!(run(&app, Method::Get, "/", &results), expected, "{texts:?}");
-        }
-    }
-
-    #[test]
-    fn rejects_bad_queries() {
-        let query = |args| json!({"sql": "", "mode": "maybe", "args": args});
-        let cases = [
-            (
-                json!([query(json!([{"input": 0}]))]),
-                lit(0),
-                "unknown input",
-            ),
-            (
-                json!([query(json!([]))]),
-                json!([{"return": {"query": 1}}]),
-                "unknown query",
-            ),
-            (
-                json!(vec![query(json!([])); 17]),
-                lit(0),
-                "more than 16 queries",
-            ),
-        ];
-        for (queries, code, expected) in cases {
-            let mut route = route("GET", "/", code);
-            route["queries"] = queries;
-            let error = build(json!([route])).err().unwrap();
-            assert!(error.contains(expected), "{error}");
-        }
-    }
-
-    #[test]
     fn rejects_bad_inputs() {
         let cases = [
             (
@@ -632,10 +522,6 @@ mod tests {
             (
                 code(json!([{"return": {"new": {"type": 1, "values": [{"lit": 1}]}}}])),
                 "wrong number of values for Empty",
-            ),
-            (
-                code(json!([{"return": {"==": [{"json": "1"}, {"lit": 1}]}}])),
-                "unsupported value",
             ),
             (code(json!([{"return": {"local": 0}}])), "unknown local"),
             (
