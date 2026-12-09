@@ -27,7 +27,10 @@ class Types:
 
     def number(self, cls) -> int:
         if cls not in self.numbers:
-            fields = [[field.name, self.type(field.type)] for field in fields_of(cls)]
+            fields = [
+                [field.name, self.type(field.type), *([] if field.default is NO_DEFAULT else [field.default])]
+                for field in fields_of(cls)
+            ]
             self.numbers[cls] = len(self.items)
             self.items.append({"name": cls.__name__, "fields": fields})
         return self.numbers[cls]

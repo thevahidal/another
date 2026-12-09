@@ -41,7 +41,8 @@ class TestClient:
 
         raw_headers = [(name.encode(), value.encode()) for name, value in headers.items()]
         future = self.engine.send(method, path, urlencode(query or {}).encode(), raw_headers, body)
-        status, response_headers, content = future.result()
+        # Longer than the engine's own 10 seconds, so a test never waits forever.
+        status, response_headers, content = future.result(timeout=30)
         return TestResponse(status, content, {name.decode(): value.decode() for name, value in response_headers})
 
     def get(self, path, query=None, headers=None):

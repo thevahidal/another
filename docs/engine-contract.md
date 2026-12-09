@@ -42,6 +42,8 @@ inputs, each in declared order.
 |---|---|
 | Malformed JSON, including `NaN` and `Infinity` (handlers with a body input only) | 400 `{"error": "Invalid JSON body"}` |
 | JSON body is not an object | 422 `{"error": "body: expected object"}` |
+| A nested value of the wrong kind | 422 `{"error": "body.lines[2].quantity: expected int"}`, or `expected object`, `expected list` |
+| A list with more than 10,000 items | 422 `{"error": "body.lines: at most 10000 items"}` |
 | Missing value | 422 `{"error": "query.page: required"}` |
 | Wrong type or out of range | 422 `{"error": "body.title: expected str"}` |
 
@@ -58,6 +60,7 @@ inputs, each in declared order.
   response is built and before it is sent, and an `abort`, a `missing` answer or any failure rolls it back.
 - A unique, foreign key or exclusion violation, also at commit, is 409 `{"error": "Conflict"}`. `not null`, a check, or text
   too long for its column is 422 `{"error": "Invalid input"}`. A deadlock or a connection lost during commit is a logged
-  500 and never retried.
+  500 and never retried. Only a table that changed under a prepared query before commit rolls back and runs the handler
+  once more.
 - Tests start a throwaway Postgres with `initdb` in a temporary directory on a free port, and skip if there is none.
   Never use a server that is already running.
