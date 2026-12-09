@@ -1,10 +1,12 @@
+import os
 from dataclasses import dataclass
 
 from another import Another
+from another.databases.postgres import Postgres
 from another.db import many, maybe, one
 from another.errors import HTTPError, NotFound
 
-app = Another()
+app = Another(database=Postgres(os.environ.get("DATABASE_URL", "postgresql://localhost/unset")))
 
 OTHERS = 2
 

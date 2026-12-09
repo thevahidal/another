@@ -197,24 +197,19 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// `url` and `rollback` come from tests. Otherwise the environment decides.
-    fn new(url: Option<&str>, rollback: bool) -> Result<Self, String> {
-        let url = match url {
-            Some(url) => url.to_string(),
-            None => std::env::var("DATABASE_URL")
-                .map_err(|_| "DATABASE_URL must be set to use the database".to_string())?,
-        };
+    fn new(url: Option<&str>, pool: Option<usize>, rollback: bool) -> Result<Self, String> {
+        let url = url.ok_or_else(|| {
+            "this app has queries but no database: pass database=Postgres(url) to Another()"
+                .to_string()
+        })?;
         let config = url
             .parse()
-            .map_err(|error| format!("DATABASE_URL: {}", describe(&error)))?;
-        let pool_size = match std::env::var("DATABASE_POOL") {
+            .map_err(|error| format!("database url: {}", describe(&error)))?;
+        let pool_size = match pool {
             _ if rollback => 1,
-            Ok(size) => size
-                .parse()
-                .ok()
-                .filter(|size| (1..=Semaphore::MAX_PERMITS).contains(size))
-                .ok_or_else(|| format!("DATABASE_POOL must be a positive number, not {size:?}"))?,
-            Err(_) => DEFAULT_POOL_SIZE,
+            Some(size) if (1..=Semaphore::MAX_PERMITS).contains(&size) => size,
+            Some(size) => return Err(format!("the pool must be a positive number, not {size}")),
+            None => DEFAULT_POOL_SIZE,
         };
         Ok(Settings {
             config,
@@ -225,8 +220,13 @@ impl Settings {
 }
 
 /// Connects once to check every query and learn its argument types.
-pub fn check(queries: &mut [Query], url: Option<&str>, rollback: bool) -> Result<Settings, String> {
-    let settings = Settings::new(url, rollback)?;
+pub fn check(
+    queries: &mut [Query],
+    url: Option<&str>,
+    pool: Option<usize>,
+    rollback: bool,
+) -> Result<Settings, String> {
+    let settings = Settings::new(url, pool, rollback)?;
     let runtime = local_runtime().map_err(|error| error.to_string())?;
     runtime.block_on(check_all(queries, settings))
 }

@@ -8,7 +8,6 @@ This is an early version. Read the [limits](/another/reference/limits/) first.
 :::
 
 ```bash
-DATABASE_URL=postgres://user:password@db:5432/blog \
 python -m another run app:app --host 0.0.0.0 --port 8000
 ```
 
@@ -29,7 +28,7 @@ If you limit CPU in a container, check that the number of workers is what you ex
 
 ## Database connections
 
-`DATABASE_POOL` is the number of connections **per worker** (2). So 8 workers can open 16 connections, and Postgres must allow that many for every copy of your app.
+The `pool` of `Postgres(url, pool=...)` is the number of connections **per worker** (2). So 8 workers can open 16 connections, and Postgres must allow that many for every copy of your app.
 
 A request with several queries uses several connections if they are free. If none is free for 1 second, the response is `503`. Postgres stops a query after 5 seconds, and the response is `500`. These limits are fixed.
 

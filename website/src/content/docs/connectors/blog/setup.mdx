@@ -24,7 +24,7 @@ createdb --maintenance-db=postgres://user:password@localhost:5432/postgres blog
 psql "$DATABASE_URL" -f schema.sql
 ```
 
-The engine reads `DATABASE_URL` too, so keep it set in the terminal where you run the server.
+The example app builds its database from `DATABASE_URL`, written in its first lines as `Another(database=Postgres(os.environ.get("DATABASE_URL", ...)))`, so keep it set in the terminal where you run the server. The engine itself reads no environment variables.
 
 ## Add a first route
 

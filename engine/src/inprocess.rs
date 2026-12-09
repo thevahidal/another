@@ -38,9 +38,15 @@ impl Drop for Engine {
 impl Engine {
     /// With `rollback`, everything is one transaction that `close` rolls back.
     #[new]
-    #[pyo3(signature = (ir, database = None, rollback = false))]
-    fn new(py: Python<'_>, ir: &str, database: Option<&str>, rollback: bool) -> PyResult<Self> {
-        let app = crate::load(py, ir, database, rollback)?;
+    #[pyo3(signature = (ir, database = None, pool = None, rollback = false))]
+    fn new(
+        py: Python<'_>,
+        ir: &str,
+        database: Option<&str>,
+        pool: Option<usize>,
+        rollback: bool,
+    ) -> PyResult<Self> {
+        let app = crate::load(py, ir, database, pool, rollback)?;
         let worker = Worker::start(Arc::new(app))?;
         Ok(Engine {
             worker: Some(worker).into(),

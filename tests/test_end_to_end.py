@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import database_app
+from another.databases.postgres import Postgres
 from another.testclient import TestClient
 
 # Importing these skips this file too when Postgres is missing.
@@ -96,7 +97,7 @@ def test_handlers_with_queries(port, path, status, data):
 
 
 def test_client_with_queries(monkeypatch, database):
-    monkeypatch.setenv("DATABASE_URL", database.url)
+    monkeypatch.setattr(database_app.app, "database", Postgres(database.url))
     client = TestClient(database_app.app)
 
     assert client.get("/maybe/1").json() == {"id": 1, "name": USERS[0]["name"], "active": True}

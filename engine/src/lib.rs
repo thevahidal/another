@@ -35,9 +35,17 @@ fn check_pattern(pattern: &str) -> Option<String> {
 }
 
 #[pyfunction]
-#[pyo3(signature = (ir, host, port, workers = 0))]
-fn serve(py: Python<'_>, ir: &str, host: &str, port: u16, workers: usize) -> PyResult<()> {
-    let app = load(py, ir, None, false)?;
+#[pyo3(signature = (ir, host, port, workers = 0, database = None, pool = None))]
+fn serve(
+    py: Python<'_>,
+    ir: &str,
+    host: &str,
+    port: u16,
+    workers: usize,
+    database: Option<&str>,
+    pool: Option<usize>,
+) -> PyResult<()> {
+    let app = load(py, ir, database, pool, false)?;
     let host = host.to_owned();
     let stop = Arc::new(Notify::new());
     let server = {
@@ -58,8 +66,14 @@ fn serve(py: Python<'_>, ir: &str, host: &str, port: u16, workers: usize) -> PyR
     waited
 }
 
-fn load(py: Python<'_>, ir: &str, url: Option<&str>, rollback: bool) -> PyResult<app::App> {
-    py.detach(|| app::App::load(ir, url, rollback))
+fn load(
+    py: Python<'_>,
+    ir: &str,
+    url: Option<&str>,
+    pool: Option<usize>,
+    rollback: bool,
+) -> PyResult<app::App> {
+    py.detach(|| app::App::load(ir, url, pool, rollback))
         .map_err(PyValueError::new_err)
 }
 

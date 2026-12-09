@@ -14,9 +14,9 @@ This describes 0.5 and IR version 5. The handler syntax and the IR itself are in
 ## Interface
 
 - `another.compiler.compile_app(app) -> str` returns the IR as JSON. `CompileError` names the file and line.
-- `another_engine.serve(ir, host, port, workers=0)` blocks until SIGINT or SIGTERM. `0` workers means one per core.
-- `another_engine.Engine(ir, database=None, rollback=False)` runs in the process, for `TestClient` and ASGI. `database`
-  replaces `DATABASE_URL`, and `rollback=True` keeps one connection in a transaction that `close()` rolls back. `submit(request, done)` takes the bytes of
+- `another_engine.serve(ir, host, port, workers=0, database=None, pool=None)` blocks until SIGINT or SIGTERM. `0` workers means one per core.
+- `another_engine.Engine(ir, database=None, pool=None, rollback=False)` runs in the process, for `TestClient` and ASGI. `database` is
+  the Postgres url and `pool` the connections, and `rollback=True` keeps one connection in a transaction that `close()` rolls back. `submit(request, done)` takes the bytes of
   one HTTP request and calls `done` with the response bytes, or empty bytes if it closed. `close()` stops it.
 - `python -m another run module:app [--host 127.0.0.1] [--port 8000] [--workers 0]`
 
@@ -53,8 +53,9 @@ inputs, each in declared order. A missing `bearer` is a 401 `Bearer token requir
 
 ## Postgres
 
-- `DATABASE_URL` (no TLS yet), needed only if some route has queries. Each worker has a pool of 2 connections unless
-  `DATABASE_POOL` says otherwise, and reconnects after a drop.
+- `database` (a url, no TLS yet), needed only if some route has queries; without it the engine refuses to start. Each
+  worker has a pool of 2 connections unless `pool` says otherwise, and reconnects after a drop. The engine reads no
+  environment variables.
 - At startup every query is prepared and its columns are checked against the row type. Bad SQL, a missing column or an
   unsupported type stops the server, naming the query's `at`.
 - A `str` argument that Postgres cannot convert, like `"x"` for an `int` parameter, is 422 `{"error": "Invalid parameter"}`.

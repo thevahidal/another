@@ -23,7 +23,7 @@ Both listen on port 8000. They handle HTTP, and the engine runs your handlers in
 
 - **Speed.** Python passes on each request, so it is slower than the engine's own server.
 - **Startup.** The app is compiled when the server sends the ASGI lifespan startup event. Uvicorn and Granian do that by default. With `--lifespan off`, every request fails.
-- **Database connections.** Each server process has its own engine, so Postgres sees processes × `DATABASE_POOL` connections.
+- **Database connections.** Each server process has its own engine, so Postgres sees processes × the `pool` of `Postgres` connections.
 - **Chunked request bodies** work here.
 - **Clients that leave.** The handler still runs to the end.
 
