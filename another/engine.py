@@ -1,3 +1,4 @@
+import os
 import weakref
 from concurrent.futures import Future
 from urllib.parse import quote
@@ -15,7 +16,7 @@ class InProcessEngine:
     def __init__(self, app) -> None:
         self.engine = another_engine.Engine(compile_app(app))
         # Also closes it when it is garbage collected and before Python exits.
-        self.close = weakref.finalize(self, self.engine.close)
+        self.close = weakref.finalize(self, close, self.engine, os.getpid())
 
     def send(self, method: str, path: str, query: bytes, headers, body: bytes) -> Future:
         """The result is the status, the headers and the body."""
@@ -27,6 +28,12 @@ class InProcessEngine:
         return future
 
 
+def close(engine, pid: int) -> None:
+    # A forked child inherits the engine, but not its thread.
+    if os.getpid() == pid:
+        engine.close()
+
+
 def finish(future: Future, response: bytes) -> None:
     if response:
         future.set_result(decode_response(response))
@@ -35,7 +42,7 @@ def finish(future: Future, response: bytes) -> None:
 
 
 def encode_request(method: str, path: str, query: bytes, headers, body: bytes) -> bytes:
-    target = quote(path, safe="/*").encode() + (b"?" + query if query else b"")
+    target = quote(path, safe="/:@!$&'()*+,;=").encode() + (b"?" + query if query else b"")
     lines = [
         b"%s %s HTTP/1.1" % (method.encode(), target),
         b"host: another",

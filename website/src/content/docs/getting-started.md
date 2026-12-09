@@ -11,7 +11,7 @@ You need Python 3.14 or later, on Linux or macOS.
 pip install another
 ```
 
-The `native` extra adds the engine: the compiler backend and HTTP server, written in Rust.
+This includes the engine: the compiler backend and HTTP server, written in Rust.
 
 ## Write an app
 

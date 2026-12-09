@@ -79,6 +79,13 @@ def test_request():
     }
 
 
+def test_long_path_is_not_made_longer():
+    name = "a-._~:@!$&'()*+,;=" * 800
+
+    status, _, data = ask("GET", f"/hello/{name}")
+    assert (status, data["name"]) == (200, name)
+
+
 def test_chunked_body():
     headers = [JSON, (b"transfer-encoding", b"chunked"), (b"expect", b"100-continue")]
 
