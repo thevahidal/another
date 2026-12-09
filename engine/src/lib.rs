@@ -1,4 +1,5 @@
 mod app;
+mod checks;
 mod clock;
 mod compiler;
 mod connection;

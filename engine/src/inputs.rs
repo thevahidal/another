@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use bumpalo::Bump;
 
+use crate::checks::Checker;
 use crate::compiler::MAX_ITEMS;
 use crate::data::{Data, Kind, Literal};
 use crate::http::unquote;
@@ -27,6 +28,7 @@ pub struct Input {
     default: Option<Literal>,
     /// For a body input that is a dataclass or a list.
     shape: Option<Shape>,
+    checker: Option<Checker>,
 }
 
 /// The type of a nested input, with its dataclasses looked up.
@@ -35,6 +37,8 @@ enum Shape {
     Optional(Box<Shape>),
     List(Box<Shape>),
     Object(&'static ir::Dataclass, Vec<Shape>),
+    /// A field that must also satisfy a check.
+    Checked(Box<Shape>, Checker),
 }
 
 impl Shape {
@@ -53,8 +57,27 @@ impl Shape {
                     .get(*index)
                     .ok_or_else(|| format!("unknown type {index}"))?;
                 let mut fields = Vec::new();
-                for ((name, kind), default) in dataclass.fields.iter().zip(&dataclass.defaults) {
-                    let shape = Shape::new(kind, types, depth + 1)?;
+                for (index, ((name, kind), default)) in dataclass
+                    .fields
+                    .iter()
+                    .zip(&dataclass.defaults)
+                    .enumerate()
+                {
+                    let mut shape = Shape::new(kind, types, depth + 1)?;
+                    if let Some(check) = &dataclass.checks[index] {
+                        let checker = Checker::new(check.clone())
+                            .map_err(|error| format!("{}.{name}: {error}", dataclass.name))?;
+                        if let Some(default) = default
+                            && let Some(value) = shape.read(default.scalar())
+                            && let Err(problem) = checker.check(&value)
+                        {
+                            return Err(format!(
+                                "the default of {}.{name} is invalid: {problem}",
+                                dataclass.name
+                            ));
+                        }
+                        shape = Shape::Checked(Box::new(shape), checker);
+                    }
                     if let Some(default) = default
                         && shape.read(default.scalar()).is_none()
                     {
@@ -76,6 +99,7 @@ impl Shape {
             (Shape::Optional(_), Data::Null) => Some(Data::Null),
             (Shape::Optional(inner), _) => inner.read(value),
             (Shape::Scalar(kind), _) => kind.read(value),
+            (Shape::Checked(inner, _), _) => inner.read(value),
             _ => None,
         }
     }
@@ -86,6 +110,7 @@ impl Shape {
             Shape::Optional(inner) => inner.expected(),
             Shape::List(_) => "expected list".to_string(),
             Shape::Object(..) => "expected object".to_string(),
+            Shape::Checked(inner, _) => inner.expected(),
         }
     }
 }
@@ -138,6 +163,11 @@ impl Input {
         {
             return Err(unsupported());
         }
+        let checker = input
+            .check
+            .map(Checker::new)
+            .transpose()
+            .map_err(|error| format!("input {:?}: {error}", input.name))?;
         let input = Input {
             source,
             name: input.name,
@@ -145,12 +175,18 @@ impl Input {
             nullable,
             default: input.default,
             shape,
+            checker,
         };
         if let Some(default) = &input.default
             && !input.accepts(default.scalar())
         {
             let (name, kind) = (&input.name, kind.name());
             return Err(format!("the default of {name:?} is not a {kind}"));
+        }
+        if let (Some(default), Some(checker)) = (&input.default, &input.checker)
+            && let Err(problem) = checker.check(&default.scalar())
+        {
+            return Err(format!("the default of {:?} is invalid: {problem}", input.name));
         }
         Ok(input)
     }
@@ -272,6 +308,9 @@ pub fn read<'a>(
         *value = scalar
             .and_then(|scalar| input.read(scalar))
             .ok_or_else(|| input.error(&expected()))?;
+        if let Some(checker) = &input.checker {
+            checker.check(value).map_err(|problem| input.error(&problem))?;
+        }
     }
     Ok(())
 }
@@ -432,6 +471,13 @@ impl<'a> Reader<'_, '_, 'a> {
         match shape {
             Shape::Optional(_) if self.parser.starts_null() => self.skip(),
             Shape::Optional(inner) => self.read(inner),
+            Shape::Checked(inner, checker) => {
+                let value = self.read(inner)?;
+                if let Err(problem) = checker.check(&value) {
+                    self.wrong(&problem);
+                }
+                Some(value)
+            }
             Shape::List(item) if self.parser.starts_list() => self.list(item),
             Shape::Object(dataclass, fields) if self.parser.starts_object() => {
                 self.object(dataclass, fields)

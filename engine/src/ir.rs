@@ -1,5 +1,6 @@
 use serde::{Deserialize, Deserializer};
 
+use crate::checks::Check;
 use crate::data::{Kind, Literal};
 
 pub type Headers = Vec<(String, String)>;
@@ -18,12 +19,16 @@ pub struct Dataclass {
     pub fields: Vec<(String, Type)>,
     /// What a missing field of an input becomes. Without one, it is required.
     pub defaults: Vec<Option<Literal>>,
+    /// What a field of an input must satisfy.
+    pub checks: Vec<Option<Check>>,
 }
 
 #[derive(Deserialize)]
 struct RawDataclass {
     name: String,
     fields: Vec<RawField>,
+    #[serde(default)]
+    checks: Vec<Option<Check>>,
 }
 
 #[derive(Deserialize)]
@@ -35,15 +40,18 @@ struct RawField(
 
 impl From<RawDataclass> for Dataclass {
     fn from(raw: RawDataclass) -> Self {
-        let (fields, defaults) = raw
+        let (fields, defaults): (Vec<(String, Type)>, Vec<Option<Literal>>) = raw
             .fields
             .into_iter()
             .map(|RawField(name, kind, default)| ((name, kind), default))
             .unzip();
+        let mut checks = raw.checks;
+        checks.resize(fields.len(), None);
         Dataclass {
             name: raw.name,
             fields,
             defaults,
+            checks,
         }
     }
 }
@@ -112,6 +120,8 @@ pub struct Input {
     /// The input is required without one.
     #[serde(default, deserialize_with = "some")]
     pub default: Option<Literal>,
+    #[serde(default)]
+    pub check: Option<Check>,
 }
 
 /// Makes a `null` different from a missing key.

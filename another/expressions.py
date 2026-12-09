@@ -38,8 +38,9 @@ class Types:
                 [field.name, self.type(field.type), *([] if field.default is NO_DEFAULT else [field.default])]
                 for field in fields_of(cls)
             ]
+            checks = [field.check for field in fields_of(cls)]
             self.numbers[cls] = len(self.items)
-            self.items.append({"name": cls.__name__, "fields": fields})
+            self.items.append({"name": cls.__name__, "fields": fields, **({"checks": checks} if any(checks) else {})})
         return self.numbers[cls]
 
     def type(self, hint):
@@ -58,6 +59,8 @@ class Types:
 
     def input(self, item) -> dict:
         ir = {"in": item.source, "name": item.wire or item.name, "type": self.type(item.type)}
+        if item.check:
+            ir["check"] = item.check
         return ir if item.default is NO_DEFAULT else {**ir, "default": item.default}
 
 

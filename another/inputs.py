@@ -3,7 +3,9 @@ import typing
 from dataclasses import dataclass
 
 from .http import From, Name
-from .types import NO_DEFAULT, Field, SignatureError, check_type, fields_of, is_optional, is_scalar, without_none
+from .types import (
+    NO_DEFAULT, Field, SignatureError, build_check, check_type, fields_of, is_optional, is_scalar, unwrap, without_none,
+)
 
 MAX_INPUTS = 32
 SOURCES = ("path", "query", "header", "cookie", "bearer", "body")
@@ -51,7 +53,7 @@ class Inputs:
         if name in path_names:
             if source not in (None, "path") or has_default or is_optional(hint):
                 raise SignatureError(f"path input {name!r} cannot have a default, be None or come from elsewhere")
-            self.items.append(Input(name, hint, source="path"))
+            self.items.append(Input(name, hint, source="path", check=build_check(name, hint, marks)))
         elif source == "body" or (source is None and is_dataclass):
             if not is_dataclass:
                 raise SignatureError(f"body input {name!r} must be a dataclass")
@@ -59,7 +61,9 @@ class Inputs:
                 raise SignatureError(f"body input {name!r} must be the only one and have no default")
             self.body_name = name
             self.body_class = hint
-            self.items += [Input(field.name, field.type, field.default, source="body") for field in fields_of(hint)]
+            self.items += [
+                Input(field.name, field.type, field.default, source="body", check=field.check) for field in fields_of(hint)
+            ]
         else:
             source = source or "query"
             if source == "bearer" and (hint is not str or has_default):
@@ -70,17 +74,10 @@ class Inputs:
                 wire = wire or name
             elif source == "bearer":
                 wire = "authorization"
-            item = Input(name, hint, default, source=source, wire=wire)
+            item = Input(name, hint, default, source=source, wire=wire, check=build_check(name, hint, marks))
             if is_optional(hint) and item.default is not None:
                 raise SignatureError(f"{source} input {name!r} can only be None if its default is None")
             self.items.append(item)
-
-
-def unwrap(hint) -> tuple:
-    """Returns the type inside `Annotated[...]` and its markers."""
-    if typing.get_origin(hint) is typing.Annotated:
-        return hint.__origin__, hint.__metadata__
-    return hint, ()
 
 
 def depth(hint) -> int:
