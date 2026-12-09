@@ -382,8 +382,10 @@ const WRITE: Statements = Statements {
 /// In rollback mode, a handler's transaction is a savepoint in the one that stays open.
 const SAVEPOINT_WRITE: Statements = Statements {
     begin: "SAVEPOINT handler",
-    // Nothing is committed, so deferred constraints are checked here instead.
-    commit: "SET CONSTRAINTS ALL IMMEDIATE; RELEASE SAVEPOINT handler",
+    // Nothing is committed, so deferred constraints are checked here instead, in a
+    // savepoint of their own so that they stay deferred for the next handler.
+    commit: "SAVEPOINT constraints; SET CONSTRAINTS ALL IMMEDIATE; \
+        ROLLBACK TO SAVEPOINT constraints; RELEASE SAVEPOINT handler",
     rollback: "ROLLBACK TO SAVEPOINT handler; RELEASE SAVEPOINT handler",
 };
 
@@ -488,6 +490,8 @@ impl Lease<'_> {
         if self.state == Transaction::None {
             return Ok(());
         }
+        // Postgres would answer a commit of a failed transaction with a rollback.
+        let commit = commit && self.state != Transaction::Stale;
         let statements = self.statements;
         let connection = self.connection.take().ok_or_else(|| Response::error(500))?;
         let end = async {
@@ -538,11 +542,7 @@ async fn execute(
     let mut outcomes = Vec::new();
     let mut is_ready = Vec::new();
     let shared = &*connection;
-    // Sent first, while the rest is prepared.
-    let begin = async {
-        let began = shared.client.batch_execute(begin?).await;
-        began.map_err(|error| shared.failed(&error)).err()
-    };
+    // Only queries that were never run before wait for this.
     let prepare = async {
         let mut prepared = Vec::new();
         for (query, args) in queries.iter().zip(args) {
@@ -560,19 +560,15 @@ async fn execute(
         }
         prepared
     };
-    let (began, prepared) = timeout(ANSWER_TIMEOUT, join(begin, prepare)).await?;
+    let prepared = timeout(ANSWER_TIMEOUT, prepare).await?;
     for (query, (valid, prepared)) in queries.iter().zip(prepared) {
-        outcomes.push(match (&began, valid, prepared) {
-            (Some(problem), ..) => {
-                log(&query.place, problem);
-                Err(Response::error(500))
-            }
-            (_, Err(response), _) => Err(response),
-            (_, _, Err(problem)) => {
+        outcomes.push(match (valid, prepared) {
+            (Err(response), _) => Err(response),
+            (_, Err(problem)) => {
                 log(&query.place, &problem);
                 Err(Response::error(500))
             }
-            (_, Ok(()), Ok(())) => {
+            (Ok(()), Ok(())) => {
                 is_ready.push(outcomes.len());
                 Ok(Rows {
                     rows: Vec::new(),
@@ -585,26 +581,42 @@ async fn execute(
         });
     }
 
-    let mut running = FuturesUnordered::new();
+    // `BEGIN` goes in the same round trip as the queries. Should it fail, they run
+    // outside a transaction, where connections are read-only, and the handler is a 500.
+    let begin = async {
+        let began = shared.client.batch_execute(begin?).await;
+        began.map_err(|error| shared.failed(&error)).err()
+    };
+    let running = FuturesUnordered::new();
     for &index in &is_ready {
         let query = &queries[index];
         for (row, args) in args[index].iter().flatten().enumerate() {
             running.push(async move { (index, row, shared.run(query, args).await) });
         }
     }
+    // `join` polls `begin` first, so it is sent first.
+    let (began, finished) = join(begin, collect(running)).await;
+    let finished = finished?;
+    if let Some(problem) = began {
+        log(&queries[0].place, &problem);
+        let failed = queries.iter().map(|_| Err(Response::error(500))).collect();
+        return Ok((failed, false));
+    }
 
-    // Queries wait for the ones before them, so the limit restarts after each one.
     let mut stale = Vec::new();
     // The earliest row that failed, which decides when a batch fails.
     let mut failed_at = vec![usize::MAX; queries.len()];
-    while let Some((index, row, outcome)) = timeout(ANSWER_TIMEOUT, running.next()).await? {
+    for (index, row, outcome) in finished {
         match (outcome, &mut outcomes[index]) {
             (Ok(rows), Ok(total)) => {
                 total.changed += rows.changed;
                 total.rows = rows.rows;
             }
             (Ok(_), Err(_)) => {}
-            (Err(error), _) if is_stale(&error) => stale.push(index),
+            (Err(error), outcome) if is_stale(&error) => {
+                stale.push(index);
+                *outcome = Err(Response::error(500));
+            }
             (Err(error), outcome) => {
                 let response = failure(&queries[index].place, shared, &error);
                 if row < failed_at[index] {
@@ -614,7 +626,6 @@ async fn execute(
             }
         }
     }
-    drop(running);
 
     // A migration changed a table, so the query is checked again.
     for &index in &stale {
@@ -640,6 +651,18 @@ async fn execute(
         outcomes[index] = timeout(ANSWER_TIMEOUT, retry).await?;
     }
     Ok((outcomes, false))
+}
+
+/// Waits for every query. Queries wait for the ones before them, so the limit restarts
+/// after each answer.
+async fn collect<T>(
+    mut running: FuturesUnordered<impl Future<Output = T>>,
+) -> Result<Vec<T>, Elapsed> {
+    let mut finished = Vec::with_capacity(running.len());
+    while let Some(outcome) = timeout(ANSWER_TIMEOUT, running.next()).await? {
+        finished.push(outcome);
+    }
+    Ok(finished)
 }
 
 /// The response for a failed query. Only an unexpected failure is logged.
