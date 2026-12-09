@@ -168,7 +168,7 @@ An empty list sends nothing, and more than 10,000 items is a `422`.
 
 ## Transactions
 
-A GET handler only reads. `execute`, or SQL that starts with `insert`, `update`, `delete`, `merge` or `truncate`, stops the server at startup, and Postgres refuses any other write with a logged `500`.
+GET and HEAD handlers only read. `execute`, or SQL that starts with `insert`, `update`, `delete`, `merge` or `truncate`, stops the server at startup, and Postgres refuses any other write with a logged `500`.
 
 Any other handler is one transaction. Its queries run one by one, in order, and are saved together when the response is ready, or not at all: an `abort`, a missing row or an error rolls everything back. The response is sent after Postgres confirms.
 

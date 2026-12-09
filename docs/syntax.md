@@ -41,7 +41,7 @@ numbered SQL parameters. An unknown user is a 404 without writing anything.
 1. **The engine runs every handler; uvicorn and granian stay as optional servers in front of it.** Approved.
    Pending: the user decides. See [Servers](#servers).
 2. **`one` answers 404 when there is no row**, and `maybe` returns `None` instead. Approved.
-3. **A handler that is not GET is one transaction**, and `abort` rolls it back. GET is read-only. Approved.
+3. **A handler that is not GET or HEAD is one transaction**, and `abort` rolls it back. GET and HEAD are read-only. Approved.
 
 ## Inputs
 
@@ -158,6 +158,7 @@ def delete_post(id: int) -> None:
         abort(404)
 ```
 
+- `body.lines` is a list in the body, which needs step 7.
 - `execute` also takes a generator of one t-string over a list. The engine sends all rows in one batch, so there
   are no loops in the language and no round trip per row. A list of more than 10,000 items is a 422.
 - **Constraints.** A unique, foreign key or exclusion violation is 409 `Conflict`, also when it only appears at
@@ -174,7 +175,7 @@ def sign_up(name: str) -> User:
 
 ### Transactions
 
-A GET handler is read-only. `execute`, or SQL that starts with a write, is an error at startup, and Postgres refuses any
+GET and HEAD handlers are read-only. `execute`, or SQL that starts with a write, is an error at startup, and Postgres refuses any
 other write with a logged 500, because connections are read-only by default. Its queries do not share a snapshot: a
 change made between two of them can be visible in the second only.
 
@@ -378,7 +379,7 @@ Values become expression trees, and rows have types.
 
 ### Dependent queries
 
-Only queries that directly follow each other, in a GET handler, and do not use each other's results are fetched
+Only queries that directly follow each other, in a GET or HEAD handler, and do not use each other's results are fetched
 together. An `if` or an `abort(...)` between them always ends the group, so a query never runs that the code does not
 reach, except after a missing row of `one` in the same group. If several queries in a group fail or miss their row, the
 first in the source decides the response. In other handlers queries run one by one, in order.

@@ -15,7 +15,8 @@ This describes 0.5 and IR version 5. The handler syntax and the IR itself are in
 
 - `another.compiler.compile_app(app) -> str` returns the IR as JSON. `CompileError` names the file and line.
 - `another_engine.serve(ir, host, port, workers=0)` blocks until SIGINT or SIGTERM. `0` workers means one per core.
-- `another_engine.Engine(ir)` runs in the process, for `TestClient` and ASGI. `submit(request, done)` takes the bytes of
+- `another_engine.Engine(ir, database=None, rollback=False)` runs in the process, for `TestClient` and ASGI. `database`
+  replaces `DATABASE_URL`, and `rollback=True` keeps one connection in a transaction that `close()` rolls back. `submit(request, done)` takes the bytes of
   one HTTP request and calls `done` with the response bytes, or empty bytes if it closed. `close()` stops it.
 - `python -m another run module:app [--host 127.0.0.1] [--port 8000] [--workers 0]`
 
@@ -56,7 +57,7 @@ inputs, each in declared order.
 - A `str` argument that Postgres cannot convert, like `"x"` for an `int` parameter, is 422 `{"error": "Invalid parameter"}`.
 - A handler has 10 seconds for the database, waiting for a connection included. No free connection in time is 503
   `{"error": "Service Unavailable"}`. Any other failure is a logged 500 `{"error": "Internal Server Error"}`.
-- GET handlers use read-only connections. Every other handler with queries is one transaction: it commits after the
+- GET and HEAD handlers use read-only connections. Every other handler with queries is one transaction: it commits after the
   response is built and before it is sent, and an `abort`, a `missing` answer or any failure rolls it back.
 - A unique, foreign key or exclusion violation, also at commit, is 409 `{"error": "Conflict"}`. `not null`, a check, or text
   too long for its column is 422 `{"error": "Invalid input"}`. A deadlock or a connection lost during commit is a logged
