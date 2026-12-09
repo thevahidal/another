@@ -25,14 +25,14 @@ use pyo3::prelude::*;
 #[pyfunction]
 #[pyo3(signature = (ir, host, port, workers = 0))]
 fn serve(py: Python<'_>, ir: &str, host: &str, port: u16, workers: usize) -> PyResult<()> {
-    let app = load(py, ir)?;
+    let app = load(py, ir, None, false)?;
     with_signals(py, |signals| {
         py.detach(|| server::run(app, host, port, workers, signals))
     })
 }
 
-fn load(py: Python<'_>, ir: &str) -> PyResult<app::App> {
-    py.detach(|| app::App::load(ir))
+fn load(py: Python<'_>, ir: &str, url: Option<&str>, rollback: bool) -> PyResult<app::App> {
+    py.detach(|| app::App::load(ir, url, rollback))
         .map_err(PyValueError::new_err)
 }
 

@@ -177,16 +177,23 @@ impl Query {
 pub struct Settings {
     config: Config,
     pool_size: usize,
+    /// One connection keeps a transaction open until it closes, which rolls it back.
+    rollback: bool,
 }
 
 impl Settings {
-    fn from_env() -> Result<Self, String> {
-        let url = std::env::var("DATABASE_URL")
-            .map_err(|_| "DATABASE_URL must be set to use the database".to_string())?;
+    /// `url` and `rollback` come from tests. Otherwise the environment decides.
+    fn new(url: Option<&str>, rollback: bool) -> Result<Self, String> {
+        let url = match url {
+            Some(url) => url.to_string(),
+            None => std::env::var("DATABASE_URL")
+                .map_err(|_| "DATABASE_URL must be set to use the database".to_string())?,
+        };
         let config = url
             .parse()
             .map_err(|error| format!("DATABASE_URL: {}", describe(&error)))?;
         let pool_size = match std::env::var("DATABASE_POOL") {
+            _ if rollback => 1,
             Ok(size) => size
                 .parse()
                 .ok()
@@ -194,19 +201,23 @@ impl Settings {
                 .ok_or_else(|| format!("DATABASE_POOL must be a positive number, not {size:?}"))?,
             Err(_) => DEFAULT_POOL_SIZE,
         };
-        Ok(Settings { config, pool_size })
+        Ok(Settings {
+            config,
+            pool_size,
+            rollback,
+        })
     }
 }
 
 /// Connects once to check every query and learn its argument types.
-pub fn check(queries: &mut [Query]) -> Result<Settings, String> {
+pub fn check(queries: &mut [Query], url: Option<&str>, rollback: bool) -> Result<Settings, String> {
+    let settings = Settings::new(url, rollback)?;
     let runtime = local_runtime().map_err(|error| error.to_string())?;
-    runtime.block_on(check_all(queries))
+    runtime.block_on(check_all(queries, settings))
 }
 
-async fn check_all(queries: &mut [Query]) -> Result<Settings, String> {
-    let settings = Settings::from_env()?;
-    let connect = Connection::open(&settings.config, queries.len());
+async fn check_all(queries: &mut [Query], settings: Settings) -> Result<Settings, String> {
+    let connect = Connection::open(&settings.config, queries.len(), false);
     let connection = timeout(STARTUP_TIMEOUT, connect)
         .await
         .map_err(|_| "timed out".to_string())
@@ -301,6 +312,7 @@ impl Pool {
                 connection: Some(connection),
                 _permit: permit,
                 state: Transaction::None,
+                statements: &WRITE,
             }),
             None => None,
         };
@@ -318,7 +330,8 @@ impl Pool {
     }
 
     async fn open(&self, deadline: Instant) -> Result<Connection, String> {
-        let open = Connection::open(&self.settings.config, self.query_count);
+        let settings = &self.settings;
+        let open = Connection::open(&settings.config, self.query_count, settings.rollback);
         match timeout_at(deadline, open).await {
             Ok(result) => result.map_err(|error| describe(&error)),
             Err(_) => Err("timed out".to_string()),
@@ -350,7 +363,36 @@ pub struct Lease<'a> {
     connection: Option<Connection>,
     _permit: SemaphorePermit<'a>,
     state: Transaction,
+    statements: &'static Statements,
 }
+
+/// What starts and ends the transaction of a handler.
+struct Statements {
+    begin: &'static str,
+    commit: &'static str,
+    rollback: &'static str,
+}
+
+const WRITE: Statements = Statements {
+    begin: "BEGIN READ WRITE",
+    commit: "COMMIT",
+    rollback: "ROLLBACK",
+};
+
+/// In rollback mode, a handler's transaction is a savepoint in the one that stays open.
+const SAVEPOINT_WRITE: Statements = Statements {
+    begin: "SAVEPOINT handler",
+    // Nothing is committed, so deferred constraints are checked here instead.
+    commit: "SET CONSTRAINTS ALL IMMEDIATE; RELEASE SAVEPOINT handler",
+    rollback: "ROLLBACK TO SAVEPOINT handler; RELEASE SAVEPOINT handler",
+};
+
+/// A failed read would end the open transaction without its own savepoint.
+const SAVEPOINT_READ: Statements = Statements {
+    begin: "SAVEPOINT handler; SET TRANSACTION READ ONLY",
+    commit: "RELEASE SAVEPOINT handler",
+    rollback: SAVEPOINT_WRITE.rollback,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Transaction {
@@ -363,11 +405,19 @@ enum Transaction {
 }
 
 impl Lease<'_> {
-    /// Makes the queries from now on one transaction, until `end`.
-    pub fn begin(&mut self) {
-        if self.state == Transaction::None {
-            self.state = Transaction::Starting;
+    /// Makes the queries from now on one transaction, until `end`. A handler that
+    /// reads only needs one in rollback mode.
+    pub fn begin(&mut self, writes: bool) {
+        if self.state != Transaction::None {
+            return;
         }
+        self.statements = match (self.pool.settings.rollback, writes) {
+            (false, false) => return,
+            (false, true) => &WRITE,
+            (true, false) => &SAVEPOINT_READ,
+            (true, true) => &SAVEPOINT_WRITE,
+        };
+        self.state = Transaction::Starting;
     }
 
     pub fn is_stale(&self) -> bool {
@@ -407,8 +457,8 @@ impl Lease<'_> {
 
         // Taken while the queries run, so that it is dropped if the request is.
         let mut connection = self.connection.take().ok_or_else(|| Response::error(500))?;
-        let begin = self.state == Transaction::Starting;
-        if begin {
+        let begin = (self.state == Transaction::Starting).then_some(self.statements.begin);
+        if begin.is_some() {
             self.state = Transaction::Started;
         }
         let work = execute(&mut connection, queries, &args, begin, self.state);
@@ -438,15 +488,24 @@ impl Lease<'_> {
         if self.state == Transaction::None {
             return Ok(());
         }
-        let sql = if commit { "COMMIT" } else { "ROLLBACK" };
+        let statements = self.statements;
         let connection = self.connection.take().ok_or_else(|| Response::error(500))?;
-        let ended = timeout_at(deadline, connection.client.batch_execute(sql)).await;
+        let end = async {
+            if !commit {
+                return connection.client.batch_execute(statements.rollback).await;
+            }
+            let committed = connection.client.batch_execute(statements.commit).await;
+            // Only a savepoint is left open by a failed commit.
+            if committed.is_err() {
+                connection.client.batch_execute(statements.rollback).await?;
+            }
+            committed
+        };
         // Without an answer, nobody knows if it was saved, so the connection is closed.
-        let Ok(ended) = ended else {
+        let Ok(ended) = timeout_at(deadline, end).await else {
             log(place, "Postgres did not answer in time");
             return Err(Response::error(500));
         };
-        // A failed commit rolls back, so the transaction has ended either way.
         let outcome = ended.map_err(|error| failure(place, &connection, &error));
         if !connection.is_closed() {
             self.connection = Some(connection);
@@ -473,7 +532,7 @@ async fn execute(
     connection: &mut Connection,
     queries: &[Query],
     args: &[Option<Vec<&[Data<'_>]>>],
-    begin: bool,
+    begin: Option<&str>,
     state: Transaction,
 ) -> Result<(Vec<Result<Rows, Response>>, bool), Elapsed> {
     let mut outcomes = Vec::new();
@@ -481,12 +540,8 @@ async fn execute(
     let shared = &*connection;
     // Sent first, while the rest is prepared.
     let begin = async {
-        if begin {
-            let began = shared.client.batch_execute("BEGIN READ WRITE").await;
-            began.map_err(|error| shared.failed(&error)).err()
-        } else {
-            None
-        }
+        let began = shared.client.batch_execute(begin?).await;
+        began.map_err(|error| shared.failed(&error)).err()
     };
     let prepare = async {
         let mut prepared = Vec::new();
@@ -629,7 +684,11 @@ struct Connection {
 }
 
 impl Connection {
-    async fn open(config: &Config, query_count: usize) -> Result<Self, tokio_postgres::Error> {
+    async fn open(
+        config: &Config,
+        query_count: usize,
+        rollback: bool,
+    ) -> Result<Self, tokio_postgres::Error> {
         let (client, connection) = config.connect(NoTls).await?;
         let connection = Connection {
             client,
@@ -640,10 +699,13 @@ impl Connection {
             prepared: RefCell::new(vec![None; query_count]),
         };
         // Handlers that write start a transaction that allows it.
-        let setup = format!(
+        let mut setup = format!(
             "SET statement_timeout = {}; SET default_transaction_read_only = on",
             QUERY_TIMEOUT.as_millis()
         );
+        if rollback {
+            setup += "; BEGIN READ WRITE";
+        }
         connection.client.batch_execute(&setup).await?;
         Ok(connection)
     }

@@ -144,9 +144,7 @@ async fn run<'a>(
             (lease, Some(pool)) => lease.insert(pool.lease().await?),
             (_, None) => return Err(Response::error(500)),
         };
-        if route.writes {
-            lease.begin();
-        }
+        lease.begin(route.writes);
         let rows = lease
             .run(&queries[group.clone()], &arguments, session.deadline)
             .await?;

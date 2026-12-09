@@ -236,3 +236,35 @@ def test_a_failed_item_rolls_back_the_list(engine, database, capfd):  # noqa: F8
     assert names(database) == ["a", "b", "c"]
     assert ask(engine, "/scalar") == (500, ERROR)
     assert capfd.readouterr().err.endswith("POST /scalar: execute over a value that is not a list\n")
+
+
+def test_rollback_mode_keeps_nothing(url, database, monkeypatch, capfd):  # noqa: F811
+    database.sql("TRUNCATE accounts RESTART IDENTITY CASCADE; INSERT INTO accounts (name) VALUES ('ada')")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    engine = another_engine.Engine(json.dumps(make_ir(*ROUTES, types=TYPES)), database=url, rollback=True)
+    try:
+        assert ask(engine, "/accounts/bo") == (200, "1")
+        for path, status in [("/abort/x", 400), ("/fail/x", 500), ("/twice/cy", 409), ("/note/x?n=1", 409)]:
+            assert ask(engine, path)[0] == status
+        assert ask(engine, "/sneaky/eve", "GET") == (500, ERROR)
+        assert ask(engine, "/count", "GET") == (200, "2")
+        assert ask(engine, "/names/z") == (200, "3")
+        # Other connections never see the writes.
+        assert names(database) == ["ada"]
+    finally:
+        engine.close()
+    assert names(database) == ["ada"]
+    assert "cannot execute INSERT in a read-only transaction" in capfd.readouterr().err
+
+
+def test_each_rollback_engine_has_its_own_transaction(url, database):  # noqa: F811
+    database.sql("TRUNCATE accounts RESTART IDENTITY CASCADE")
+    ir = json.dumps(make_ir(*ROUTES, types=TYPES))
+    first = another_engine.Engine(ir, database=url, rollback=True)
+    second = another_engine.Engine(ir, database=url, rollback=True)
+    try:
+        assert ask(first, "/accounts/a") == (200, "1")
+        assert ask(second, "/count", "GET") == (200, "0")
+    finally:
+        first.close()
+        second.close()

@@ -40,10 +40,11 @@ pub struct Route {
 
 impl App {
     /// Compiles the handlers and checks their queries against the database.
-    pub fn load(json: &str) -> Result<Self, String> {
+    /// `url` replaces `DATABASE_URL`. `rollback` keeps one transaction open until the end.
+    pub fn load(json: &str, url: Option<&str>, rollback: bool) -> Result<Self, String> {
         let mut app = App::from_ir(json)?;
         if !app.queries.is_empty() {
-            app.database = Some(database::check(&mut app.queries)?);
+            app.database = Some(database::check(&mut app.queries, url, rollback)?);
         }
         Ok(app)
     }
