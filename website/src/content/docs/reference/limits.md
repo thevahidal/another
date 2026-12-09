@@ -26,7 +26,11 @@ The [roadmap](/another/project/roadmap/) says which of these are planned.
 | Parameters in one path | 16 |
 | Queries in one handler | 16 |
 | Inputs of one handler | 32 |
+| Levels of lists and dataclasses in a body | 32 |
+| Items in one list of a body | 10,000 |
 | Nested `if`s | About 39 |
+
+A body over 1 MiB is answered with `413` before its items are counted, so 10,000 items only fit when each is about 100 bytes or less.
 
 ## Timeouts
 
