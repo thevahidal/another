@@ -1,12 +1,14 @@
 # Benchmark
 
-Load tests `bench/app.py` with [oha](https://github.com/hatoo/oha) on uvicorn (baseline) and on the native engine, with equal worker counts.
+Load tests the same routes with [oha](https://github.com/hatoo/oha) on the native engine (`app.py`) and on a baseline, with equal worker counts.
+
+The baseline (`baseline.py`) is a plain ASGI app on uvicorn: no framework, no `another`, and almost no routing or checks. A real Python framework would do more work per request.
 
 From the repo root, with Rust installed to build the engine:
 
 ```bash
-uv run --extra native --with 'uvicorn[standard]' python bench/run.py
-uv run --extra native --with 'uvicorn[standard]' python bench/run.py --only baseline
+uv run --with 'uvicorn[standard]' python bench/run.py
+uv run --with 'uvicorn[standard]' python bench/run.py --only baseline
 ```
 
 `--with 'uvicorn[standard]'` gives the baseline uvloop and httptools. Plain `uvicorn` is much slower; the first output line shows which are in use.
@@ -14,10 +16,10 @@ uv run --extra native --with 'uvicorn[standard]' python bench/run.py --only base
 ## Database scenario
 
 ```bash
-uv run --extra native --with 'uvicorn[standard]' --with asyncpg python bench/run.py --db
+uv run --with 'uvicorn[standard]' --with asyncpg python bench/run.py --db
 ```
 
-Starts a temporary Postgres on a free port (from `PG_BIN`, default `/opt/homebrew/opt/postgresql@17/bin`), seeds 10,000 users with 10 posts each (`schema.sql`), and requests random users. `db_app.py` runs on the engine and `db_baseline.py` is the same handler with asyncpg: same queries, sent concurrently, same pool size per worker. The baseline skips asyncpg's reset query on release, so it makes no extra round trips.
+Starts a temporary Postgres on a free port (from `PG_BIN`, default `/opt/homebrew/opt/postgresql@17/bin`), seeds 10,000 users with 10 posts each (`schema.sql`), and requests random users. `db_app.py` runs on the engine and `db_baseline.py` is a plain ASGI app doing the same with asyncpg: same queries, sent concurrently, same pool size per worker. The baseline skips asyncpg's reset query on release, so it makes no extra round trips.
 
 Options: `--db`, `--pool` (2), `--only baseline|native`, `--workers` (4), `--connections` (64), `--rate` (5000, with `--db` 2000), `--duration` (10), `--warmup` (2), `--port` (8765).
 

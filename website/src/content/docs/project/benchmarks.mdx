@@ -21,7 +21,9 @@ The engine uses much less CPU and memory in the app. It does not have better p99
 
 One route that loads a user and their 10 posts by ID, from 10,000 users picked at random. Both sides ran the same two queries, with 4 workers and 2 database connections per worker.
 
-The Python side is this same framework on Uvicorn with uvloop, httptools and asyncpg. It sends its two queries concurrently and skips asyncpg's reset query, so it makes no extra round trips. It is not a comparison with other frameworks.
+The Python side was version 0.4 of this framework on Uvicorn with uvloop, httptools and asyncpg. It sends its two queries concurrently and skips asyncpg's reset query, so it makes no extra round trips. It is not a comparison with other frameworks.
+
+The script now compares against a plain ASGI app with no framework, so a run today will not reproduce the Python column above.
 
 ## What to keep in mind
 
@@ -36,7 +38,7 @@ From a clone, with [uv](https://docs.astral.sh/uv/), [Rust](https://rustup.rs), 
 
 ```bash
 export PG_BIN=/usr/lib/postgresql/17/bin
-uv run --extra native --with 'uvicorn[standard]' --with asyncpg python bench/run.py --db
+uv run --with 'uvicorn[standard]' --with asyncpg python bench/run.py --db
 ```
 
 It starts a temporary Postgres and deletes it afterwards. `PG_BIN` is the directory that contains `initdb`, by default Homebrew's `/opt/homebrew/opt/postgresql@17/bin`. All options and columns are explained in [bench/README.md](https://github.com/thevahidal/another/blob/main/bench/README.md).
