@@ -13,69 +13,110 @@ import pytest
 
 another_engine = pytest.importorskip("another_engine")
 
-JSON = [["content-type", "application/json"]]
-BIG_BODY = json.dumps("x" * 100_000)
+BIG_BODY = '"' + "x" * 100_000 + '"'
 
 
-def respond(*body, status=200, headers=JSON):
-    return {"return": {"status": status, "headers": headers, "body": body}}
+def lit(value):
+    return {"lit": value}
 
 
-def when(left, op, right, *then):
-    return {"if": {"left": left, "op": op, "right": right, "then": then}}
+def value(index):
+    return {"input": index}
 
 
-def lit(text):
-    return {"lit": text}
+def new(index, *values):
+    return {"new": {"type": index, "values": values}}
 
 
-def param(name):
-    return {"param": name}
+def give(value):
+    return {"return": value}
 
 
-def handler(method, path, *code, inputs=(), queries=()):
-    return {"method": method, "path": path, "inputs": inputs, "queries": queries, "code": code}
+def abort(status, message):
+    return {"abort": {"status": status, "message": message}}
+
+
+def when(condition, *then, otherwise=()):
+    return {"if": {"condition": condition, "then": then, "else": otherwise}}
+
+
+def typed(source, name, kind, **default):
+    return {"in": source, "name": name, "type": kind, **default}
+
+
+def texts(*names):
+    return [typed("path", name, "str") for name in names]
+
+
+def handler(method, path, *code, **options):
+    return {"method": method, "path": path, "inputs": [], "code": code, **options}
 
 
 def route(method, path, body, **options):
-    return handler(method, path, respond(lit(body), **options))
+    return handler(method, path, give(lit(body)), **options)
 
 
-IR = {
-    "version": 4,
-    "routes": [
-        route("GET", "/hello", '{"a": 1}'),
-        route("HEAD", "/hello", '{"a": 1}'),
-        route("POST", "/hello", '{"made": true}', status=201, headers=JSON + [["x-extra", "yes"]]),
-        route("GET", "/users/{id}", '{"user": 1}'),
-        route("GET", "/users/me", '{"never": "reached"}'),
-        route("GET", "/caf\u00e9 bar", '{"decoded": 1}'),
-        route("DELETE", "/hello", "{}", status=204),
-        route("GET", "/big", BIG_BODY),
-        route("GET", "/cached", '{"a": 1}', status=304),
-        route("GET", "/headers", "{}", headers=JSON + [["X-Version", "1"], ["Content-Type", "text/plain"]]),
-        handler("GET", "/echo/{text}", respond(param("text"))),
-        handler("HEAD", "/echo/{text}", respond(param("text"))),
-        handler("DELETE", "/echo/{text}", respond(param("text"), status=204)),
-        handler("GET", "/repeat/{text}", respond(lit("["), *[param("text"), lit(", ")] * 50, lit("0]"))),
-        handler(
-            "GET", "/pairs/{a}/{b}",
-            when(param("a"), "==", param("b"), respond(lit('"same"'))),
-            when(param("a"), "!=", lit("caf\u00e9"), respond(lit('{"error": "No"}'), status=404)),
-            respond(lit('{"b": '), param("b"), lit("}"), status=201),
+def make_ir(*routes, types=()):
+    return {"version": 5, "types": types, "routes": routes}
+
+
+def dump(data):
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+TYPES = [
+    {"name": "Word", "fields": [["a", "int"]]},
+    {"name": "Pair", "fields": [["left", "str"], ["word", {"optional": {"type": 0}}]]},
+    {"name": "Many", "fields": [[f"f{index}", "str"] for index in range(50)]},
+]
+
+IR = make_ir(
+    handler("GET", "/hello", give(new(0, lit(1)))),
+    handler("HEAD", "/hello", give(new(0, lit(1)))),
+    route("POST", "/hello", "made", status=201, headers=[["x-extra", "yes"]]),
+    route("GET", "/users/{id}", "user"),
+    route("GET", "/users/me", "never reached"),
+    route("GET", "/caf\u00e9 bar", "decoded"),
+    handler("DELETE", "/hello", give(None), status=204),
+    handler("GET", "/empty", give(None)),
+    route("GET", "/null", None),
+    route("GET", "/big", "x" * 100_000),
+    handler("GET", "/cached", give(None), status=304),
+    route("GET", "/headers", 0, headers=[["X-Version", "1"], ["Content-Type", "text/plain"], ["x-version", "2"]]),
+    handler("GET", "/echo/{text}", give(value(0)), inputs=texts("text")),
+    handler("HEAD", "/echo/{text}", give(value(0)), inputs=texts("text")),
+    handler("GET", "/repeat/{text}", give(new(2, *[value(0)] * 50)), inputs=texts("text")),
+    handler("GET", "/nest/{text}", give(new(1, value(0), new(0, lit(-5)))), inputs=texts("text")),
+    handler(
+        "GET", "/pairs/{a}/{b}",
+        when({"==": [value(0), value(1)]}, give(lit("same"))),
+        when({"!=": [value(0), lit("caf\u00e9")]}, abort(404, 'No "caf\u00e9"')),
+        give(new(1, value(1), lit(None))),
+        status=201, inputs=texts("a", "b"),
+    ),
+    handler(
+        "GET", "/nested/{a}/{b}",
+        when(
+            {"==": [value(0), lit("1")]},
+            when({"!=": [value(1), lit("1")]}, when({"==": [value(1), lit("2")]}, give(lit("inner")))),
+            when({"==": [lit(""), lit("x")]}, give(lit("never"))),
         ),
-        handler(
-            "GET", "/nested/{a}/{b}",
-            when(
-                param("a"), "==", lit("1"),
-                when(param("b"), "!=", lit("1"), when(param("b"), "==", lit("2"), respond(lit('"inner"')))),
-                when(lit(""), "==", lit("x"), respond(lit('"never"'))),
-            ),
-            when(param("b"), "==", lit("3"), respond(lit('"after"'))),
-            respond(lit('"end"')),
+        when(
+            {"not": {"==": [value(1), lit("3")]}},
+            when({"==": [value(1), lit("4")]}, give(lit("four")), otherwise=[give(lit("end"))]),
+            otherwise=[give(lit("after"))],
         ),
-    ],
-}
+        inputs=texts("a", "b"),
+    ),
+    handler(
+        "GET", "/flag",
+        when(value(0), give(lit("on"))),
+        when({"is_none": value(0)}, give(lit("unknown"))),
+        when({"not": value(0)}, give(lit("off")), otherwise=[give(lit("never"))]),
+        inputs=[typed("query", "on", {"optional": "bool"}, default=None)],
+    ),
+    types=TYPES,
+)
 
 GET_HELLO = b"GET /hello HTTP/1.1\r\nHost: a\r\n\r\n"
 
@@ -159,23 +200,23 @@ def client(port):
 def test_constant_response(client):
     status, headers, body = client.request(GET_HELLO)
 
-    assert (status, body) == (200, '{"a": 1}')
+    assert (status, body) == (200, '{"a":1}')
     assert list(headers) == ["content-type", "content-length", "date"]
     assert re.fullmatch(r"\w{3}, \d\d \w{3} \d{4} \d\d:\d\d:\d\d GMT", headers["date"])
     assert abs(parsedate_to_datetime(headers["date"]).timestamp() - time.time()) < 2
 
 
 @pytest.mark.parametrize("method, target, status, body", [
-    ("GET", "/hello?a=/b", 200, '{"a": 1}'),
-    ("GET", "/%68ello", 200, '{"a": 1}'),
-    ("GET", "/caf%C3%A9%20bar", 200, '{"decoded": 1}'),
-    ("GET", "http://host/hello", 200, '{"a": 1}'),
-    ("GET", "/users/me", 200, '{"user": 1}'),
-    ("GET", "/users/a%2Fb", 404, '{"error": "Not Found"}'),
-    ("GET", "/users/", 404, '{"error": "Not Found"}'),
-    ("GET", "/hello/", 404, '{"error": "Not Found"}'),
-    ("PUT", "/hello", 405, '{"error": "Method Not Allowed"}'),
-    ("BREW", "/users/1", 405, '{"error": "Method Not Allowed"}'),
+    ("GET", "/hello?a=/b", 200, '{"a":1}'),
+    ("GET", "/%68ello", 200, '{"a":1}'),
+    ("GET", "/caf%C3%A9%20bar", 200, '"decoded"'),
+    ("GET", "http://host/hello", 200, '{"a":1}'),
+    ("GET", "/users/me", 200, '"user"'),
+    ("GET", "/users/a%2Fb", 404, '{"error":"Not Found"}'),
+    ("GET", "/users/", 404, '{"error":"Not Found"}'),
+    ("GET", "/hello/", 404, '{"error":"Not Found"}'),
+    ("PUT", "/hello", 405, '{"error":"Method Not Allowed"}'),
+    ("BREW", "/users/1", 405, '{"error":"Method Not Allowed"}'),
 ])
 def test_routing(client, method, target, status, body):
     response = client.request(f"{method} {target} HTTP/1.1\r\nHost: a\r\n\r\n".encode())
@@ -184,16 +225,22 @@ def test_routing(client, method, target, status, body):
 
 
 @pytest.mark.parametrize("path, status, body", [
-    ("/pairs/x/x", 200, '"same"'),
-    ("/pairs/%78/x", 200, '"same"'),
-    ("/pairs/%FF/%FE", 200, '"same"'),
-    ("/pairs/x/y", 404, '{"error": "No"}'),
+    ("/pairs/x/x", 201, '"same"'),
+    ("/pairs/%78/x", 201, '"same"'),
+    ("/pairs/%FF/%FE", 201, '"same"'),
+    ("/pairs/x/y", 404, '{"error":"No \\"caf\u00e9\\""}'),
     ("/nested/1/2", 200, '"inner"'),
     ("/nested/1/3", 200, '"after"'),
     ("/nested/1/1", 200, '"end"'),
     ("/nested/2/2", 200, '"end"'),
     ("/nested/2/3", 200, '"after"'),
-    ("/pairs/caf%C3%A9/%22", 201, '{"b": "\\""}'),
+    ("/pairs/caf%C3%A9/%22", 201, '{"left":"\\"","word":null}'),
+    ("/nested/2/4", 200, '"four"'),
+    ("/nest/%C3%A9", 200, '{"left":"\u00e9","word":{"a":-5}}'),
+    ("/flag?on=true", 200, '"on"'),
+    ("/flag?on=false", 200, '"off"'),
+    ("/flag", 200, '"unknown"'),
+    ("/null", 200, "null"),
 ])
 def test_compiled_branches(client, path, status, body):
     response = client.request(f"GET {path} HTTP/1.1\r\nHost: a\r\n\r\n".encode())
@@ -201,7 +248,7 @@ def test_compiled_branches(client, path, status, body):
     assert (response[0], response[2]) == (status, body)
 
 
-def test_params_are_written_like_json_dumps(client):
+def test_text_is_written_like_json_dumps(client):
     generator = random.Random(0)
     pieces = [f"%{byte:02X}" for byte in range(256) if byte != ord("/")]
     pieces += [f"%{byte:02x}" for byte in "\u00e9\u20ac\U0001f600\ufffd".encode()]
@@ -212,19 +259,15 @@ def test_params_are_written_like_json_dumps(client):
         if "/" in unquote(raw):
             continue
         status, _, body = client.request(f"GET /echo/{raw} HTTP/1.1\r\nHost: a\r\n\r\n".encode())
-        assert (status, body) == (200, json.dumps(unquote(raw))), raw
+        assert (status, body) == (200, dump(unquote(raw))), raw
 
 
-def test_written_body_is_left_out_of_head_and_no_content(client):
+def test_written_body_is_left_out_of_head(client):
     client.send(b"HEAD /echo/abc HTTP/1.1\r\nHost: a\r\n\r\n")
     status, headers, _ = client.receive(head_only=True)
     assert (status, headers["content-length"]) == (200, "5")
 
-    status, headers, _ = client.request(b"DELETE /echo/abc HTTP/1.1\r\nHost: a\r\n\r\n")
-    assert status == 204
-    assert "content-length" not in headers
-
-    assert client.request(GET_HELLO)[2] == '{"a": 1}'
+    assert client.request(GET_HELLO)[2] == '{"a":1}'
 
 
 def test_large_written_bodies(client):
@@ -232,15 +275,23 @@ def test_large_written_bodies(client):
     client.send(f"GET /repeat/{raw} HTTP/1.1\r\nHost: a\r\n\r\n".encode() * 3)
 
     for _ in range(3):
-        assert json.loads(client.receive()[2]) == ["\x01" * 5000] * 50 + [0]
+        assert list(json.loads(client.receive()[2]).values()) == ["\x01" * 5000] * 50
 
 
 def test_headers_are_sent_as_given(client):
     client.send(b"GET /headers HTTP/1.0\r\n\r\n")
 
-    assert client.file.read().split(b"\r\n")[1:4] == [
-        b"content-type: application/json", b"X-Version: 1", b"Content-Type: text/plain",
+    assert client.file.read().split(b"\r\n")[1:5] == [
+        b"X-Version: 1", b"Content-Type: text/plain", b"x-version: 2", b"content-length: 1",
     ]
+
+
+def test_only_a_body_has_a_content_type(client):
+    assert client.request(GET_HELLO)[1]["content-type"] == "application/json"
+    assert client.request(GET_HELLO.replace(b"/hello", b"/pairs/x/y"))[1]["content-type"] == "application/json"
+    status, headers, body = client.request(GET_HELLO.replace(b"/hello", b"/empty"))
+    assert (status, headers["content-length"], body) == (200, "0", "")
+    assert "content-type" not in headers
 
 
 def test_pipelining_keeps_order(client):
@@ -248,9 +299,9 @@ def test_pipelining_keeps_order(client):
     client.send((GET_HELLO + post) * 500)
 
     for _ in range(500):
-        assert client.receive()[2] == '{"a": 1}'
+        assert client.receive()[2] == '{"a":1}'
         status, headers, body = client.receive()
-        assert (status, headers["x-extra"], body) == (201, "yes", '{"made": true}')
+        assert (status, headers["x-extra"], body) == (201, "yes", '"made"')
 
 
 def test_partial_reads(client):
@@ -264,7 +315,7 @@ def test_partial_reads(client):
 def test_head_and_no_content_have_no_body(client):
     client.send(GET_HELLO.replace(b"GET", b"HEAD"))
     status, headers, _ = client.receive(head_only=True)
-    assert (status, headers["content-length"]) == (200, "8")
+    assert (status, headers["content-length"]) == (200, "7")
 
     status, headers, _ = client.request(GET_HELLO.replace(b"GET", b"DELETE"))
     assert status == 204
@@ -272,7 +323,7 @@ def test_head_and_no_content_have_no_body(client):
 
     assert client.request(GET_HELLO.replace(b"/hello", b"/cached"))[0] == 304
 
-    assert client.request(GET_HELLO)[2] == '{"a": 1}'
+    assert client.request(GET_HELLO)[2] == '{"a":1}'
 
 
 def test_large_body_is_consumed(client):
@@ -281,7 +332,7 @@ def test_large_body_is_consumed(client):
     client.send(head + body + GET_HELLO)
 
     assert client.receive()[0] == 201
-    assert client.receive()[2] == '{"a": 1}'
+    assert client.receive()[2] == '{"a":1}'
 
 
 def test_expect_continue(client):
@@ -354,11 +405,10 @@ def test_shutdown_finishes_a_started_request():
 
 @pytest.mark.parametrize("ir, message", [
     ("{", "invalid IR"),
-    (json.dumps({"version": 0, "routes": []}), "version"),
-    (json.dumps({"version": 4, "routes": [handler("GET", "/{a}", respond(param("b")))]}), "unknown param"),
-    (json.dumps({"version": 4, "routes": [handler("GET", "/", respond({"input": 0}))]}), "unknown input"),
-    (json.dumps({"version": 4, "routes": [handler("GET", "/")]}), "must end in a return"),
-    (json.dumps({"version": 4, "routes": [route("GET", "/", "\ud800")]}), "invalid IR"),
+    (json.dumps(make_ir() | {"version": 4}), "version"),
+    (json.dumps(make_ir(handler("GET", "/", give(value(0))))), "unknown input"),
+    (json.dumps(make_ir(handler("GET", "/"))), "every path must end"),
+    (json.dumps(make_ir(route("GET", "/", "\ud800"))), "invalid IR"),
 ])
 def test_invalid_ir(ir, message):
     with pytest.raises(ValueError, match=message):
@@ -391,7 +441,7 @@ for stop in (signal.SIGTERM, signal.SIGINT, signal.SIGTERM):
 def test_signal_handlers_are_restored(code):
     setup = f"""
 import os, signal, socket, threading, time, another_engine
-ir = '{{"version": 4, "routes": []}}'
+ir = '{{"version": 5, "types": [], "routes": []}}'
 port = {free_port()}
 taken = socket.create_server(("127.0.0.1", 0))
 before = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)

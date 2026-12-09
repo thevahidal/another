@@ -1,37 +1,32 @@
 use crate::inputs::Found;
 
-/// Writes `text` exactly as Python's `json.dumps` does.
+/// Only escapes what JSON requires, like `json.dumps(text, ensure_ascii=False)`.
 pub fn write_string(output: &mut Vec<u8>, text: &str) {
     output.push(b'"');
     let mut copied = 0;
-    for (index, character) in text.char_indices() {
-        if matches!(character, ' '..='~') && !matches!(character, '"' | '\\') {
+    for (index, byte) in text.bytes().enumerate() {
+        if !matches!(byte, b'"' | b'\\' | ..b' ') {
             continue;
         }
         output.extend_from_slice(&text.as_bytes()[copied..index]);
-        copied = index + character.len_utf8();
-        match character {
-            '"' => output.extend_from_slice(b"\\\""),
-            '\\' => output.extend_from_slice(b"\\\\"),
-            '\n' => output.extend_from_slice(b"\\n"),
-            '\r' => output.extend_from_slice(b"\\r"),
-            '\t' => output.extend_from_slice(b"\\t"),
-            '\x08' => output.extend_from_slice(b"\\b"),
-            '\x0c' => output.extend_from_slice(b"\\f"),
+        copied = index + 1;
+        match byte {
+            b'"' => output.extend_from_slice(b"\\\""),
+            b'\\' => output.extend_from_slice(b"\\\\"),
+            b'\n' => output.extend_from_slice(b"\\n"),
+            b'\r' => output.extend_from_slice(b"\\r"),
+            b'\t' => output.extend_from_slice(b"\\t"),
+            0x08 => output.extend_from_slice(b"\\b"),
+            0x0c => output.extend_from_slice(b"\\f"),
             _ => {
-                for unit in character.encode_utf16(&mut [0; 2]) {
-                    write_unicode_escape(output, *unit);
-                }
+                let digit = |value: u8| b"0123456789abcdef"[value as usize];
+                output.extend_from_slice(b"\\u00");
+                output.extend_from_slice(&[digit(byte >> 4), digit(byte & 15)]);
             }
         }
     }
     output.extend_from_slice(&text.as_bytes()[copied..]);
     output.push(b'"');
-}
-
-fn write_unicode_escape(output: &mut Vec<u8>, unit: u16) {
-    let digit = |shift: u16| b"0123456789abcdef"[(unit >> shift & 15) as usize];
-    output.extend_from_slice(&[b'\\', b'u', digit(12), digit(8), digit(4), digit(0)]);
 }
 
 /// Python refuses to read longer integers.
@@ -301,15 +296,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn escapes_like_json_dumps() {
+    fn escapes_only_what_json_requires() {
         let cases = [
             ("", r#""""#),
             ("plain ~", r#""plain ~""#),
             ("a\"b\\c/", r#""a\"b\\c/""#),
             ("\n\r\t\u{8}\u{c}", r#""\n\r\t\b\f""#),
-            ("\0\u{1f}\u{7f}", r#""\u0000\u001f\u007f""#),
-            ("caf\u{e9}!", r#""caf\u00e9!""#),
-            ("\u{fffd}\u{1f600}", r#""\ufffd\ud83d\ude00""#),
+            ("\0\u{1f}\u{7f}", "\"\\u0000\\u001f\u{7f}\""),
+            ("caf\u{e9}!", "\"caf\u{e9}!\""),
+            ("\u{2028}\u{1f600}", "\"\u{2028}\u{1f600}\""),
         ];
         for (text, expected) in cases {
             let mut output = Vec::new();

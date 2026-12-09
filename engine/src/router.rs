@@ -2,8 +2,7 @@ use memchr::memchr;
 use rustc_hash::FxHashMap;
 
 use crate::http::Method;
-use crate::inputs::{MAX_PARAMS, Scalars};
-use crate::scalar::Scalar;
+use crate::inputs::{MAX_PARAMS, Params};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Match {
@@ -51,9 +50,9 @@ impl Router {
     }
 
     /// Writes the path params of the route that was found.
-    pub fn capture<'a>(&self, route: usize, path: &'a str, scalars: &mut Scalars<'a>) {
+    pub fn capture<'a>(&self, route: usize, path: &'a str, params: &mut Params<'a>) {
         let (_, pattern) = &self.routes[route];
-        pattern.matches(path, |index, value| scalars[index] = Scalar::Text(value));
+        pattern.matches(path, |index, value| params[index] = value);
     }
 
     fn scan(&self, method: Method, path: &str) -> Match {
