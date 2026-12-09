@@ -89,6 +89,15 @@ def delete_post(id: int) -> None:
         raise NotFound("No such post")
 ```
 
+Point the engine at your database with an environment variable, then start the server:
+
+```bash
+export DATABASE_URL=postgres://user:password@localhost:5432/blog
+python -m another run main:app
+```
+
+Without `DATABASE_URL` an app with queries refuses to start. `DATABASE_POOL` sets the connections per worker (default 2). There is no setting in code yet.
+
 A model is a class for a table, and each call on it compiles to SQL. For joins and anything else a model can't say, write the SQL yourself with `one`, `maybe`, `many` and `execute` from `another.db`; they take [t-strings](https://docs.python.org/3.14/library/string.templatelib.html), so `{id}` is always a parameter and never text in the SQL. At startup each query is prepared and its columns are checked against the dataclass. A missing author is a 404, and a handler that writes is one transaction. See [Models](https://thevahidal.github.io/another/guides/models/) and the [Postgres connector](https://thevahidal.github.io/another/connectors/postgres/).
 
 ## Before you use it
