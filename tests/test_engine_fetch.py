@@ -180,7 +180,6 @@ def test_rows_that_do_not_fit_stop_startup(url, monkeypatch, row, sql, message):
 DEPENDENT_SCHEMA = """
 CREATE TABLE people (id int PRIMARY KEY, name text NOT NULL, friend int);
 INSERT INTO people VALUES (1, 'Ada', 2), (2, 'Bo', 3), (3, 'Cy', NULL);
-CREATE SEQUENCE counter;
 """
 PERSON = {"name": "Person", "fields": [["id", "int"], ["name", "str"], ["friend", {"optional": "int"}]]}
 PAIR = {"name": "Pair", "fields": [["person", {"type": 0}], ["friend", {"optional": {"type": 0}}]]}
@@ -204,6 +203,8 @@ def one(number, what):
 
 
 PERSON_BY_ID = "SELECT * FROM people WHERE id = $1"
+# Read-only transactions allow settings, which last for the connection.
+COUNT = "SELECT set_config('test.count', (coalesce(current_setting('test.count', true), '0')::int + 1)::text, false)::int AS n"
 FRIEND = {"field": [local(0), 2]}
 DEPENDENT_ROUTES = [
     reader(
@@ -237,10 +238,10 @@ DEPENDENT_ROUTES = [
         "/count/{flag}",
         when(
             {"==": [value(0), lit("yes")]},
-            {"fetch": [query(0, "SELECT nextval('counter') AS n", row="int")]},
+            {"fetch": [query(0, COUNT, row="int")]},
             give(local(0)),
         ),
-        {"fetch": [query(1, "SELECT last_value AS n FROM counter", row="int")]},
+        {"fetch": [query(1, "SELECT coalesce(current_setting('test.count', true), '0')::int AS n", row="int")]},
         give(local(1)),
         inputs=[typed("path", "flag", "str")], locals=2,
     ),
@@ -348,7 +349,7 @@ def test_missing_needs_an_error_status(dependent_url, monkeypatch):
 
 
 def test_a_query_runs_only_when_reached(dependent_url, monkeypatch):
-    engine = dependent_engine(dependent_url, monkeypatch)
+    engine = dependent_engine(dependent_url, monkeypatch, pool=1)
     try:
         counted = ask(engine, "/count/yes")
         assert ask(engine, "/count/no") == counted

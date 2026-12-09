@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bumpalo::Bump;
+use futures_util::future::join;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{StreamExt, TryStreamExt};
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -48,13 +49,27 @@ pub struct Query {
 
 /// What each row becomes.
 pub enum Row {
+    /// No columns are read.
+    Count,
     /// The only column.
     Scalar(Kind, bool),
     Object(&'static Dataclass),
 }
 
 impl Row {
-    pub fn new(row: &ir::Type, types: &[Dataclass]) -> Result<Self, String> {
+    pub fn for_fetch(fetch: &ir::Fetch, method: &str, types: &[Dataclass]) -> Result<Self, String> {
+        match (fetch.mode, &fetch.row) {
+            (Mode::Execute, _) if matches!(method, "GET" | "HEAD") => {
+                Err("execute in a GET handler".to_string())
+            }
+            (Mode::Execute, None) => Ok(Row::Count),
+            (Mode::Execute, Some(_)) => Err("execute has no row".to_string()),
+            (_, Some(row)) => Row::new(row, types),
+            (_, None) => Err("missing row".to_string()),
+        }
+    }
+
+    fn new(row: &ir::Type, types: &[Dataclass]) -> Result<Self, String> {
         if let Some((kind, nullable)) = row.scalar() {
             return Ok(Row::Scalar(kind, nullable));
         }
@@ -78,6 +93,7 @@ impl Row {
     /// The column name, kind and nullability of each value in a row.
     fn fields(&self) -> Vec<(&str, Kind, bool)> {
         match self {
+            Row::Count => Vec::new(),
             Row::Scalar(kind, nullable) => vec![("", *kind, *nullable)],
             Row::Object(dataclass) => dataclass
                 .fields
@@ -103,6 +119,8 @@ impl Row {
 pub struct Rows {
     rows: Vec<tokio_postgres::Row>,
     prepared: Rc<Prepared>,
+    /// For `execute`.
+    changed: u64,
 }
 
 impl Query {
@@ -112,6 +130,7 @@ impl Query {
             (Mode::Maybe, []) => Ok(Data::Null),
             (Mode::Maybe, [row]) => self.read_row(row, &rows.prepared, arena),
             (Mode::Maybe, _) => Err("more than one row".to_string()),
+            (Mode::Execute, _) => Ok(Data::Int(rows.changed as i64)),
             (Mode::Many, all) => {
                 let mut values = bumpalo::collections::Vec::with_capacity_in(all.len(), arena);
                 for row in all {
@@ -277,6 +296,7 @@ impl Pool {
                 pool: self,
                 connection: Some(connection),
                 _permit: permit,
+                state: Transaction::None,
             }),
             None => None,
         };
@@ -325,9 +345,31 @@ pub struct Lease<'a> {
     /// `None` after Postgres stopped answering, or while a query runs.
     connection: Option<Connection>,
     _permit: SemaphorePermit<'a>,
+    state: Transaction,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Transaction {
+    None,
+    /// `BEGIN` goes with the next queries.
+    Starting,
+    Started,
+    /// The handler must run again from the start, after a rollback.
+    Stale,
 }
 
 impl Lease<'_> {
+    /// Makes the queries from now on one transaction, until `end`.
+    pub fn begin(&mut self) {
+        if self.state == Transaction::None {
+            self.state = Transaction::Starting;
+        }
+    }
+
+    pub fn is_stale(&self) -> bool {
+        self.state == Transaction::Stale
+    }
+
     /// Sends the queries together, each with its own `args` in order. The error of a
     /// query is its response, logged already. The error of all is for the whole group.
     pub async fn run(
@@ -345,30 +387,21 @@ impl Lease<'_> {
                 own
             })
             .collect();
-        let is_valid: Vec<bool> = queries
-            .iter()
-            .zip(&args)
-            .map(|(query, args)| {
-                let mut args = args.iter().zip(&query.types);
-                args.all(|(argument, expected)| argument.converts_to(expected))
-            })
-            .collect();
 
         // Taken while the queries run, so that it is dropped if the request is.
         let mut connection = self.connection.take().ok_or_else(|| Response::error(500))?;
-        let work = execute(&mut connection, queries, &args, &is_valid);
+        let begin = self.state == Transaction::Starting;
+        if begin {
+            self.state = Transaction::Started;
+        }
+        let work = execute(&mut connection, queries, &args, begin, self.state);
         match timeout_at(deadline, work).await {
-            Ok(Ok(rows)) => {
+            Ok(Ok((outcomes, is_stale))) => {
                 self.connection = Some(connection);
-                let outcomes = rows
-                    .into_iter()
-                    .zip(is_valid)
-                    .map(|(rows, is_valid)| match rows {
-                        Some(rows) => Ok(rows),
-                        None if !is_valid => Err(Response::error_message(422, "Invalid parameter")),
-                        None => Err(Response::error(500)),
-                    });
-                Ok(outcomes.collect())
+                if is_stale {
+                    self.state = Transaction::Stale;
+                }
+                Ok(outcomes)
             }
             _ => {
                 log(&queries[0].place, "Postgres did not answer in time");
@@ -376,69 +409,159 @@ impl Lease<'_> {
             }
         }
     }
+
+    /// Commits or rolls back the transaction, if there is one. A failed commit
+    /// is the response instead.
+    pub async fn end(
+        &mut self,
+        commit: bool,
+        place: &str,
+        deadline: Instant,
+    ) -> Result<(), Response> {
+        if self.state == Transaction::None {
+            return Ok(());
+        }
+        let sql = if commit { "COMMIT" } else { "ROLLBACK" };
+        let connection = self.connection.take().ok_or_else(|| Response::error(500))?;
+        let ended = timeout_at(deadline, connection.client.batch_execute(sql)).await;
+        // Without an answer, nobody knows if it was saved, so the connection is closed.
+        let Ok(ended) = ended else {
+            log(place, "Postgres did not answer in time");
+            return Err(Response::error(500));
+        };
+        // A failed commit rolls back, so the transaction has ended either way.
+        let outcome = ended.map_err(|error| failure(place, &connection, &error));
+        if !connection.is_closed() {
+            self.connection = Some(connection);
+            self.state = Transaction::None;
+        }
+        if commit { outcome } else { Ok(()) }
+    }
 }
 
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
-        if let Some(connection) = self.connection.take() {
+        // A connection in a transaction is closed, which rolls it back.
+        if let Some(connection) = self.connection.take()
+            && self.state == Transaction::None
+        {
             self.pool.idle.borrow_mut().push(connection);
         }
     }
 }
 
 /// Sends the valid queries before waiting, or returns `Elapsed` when Postgres stopped
-/// answering. `None` is a query that was not sent or failed.
+/// answering. Also says whether a changed table needs the handler to run again.
 async fn execute(
     connection: &mut Connection,
     queries: &[Query],
     args: &[&[Data<'_>]],
-    is_valid: &[bool],
-) -> Result<Vec<Option<Rows>>, Elapsed> {
-    let mut rows: Vec<_> = queries.iter().map(|_| None).collect();
-    let mut is_prepared = Vec::new();
-    for (query, &is_valid) in queries.iter().zip(is_valid) {
-        let mut is_ready = is_valid;
-        if is_valid && let Err(error) = timeout(ANSWER_TIMEOUT, connection.prepare(query)).await? {
-            log(&query.place, &error);
-            is_ready = false;
+    begin: bool,
+    state: Transaction,
+) -> Result<(Vec<Result<Rows, Response>>, bool), Elapsed> {
+    let mut outcomes = Vec::new();
+    let mut is_ready = Vec::new();
+    let shared = &*connection;
+    // Sent first, while the rest is prepared.
+    let begin = async {
+        if begin {
+            let began = shared.client.batch_execute("BEGIN READ WRITE").await;
+            began.map_err(|error| shared.failed(&error)).err()
+        } else {
+            None
         }
-        is_prepared.push(is_ready);
+    };
+    let prepare = async {
+        let mut prepared = Vec::new();
+        for (query, args) in queries.iter().zip(args) {
+            let is_valid = args
+                .iter()
+                .zip(&query.types)
+                .all(|(argument, expected)| argument.converts_to(expected));
+            prepared.push((is_valid, shared.prepare(query).await));
+        }
+        prepared
+    };
+    let (began, prepared) = timeout(ANSWER_TIMEOUT, join(begin, prepare)).await?;
+    for (query, (is_valid, prepared)) in queries.iter().zip(prepared) {
+        outcomes.push(Err(match (&began, is_valid, prepared) {
+            (Some(problem), ..) => {
+                log(&query.place, problem);
+                Response::error(500)
+            }
+            (_, false, _) => Response::error_message(422, "Invalid parameter"),
+            (_, _, Err(problem)) => {
+                log(&query.place, &problem);
+                Response::error(500)
+            }
+            (_, true, Ok(())) => {
+                is_ready.push(outcomes.len());
+                Response::error(500)
+            }
+        }));
     }
 
-    let shared = &*connection;
     let mut running = FuturesUnordered::new();
-    for (index, (query, args)) in queries.iter().zip(args).enumerate() {
-        if is_prepared[index] {
-            running.push(async move { (index, shared.run(query, args).await) });
-        }
+    for &index in &is_ready {
+        let (query, args) = (&queries[index], args[index]);
+        running.push(async move { (index, shared.run(query, args).await) });
     }
 
     // Queries wait for the ones before them, so the limit restarts after each one.
     let mut stale = Vec::new();
     while let Some((index, outcome)) = timeout(ANSWER_TIMEOUT, running.next()).await? {
         match outcome {
-            Ok(result) => rows[index] = Some(result),
+            Ok(rows) => outcomes[index] = Ok(rows),
             Err(error) if is_stale(&error) => stale.push(index),
-            Err(error) => log(&queries[index].place, &shared.failed(&error)),
+            Err(error) => outcomes[index] = Err(failure(&queries[index].place, shared, &error)),
         }
     }
     drop(running);
 
-    // A migration changed a table, so the query is checked and run once more.
+    // A migration changed a table, so the query is checked again.
+    for &index in &stale {
+        connection.prepared.borrow_mut()[queries[index].id] = None;
+    }
+    // A transaction has failed, so the whole handler runs again. Otherwise only the query.
+    if state != Transaction::None {
+        return Ok((outcomes, !stale.is_empty()));
+    }
     for index in stale {
         let query = &queries[index];
-        connection.prepared[query.id] = None;
         let retry = async {
-            connection.prepare(query).await?;
+            if let Err(problem) = connection.prepare(query).await {
+                log(&query.place, &problem);
+                return Err(Response::error(500));
+            }
             let result = connection.run(query, args[index]).await;
-            result.map_err(|error| connection.failed(&error))
+            result.map_err(|error| failure(&query.place, connection, &error))
         };
-        match timeout(ANSWER_TIMEOUT, retry).await? {
-            Ok(result) => rows[index] = Some(result),
-            Err(problem) => log(&query.place, &problem),
+        outcomes[index] = timeout(ANSWER_TIMEOUT, retry).await?;
+    }
+    Ok((outcomes, false))
+}
+
+/// The response for a failed query. Only an unexpected failure is logged.
+fn failure(place: &str, connection: &Connection, error: &tokio_postgres::Error) -> Response {
+    let code = error.code().cloned();
+    match code {
+        Some(
+            SqlState::UNIQUE_VIOLATION
+            | SqlState::FOREIGN_KEY_VIOLATION
+            | SqlState::EXCLUSION_VIOLATION,
+        ) => Response::error(409),
+        Some(
+            SqlState::NOT_NULL_VIOLATION
+            | SqlState::CHECK_VIOLATION
+            | SqlState::STRING_DATA_RIGHT_TRUNCATION,
+        ) => Response::error_message(422, "Invalid input"),
+        // An earlier query of the transaction failed, and that one decides.
+        Some(SqlState::IN_FAILED_SQL_TRANSACTION) => Response::error(500),
+        _ => {
+            log(place, &connection.failed(error));
+            Response::error(500)
         }
     }
-    Ok(rows)
 }
 
 fn is_stale(error: &tokio_postgres::Error) -> bool {
@@ -456,7 +579,7 @@ struct Connection {
     /// Postgres reports a fatal error before it closes the socket.
     ended: Cell<bool>,
     /// By query id, prepared on first use.
-    prepared: Vec<Option<Rc<Prepared>>>,
+    prepared: RefCell<Vec<Option<Rc<Prepared>>>>,
 }
 
 impl Connection {
@@ -468,9 +591,13 @@ impl Connection {
                 let _ = connection.await;
             }),
             ended: Cell::new(false),
-            prepared: (0..query_count).map(|_| None).collect(),
+            prepared: RefCell::new(vec![None; query_count]),
         };
-        let setup = format!("SET statement_timeout = {}", QUERY_TIMEOUT.as_millis());
+        // Handlers that write start a transaction that allows it.
+        let setup = format!(
+            "SET statement_timeout = {}; SET default_transaction_read_only = on",
+            QUERY_TIMEOUT.as_millis()
+        );
         connection.client.batch_execute(&setup).await?;
         Ok(connection)
     }
@@ -488,19 +615,36 @@ impl Connection {
         describe(error)
     }
 
-    async fn prepare(&mut self, query: &Query) -> Result<(), String> {
-        if self.prepared[query.id].is_none() {
-            self.prepared[query.id] = Some(Rc::new(Prepared::new(self, query).await?));
+    async fn prepare(&self, query: &Query) -> Result<(), String> {
+        if self.prepared.borrow()[query.id].is_none() {
+            let prepared = Rc::new(Prepared::new(self, query).await?);
+            self.prepared.borrow_mut()[query.id] = Some(prepared);
         }
         Ok(())
     }
 
     async fn run(&self, query: &Query, args: &[Data<'_>]) -> Result<Rows, tokio_postgres::Error> {
-        let prepared = Rc::clone(self.prepared[query.id].as_ref().expect("prepared before"));
+        let prepared = self.prepared.borrow()[query.id]
+            .clone()
+            .expect("prepared before");
         let args = args.iter().copied();
-        let rows = self.client.query_raw(&prepared.statement, args).await?;
-        let rows = rows.try_collect().await?;
-        Ok(Rows { rows, prepared })
+        let statement = &prepared.statement;
+        let (rows, changed) = match query.mode {
+            Mode::Execute => (Vec::new(), self.client.execute_raw(statement, args).await?),
+            _ => (
+                self.client
+                    .query_raw(statement, args)
+                    .await?
+                    .try_collect()
+                    .await?,
+                0,
+            ),
+        };
+        Ok(Rows {
+            rows,
+            prepared,
+            changed,
+        })
     }
 
     /// Declares the type of each argument that Postgres cannot infer.

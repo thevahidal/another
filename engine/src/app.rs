@@ -33,6 +33,8 @@ pub struct Route {
     pub queries: Range<usize>,
     /// In `queries`.
     pub groups: Vec<Range<usize>>,
+    /// Its queries are one transaction that can write.
+    pub writes: bool,
     pub reads_body: bool,
 }
 
@@ -98,6 +100,7 @@ struct RouteParts {
     locals: usize,
     queries: Range<usize>,
     groups: Vec<Range<usize>>,
+    writes: bool,
 }
 
 impl Builder {
@@ -122,7 +125,7 @@ impl Builder {
         for group in groups {
             let start = self.queries.len() - first;
             for fetch in group {
-                let checked = Row::new(&fetch.row, types).and_then(|row| {
+                let checked = Row::for_fetch(&fetch, &route.method, types).and_then(|row| {
                     let missing = match &fetch.missing {
                         Some(missing) if !(400..600).contains(&missing.status) => {
                             return Err(format!("missing with status {}", missing.status));
@@ -154,6 +157,7 @@ impl Builder {
             locals: route.locals,
             queries: first..self.queries.len(),
             groups: group_ranges,
+            writes: !matches!(method, Method::Get | Method::Head),
         });
         Ok(())
     }
@@ -192,6 +196,7 @@ impl Builder {
                 locals: parts.locals,
                 queries: parts.queries,
                 groups: parts.groups,
+                writes: parts.writes,
             })
             .collect();
         Ok(App {

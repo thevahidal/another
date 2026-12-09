@@ -102,13 +102,16 @@ pub enum Mode {
     /// The row, or null without one.
     Maybe,
     Many,
+    /// The number of changed rows.
+    Execute,
 }
 
 #[derive(Clone, Deserialize)]
 pub struct Fetch {
     pub local: usize,
     pub mode: Mode,
-    pub row: Type,
+    /// Missing for `execute`.
+    pub row: Option<Type>,
     pub sql: String,
     pub args: Vec<TypedArgument>,
     /// The file and line.
