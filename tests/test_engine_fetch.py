@@ -171,7 +171,7 @@ def test_rows_that_do_not_fit_stop_startup(url, monkeypatch, row, sql, message):
     monkeypatch.setenv("DATABASE_URL", url)
     ir = make_ir(reader("/x", fetch("maybe", row, sql), give(LOCAL)), types=[*TYPES, OTHER])
 
-    with pytest.raises(ValueError, match=f"/app.py:9: {message}"):
+    with pytest.raises(ValueError, match=f"/app.py:9: {message}$"):
         another_engine.Engine(json.dumps(ir))
 
 

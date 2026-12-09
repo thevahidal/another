@@ -230,7 +230,11 @@ async fn check_all(queries: &mut [Query]) -> Result<Settings, String> {
     for query in queries {
         check_query(&connection, query)
             .await
-            .map_err(|error| format!("{}: {error} in {:?}", query.place, query.sql))?;
+            .map_err(|error| match query.row {
+                // Without a file and line, the SQL says which query it is.
+                Row::Json => format!("{}: {error} in {:?}", query.place, query.sql),
+                _ => format!("{}: {error}", query.place),
+            })?;
     }
     Ok(settings)
 }
