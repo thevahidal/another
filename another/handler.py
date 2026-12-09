@@ -3,7 +3,7 @@ from dataclasses import is_dataclass, replace
 from http import HTTPStatus
 from types import NoneType
 
-from .expressions import ExpressionCompiler, Scope, Types, Value
+from .expressions import ExpressionCompiler, Scope, Types, Value, can_join
 from .language import abort, many, maybe, one
 from .source import find_function, find_global, statements
 from .sql import skip_quoted
@@ -19,7 +19,8 @@ class HandlerCompiler(ExpressionCompiler):
         super().__init__(route, types)
         self.route = route
         self.returns = route.returns
-        # The number and type of each name.
+        self.local_count = 0
+        # The local and type of each name.
         self.locals = {}
         self.in_branch = False
 
@@ -34,7 +35,7 @@ class HandlerCompiler(ExpressionCompiler):
             "status": self.route.status,
             "headers": self.route.headers,
             "inputs": [self.types.input(item) for item in self.route.inputs.items],
-            "locals": len(self.locals),
+            "locals": self.local_count,
             "code": code,
         }
 
@@ -72,10 +73,17 @@ class HandlerCompiler(ExpressionCompiler):
 
     def assign(self, node, name: str, value: Value) -> list:
         # Both branches of an `if` use the same local.
-        number, hint = self.locals.get(name, (len(self.locals), value.type))
+        number, hint = self.locals.get(name, (None, value.type))
+        if number is None or not can_join(hint, value.type):
+            # Otherwise the earlier value was in a branch that has ended.
+            number, hint = self.new_local(), value.type
         self.name_value(node, name, Value({"local": number}, value.type))
         self.locals[name] = number, self.join(node, hint, value.type)
         return [{"let": {"local": number, "value": value.ir}}]
+
+    def new_local(self) -> int:
+        self.local_count += 1
+        return self.local_count - 1
 
     def name_value(self, node, name: str, value: Value) -> None:
         if name in self.scope.names:
@@ -110,8 +118,7 @@ class HandlerCompiler(ExpressionCompiler):
             raise self.error(call, str(e)) from None
         sql, args = self.sql(arguments["query"])
 
-        number = len(self.locals)
-        self.locals[node] = number, row
+        number = self.new_local()
         local = {"local": number}
         fetch = {
             "local": number, "mode": "many" if function is many else "maybe", "row": self.types.type(row),
