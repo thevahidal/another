@@ -140,30 +140,50 @@ mod tests {
     fn length_counts_characters_and_items() {
         let check = checker(r#"{"min_length": 1, "max_length": 3}"#);
         assert!(check.check(&Data::Text("éé")).is_ok());
-        assert_eq!(check.check(&Data::Text("")), Err("length must be 1 to 3".to_string()));
-        assert_eq!(check.check(&Data::Text("abcd")), Err("length must be 1 to 3".to_string()));
+        assert_eq!(
+            check.check(&Data::Text("")),
+            Err("length must be 1 to 3".to_string())
+        );
+        assert_eq!(
+            check.check(&Data::Text("abcd")),
+            Err("length must be 1 to 3".to_string())
+        );
         let items = [Data::Null; 4];
-        assert_eq!(check.check(&Data::List(&items)), Err("must have 1 to 3 items".to_string()));
+        assert_eq!(
+            check.check(&Data::List(&items)),
+            Err("must have 1 to 3 items".to_string())
+        );
     }
 
     #[test]
     fn range_mixes_ints_and_floats() {
         let check = checker(r#"{"min": 1, "max": 2.5}"#);
         assert!(check.check(&Data::Int(2)).is_ok());
-        assert_eq!(check.check(&Data::Int(0)), Err("must be at least 1".to_string()));
-        assert_eq!(check.check(&Data::Float(2.6)), Err("must be at most 2.5".to_string()));
+        assert_eq!(
+            check.check(&Data::Int(0)),
+            Err("must be at least 1".to_string())
+        );
+        assert_eq!(
+            check.check(&Data::Float(2.6)),
+            Err("must be at most 2.5".to_string())
+        );
         assert!(check.check(&Data::Null).is_ok());
     }
 
     #[test]
     fn pattern_and_email() {
         let check = checker(r#"{"pattern": "^[a-z]+$", "email": true}"#);
-        assert_eq!(check.check(&Data::Text("A@b.co")), Err("must match ^[a-z]+$".to_string()));
+        assert_eq!(
+            check.check(&Data::Text("A@b.co")),
+            Err("must match ^[a-z]+$".to_string())
+        );
         let email = checker(r#"{"email": true}"#);
         for good in ["a@b.co", "a.b+c@sub.example.org"] {
             assert!(email.check(&Data::Text(good)).is_ok(), "{good}");
         }
-        for bad in ["", "a", "a@b", "@b.co", "a b@c.de", "a@@b.co", "a@-b.co", "a@b..co"] {
+        for bad in [
+            "", "a", "a@b", "@b.co", "a b@c.de", "a@@b.co", "a@-b.co", "a@b..co",
+        ] {
             assert!(email.check(&Data::Text(bad)).is_err(), "{bad}");
         }
     }

@@ -200,7 +200,7 @@ impl Builder {
                 name: parts.name,
                 handler,
                 reads_body: parts.inputs.iter().any(Input::reads_body),
-            reads_headers: parts.inputs.iter().any(Input::reads_headers),
+                reads_headers: parts.inputs.iter().any(Input::reads_headers),
                 inputs: parts.inputs,
                 locals: parts.locals,
                 queries: parts.queries,

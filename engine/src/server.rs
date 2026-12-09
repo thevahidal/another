@@ -11,13 +11,7 @@ use crate::app::App;
 use crate::worker::{Job, Worker, local_runtime};
 
 /// Serves until `stop` is notified.
-pub fn run(
-    app: App,
-    host: &str,
-    port: u16,
-    workers: usize,
-    stop: Arc<Notify>,
-) -> io::Result<()> {
+pub fn run(app: App, host: &str, port: u16, workers: usize, stop: Arc<Notify>) -> io::Result<()> {
     let count = match workers {
         0 => thread::available_parallelism()?.get(),
         count => count,

@@ -57,11 +57,8 @@ impl Shape {
                     .get(*index)
                     .ok_or_else(|| format!("unknown type {index}"))?;
                 let mut fields = Vec::new();
-                for (index, ((name, kind), default)) in dataclass
-                    .fields
-                    .iter()
-                    .zip(&dataclass.defaults)
-                    .enumerate()
+                for (index, ((name, kind), default)) in
+                    dataclass.fields.iter().zip(&dataclass.defaults).enumerate()
                 {
                     let mut shape = Shape::new(kind, types, depth + 1)?;
                     if let Some(check) = &dataclass.checks[index] {
@@ -186,7 +183,10 @@ impl Input {
         if let (Some(default), Some(checker)) = (&input.default, &input.checker)
             && let Err(problem) = checker.check(&default.scalar())
         {
-            return Err(format!("the default of {:?} is invalid: {problem}", input.name));
+            return Err(format!(
+                "the default of {:?} is invalid: {problem}",
+                input.name
+            ));
         }
         Ok(input)
     }
@@ -208,7 +208,10 @@ impl Input {
     }
 
     pub fn reads_headers(&self) -> bool {
-        matches!(self.source, Source::Header | Source::Cookie | Source::Bearer)
+        matches!(
+            self.source,
+            Source::Header | Source::Cookie | Source::Bearer
+        )
     }
 
     fn error(&self, problem: &str) -> Response {
@@ -309,7 +312,9 @@ pub fn read<'a>(
             .and_then(|scalar| input.read(scalar))
             .ok_or_else(|| input.error(&expected()))?;
         if let Some(checker) = &input.checker {
-            checker.check(value).map_err(|problem| input.error(&problem))?;
+            checker
+                .check(value)
+                .map_err(|problem| input.error(&problem))?;
         }
     }
     Ok(())
@@ -395,7 +400,12 @@ fn cookie<'a>(header: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
     header.split(|&byte| byte == b';').find_map(|pair| {
         let pair = pair.trim_ascii();
         let value = pair.strip_prefix(name)?.strip_prefix(b"=")?;
-        Some(value.strip_prefix(b"\"").and_then(|value| value.strip_suffix(b"\"")).unwrap_or(value))
+        Some(
+            value
+                .strip_prefix(b"\"")
+                .and_then(|value| value.strip_suffix(b"\""))
+                .unwrap_or(value),
+        )
     })
 }
 
