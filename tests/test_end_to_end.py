@@ -205,7 +205,7 @@ def test_blog_nested_input(blog_port, database):
         assert client.post("/posts", json_body={**post, "comments": []}).json()["comments"] == 0
 
 
-def test_deferred_constraints_stay_immediate_in_tests(database):
+def test_deferred_constraints_stay_deferred_in_tests(database):
     database.sql("""
         create table tags (id int, name text, unique (id) deferrable initially deferred);
         insert into tags values (1, 'a');
@@ -214,9 +214,9 @@ def test_deferred_constraints_stay_immediate_in_tests(database):
 
     with TestClient(deferred_app.app, database=database.url) as client:
         assert client.put("/tags/1", query={"name": "b"}).status_code == 204
-        assert client.put("/tags/1", query={"name": "c"}).status_code == 409
+        assert client.put("/tags/1", query={"name": "c"}).status_code == 204
 
-    # In production both pass, because the check waits for each commit.
+    # Same as production, where the check waits for each commit.
     with run_app("deferred_app:app", TESTS, database) as port:
         for name in "bc":
             with Client(port) as client:

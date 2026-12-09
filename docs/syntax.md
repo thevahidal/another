@@ -245,8 +245,8 @@ transaction becomes a savepoint. That makes a few things different from producti
 
 - Sequences are not rolled back, so ids differ from run to run. Use the id from a response, never `1`.
 - `now()` is the same for the whole `with`, so two rows created in it have the same time.
-- Nothing is really committed. Deferred constraints are checked with `set constraints all immediate` at the end of each
-  handler, and stay immediate for the rest of the `with`. A later handler that relies on deferring fails there.
+- Nothing is really committed. Deferred constraints are checked at the end of each handler inside a savepoint that is then
+  rolled back, so they stay deferred for the next handler, as in production.
 - Other connections do not see the writes, and deadlocks and races cannot be tested.
 
 `database` is only needed if the app has queries. A breakpoint inside a handler is never hit, and calling `profile(1)`
