@@ -6,7 +6,7 @@ serves every request without running Python. See `docs/engine-contract.md`.
 
 ## Build
 
-From the repository root, with Rust and uv installed:
+From the repository root, with Rust, uv and Python 3.14 installed:
 
 ```bash
 uv run uvx maturin develop --uv --release -m engine/Cargo.toml
@@ -42,6 +42,20 @@ nested as deeply as fits in the body, and an integer may have 4300 digits, as in
 `Transfer-Encoding` is rejected with 501.
 
 `serve` must be called from the main thread, because it handles SIGINT and SIGTERM until it returns.
+
+## In the same process
+
+`Engine` answers requests from Python without a port, through the same HTTP code.
+
+```python
+engine = another_engine.Engine(ir)
+engine.submit(b"GET /hello HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n", future.set_result)
+engine.close()
+```
+
+`submit` returns at once. The function it is given is called once, in the engine's thread, with the bytes of the
+response. They are empty if the request was incomplete, or if `close` gave up on it after 5 s.
+Create the engine after any fork, because its thread does not survive one.
 
 ## Database
 
