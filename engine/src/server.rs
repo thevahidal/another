@@ -3,29 +3,20 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use tokio::io::AsyncReadExt;
-use tokio::net::{TcpListener, UnixStream};
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tokio::time::sleep;
 
 use crate::app::App;
 use crate::worker::{Job, Worker, local_runtime};
 
-const SIGINT: u8 = 2;
-const SIGTERM: u8 = 15;
-
-/// Serves until SIGINT or SIGTERM arrives on `signals`.
-pub fn run(
-    app: App,
-    host: &str,
-    port: u16,
-    workers: usize,
-    signals: std::os::unix::net::UnixStream,
-) -> io::Result<()> {
+/// Serves until `stop` is notified.
+pub fn run(app: App, host: &str, port: u16, workers: usize, stop: Arc<Notify>) -> io::Result<()> {
     let count = match workers {
         0 => thread::available_parallelism()?.get(),
         count => count,
     };
-    let accepting = accept(Arc::new(app), host, port, count, signals);
+    let accepting = accept(Arc::new(app), host, port, count, stop);
     for thread in local_runtime()?.block_on(accepting)? {
         let _ = thread.join();
     }
@@ -38,9 +29,8 @@ async fn accept(
     host: &str,
     port: u16,
     count: usize,
-    signals: std::os::unix::net::UnixStream,
+    stop: Arc<Notify>,
 ) -> io::Result<Vec<JoinHandle<()>>> {
-    let mut signals = UnixStream::from_std(signals)?;
     let listener = TcpListener::bind((host, port)).await?;
     let workers = (0..count)
         .map(|_| Worker::start(app.clone()))
@@ -49,10 +39,7 @@ async fn accept(
     loop {
         let accepted = tokio::select! {
             accepted = listener.accept() => accepted.and_then(|(stream, _)| stream.into_std()),
-            signal = signals.read_u8() => match signal? {
-                SIGINT | SIGTERM => break,
-                _ => continue,
-            },
+            () = stop.notified() => break,
         };
         match accepted {
             Ok(stream) => workers

@@ -1,6 +1,7 @@
 import dataclasses
 import inspect
 import math
+import re
 import typing
 from dataclasses import MISSING, dataclass
 from datetime import date, datetime
@@ -8,6 +9,8 @@ from decimal import Decimal
 from functools import lru_cache
 from types import NoneType, UnionType
 from uuid import UUID
+
+from .validate import Email, Length, Pattern, Range
 
 SCALARS = (str, int, bool, float, Decimal, date, datetime, UUID)
 NAMES = {Decimal: "decimal", UUID: "uuid"}
@@ -23,10 +26,69 @@ class Field:
     name: str
     type: object
     default: object = NO_DEFAULT
+    # What the engine checks on input, from `Annotated[...]`.
+    check: dict | None = None
 
     def __post_init__(self) -> None:
         if self.default is not NO_DEFAULT and not is_literal_of(self.default, self.type):
             raise SignatureError(f"the default of {self.name!r} does not match its type")
+
+
+def unwrap(hint) -> tuple:
+    """Returns the type inside `Annotated[...]`, also inside `... | None`, and its markers."""
+    if typing.get_origin(hint) is typing.Annotated:
+        return hint.__origin__, hint.__metadata__
+    if is_optional(hint) and typing.get_origin(inner := without_none(hint)) is typing.Annotated:
+        return inner.__origin__ | None, inner.__metadata__
+    return hint, ()
+
+
+def build_check(name: str, hint, marks: tuple) -> dict | None:
+    """Turns `Length`, `Range`, `Pattern` and `Email` into what the IR carries."""
+    check = {}
+    base = without_none(hint)
+
+    def put(mark, key: str, value) -> None:
+        if key in check:
+            raise SignatureError(f"{name!r} has two {type(mark).__name__} constraints")
+        check[key] = value
+
+    def require(mark, applies: bool) -> None:
+        if not applies:
+            raise SignatureError(f"{type(mark).__name__} does not apply to {type_name(hint)}, the type of {name!r}")
+
+    for mark in marks:
+        if mark is Email or isinstance(mark, Email):
+            require(Email(), base is str)
+            put(Email(), "email", True)
+        elif isinstance(mark, Length):
+            require(mark, base is str or typing.get_origin(base) is list)
+            if type(mark.min) is not int or mark.min < 0 or (mark.max is not None and (type(mark.max) is not int or mark.max < mark.min)):
+                raise SignatureError(f"the Length of {name!r} must be ints with 0 <= min <= max")
+            if mark.min:
+                put(mark, "min_length", mark.min)
+            if mark.max is not None:
+                put(mark, "max_length", mark.max)
+        elif isinstance(mark, Range):
+            require(mark, base in (int, float))
+            bounds = [bound for bound in (mark.min, mark.max) if bound is not None]
+            if any(type(bound) not in (int, float) or not is_valid_literal(bound) for bound in bounds) or (
+                len(bounds) == 2 and bounds[1] < bounds[0]
+            ):
+                raise SignatureError(f"the Range of {name!r} must be finite numbers with min <= max")
+            if base is int and any(type(bound) is float for bound in bounds):
+                raise SignatureError(f"{name!r} is an int, so the bounds of its Range must be ints")
+            for key, bound in (("min", mark.min), ("max", mark.max)):
+                if bound is not None:
+                    put(mark, key, bound)
+        elif isinstance(mark, Pattern):
+            require(mark, base is str)
+            try:
+                re.compile(mark.regex)
+            except re.error as e:
+                raise SignatureError(f"the Pattern of {name!r} is not a regular expression: {e}") from None
+            put(mark, "pattern", mark.regex)
+    return check or None
 
 
 def is_optional(hint) -> bool:
@@ -85,6 +147,8 @@ def is_valid_unicode(text: str) -> bool:
 
 def check_type(hint, inside: tuple = ()) -> None:
     hint = without_none(hint)
+    if typing.get_origin(hint) is typing.Annotated:
+        raise SignatureError("constraints like Length go on a field or an input, not inside list[...]")
     if typing.get_origin(hint) is list:
         check_type(*typing.get_args(hint), inside)
     elif is_literal(hint):
@@ -106,7 +170,7 @@ def check_type(hint, inside: tuple = ()) -> None:
 @lru_cache
 def fields_of(cls) -> list[Field]:
     try:
-        hints = typing.get_type_hints(cls)
+        hints = typing.get_type_hints(cls, include_extras=True)
         arguments = inspect.signature(cls).parameters
     except NameError as e:
         raise SignatureError(f"cannot read the type hints of {cls.__name__}: {e}") from None
@@ -117,7 +181,11 @@ def fields_of(cls) -> list[Field]:
     for field in fields:
         if field.default_factory is not MISSING:
             raise SignatureError(f"field {field.name!r} cannot use default_factory")
-    return [Field(field.name, hints[field.name], arguments[field.name].default) for field in fields]
+    result = []
+    for field in fields:
+        hint, marks = unwrap(hints[field.name])
+        result.append(Field(field.name, hint, arguments[field.name].default, build_check(field.name, hint, marks)))
+    return result
 
 
 def has_custom_code(cls) -> bool:

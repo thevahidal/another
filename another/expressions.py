@@ -9,7 +9,8 @@ from typing import get_args, get_origin
 from uuid import UUID
 
 from .exceptions import CompileError
-from .language import execute, many, maybe, one
+from .db import execute, many, maybe, one
+from .orm import parse_chain
 from .source import changed_globals, find_global
 from .types import (
     NAMES, NO_DEFAULT, SCALARS, SignatureError, base, check_type, fields_of, is_literal, is_optional, is_scalar,
@@ -38,8 +39,9 @@ class Types:
                 [field.name, self.type(field.type), *([] if field.default is NO_DEFAULT else [field.default])]
                 for field in fields_of(cls)
             ]
+            checks = [field.check for field in fields_of(cls)]
             self.numbers[cls] = len(self.items)
-            self.items.append({"name": cls.__name__, "fields": fields})
+            self.items.append({"name": cls.__name__, "fields": fields, **({"checks": checks} if any(checks) else {})})
         return self.numbers[cls]
 
     def type(self, hint):
@@ -57,7 +59,9 @@ class Types:
         return Value({"new": {"type": self.number(cls), "values": values}}, cls)
 
     def input(self, item) -> dict:
-        ir = {"in": item.source, "name": item.name, "type": self.type(item.type)}
+        ir = {"in": item.source, "name": item.wire or item.name, "type": self.type(item.type)}
+        if item.check:
+            ir["check"] = item.check
         return ir if item.default is NO_DEFAULT else {**ir, "default": item.default}
 
 
@@ -326,7 +330,7 @@ class ExpressionCompiler:
             return self.length(node, values) if function is len else self.smallest(node, function.__name__, values)
         if isinstance(function, type) and is_dataclass(function):
             return self.new(node, function)
-        if function in (one, maybe, many, execute):
+        if function in (one, maybe, many, execute) or parse_chain(self.handler, node):
             raise self.error(node, "a query must stand alone, as in `name = one(...)` or `return many(...)`")
         raise self.error(
             node, f"`{ast.unparse(node.func)}` cannot be called here: only min, max, len, float and module-level dataclasses can",

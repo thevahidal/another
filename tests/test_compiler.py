@@ -2,13 +2,14 @@ import dataclasses
 import json
 from dataclasses import dataclass, field
 from decimal import Decimal
+from http import HTTPStatus
 from typing import Optional
 
 import pytest
 
-import another
-from another import Another, CompileError, abort
+from another import Another, CompileError, db
 from another.compiler import compile_app
+from another.errors import HTTPError, NotFound
 from another.testclient import TestClient
 
 LIMIT = 10
@@ -46,14 +47,6 @@ class WithFactory:
     tags: list[str] = field(default_factory=list)
 
 
-class Aborted(Exception):
-    pass
-
-
-def fake_abort(status, message):
-    raise Aborted(status, message)
-
-
 app = Another()
 
 
@@ -61,7 +54,7 @@ app = Another()
 def menu(name: str, note: Optional[str] = None, large: bool = False, sold_out: bool | None = None) -> Menu:
     """Docstrings are fine."""
     if name == "cola":
-        abort(404, "We don't serve \"cola\"")
+        raise HTTPError(404, "We don't serve \"cola\"")
     elif name == "é":
         return Menu([], None, not large)
     if sold_out:
@@ -107,9 +100,8 @@ def call_python(handler, **arguments):
     """Runs the handler as Python, to compare it with the engine."""
     try:
         data = handler(**arguments)
-    except Aborted as e:
-        status, message = e.args
-        return status, {"error": message}
+    except HTTPError as e:
+        return e.status, {"error": e.message or HTTPStatus(e.status).phrase}
     if isinstance(data, list):
         return 200, [dataclasses.asdict(item) if dataclasses.is_dataclass(item) else item for item in data]
     return 200, dataclasses.asdict(data) if dataclasses.is_dataclass(data) else data
@@ -121,7 +113,6 @@ def client():
 
 
 def assert_matches_python(monkeypatch, client, handler, path, **arguments):
-    monkeypatch.setitem(globals(), "abort", fake_abort)
     status, data = call_python(handler, **arguments)
     query = {name: json.dumps(value) if isinstance(value, bool) else value for name, value in arguments.items()}
     response = client.get(path, query={name: value for name, value in query.items() if value is not None})
@@ -164,7 +155,7 @@ def test_body_and_status():
     @app.post("/drinks", status=201)
     def create(drink: Drink) -> Drink:
         if drink.price == 0:
-            abort(422)
+            raise HTTPError(422)
         return drink
 
     @app.post("/menus")
@@ -174,7 +165,7 @@ def test_body_and_status():
     @app.delete("/drinks/{name}")
     def delete(name: str) -> None:
         if name == "tea":
-            abort(409, "Never")
+            raise HTTPError(409, "Never")
 
     @app.post("/accepted", status=202, headers={"Location": "/drinks"})
     def accept(now: bool = False) -> None:
@@ -209,7 +200,7 @@ def test_ir():
     @app.get("/menu/{name}")
     def menu(name: str, note: str | None = None, open: bool = True) -> Menu:
         if name == "cola":
-            abort(404)
+            raise HTTPError(404)
         return Menu([Drink(name, 1, note)], None, open)
 
     assert json.loads(compile_app(app)) == {
@@ -324,7 +315,7 @@ def rejected_handlers():
             return 1
 
     def unreachable() -> int:
-        abort(404)
+        raise HTTPError(404)
         return 1
 
     def raised() -> int:
@@ -484,19 +475,25 @@ def rejected_handlers():
         return "\ud800"
 
     def abort_success() -> int:
-        abort(200, "Fine")
+        raise HTTPError(200, "Fine")
 
     def abort_unknown_status() -> int:
-        abort(499)
+        raise HTTPError(499)
 
     def abort_input(name: str) -> int:
-        abort(404, name)
+        raise HTTPError(404, name)
 
     def abort_without_status() -> int:
-        abort()
+        raise HTTPError()
 
     def abort_as_value() -> int:
-        return abort(404)
+        return NotFound()
+
+    def raise_other() -> int:
+        raise ValueError("no")
+
+    def raise_from() -> int:
+        raise NotFound() from None
 
     return signature_errors, [
         (async_handler, "async"),
@@ -513,7 +510,7 @@ def rejected_handlers():
         (no_value, "expected a value of type int"),
         (missing_return, "every path"),
         (unreachable, "never run"),
-        (raised, "write `abort"),
+        (raised, "only an HTTPError"),
         (float_constant, "expected int, got float"),
         (decimal_constant, "module-level str, int, bool or float"),
         (changed_constant, "'CHANGING' is changed with `global`"),
@@ -562,7 +559,9 @@ def rejected_handlers():
         (abort_unknown_status, "needs a message"),
         (abort_input, "constant string"),
         (abort_without_status, "missing a required argument: 'status'"),
-        (abort_as_value, "`abort` cannot be called here"),
+        (abort_as_value, "`NotFound` cannot be called here"),
+        (raise_other, "only an HTTPError"),
+        (raise_from, "with no `from`"),
     ]
 
 
@@ -591,7 +590,7 @@ def test_unsupported_code_is_rejected(handler, reason):
 
 
 @pytest.mark.parametrize("options, reason", [
-    ({"status": 404}, "use `abort`"),
+    ({"status": 404}, "use `raise`"),
     ({"status": True}, "must be an integer"),
     ({"status": 204}, "has no body"),
     ({"headers": [("a", "b")]}, "must be a dict"),
@@ -604,6 +603,6 @@ def test_unsupported_route_options(options, reason):
         Another().get("/", **options)(drinks)
 
 
-def test_abort_needs_the_engine():
+def test_queries_need_the_engine():
     with pytest.raises(RuntimeError, match="only works in a handler"):
-        another.abort(404)
+        db.one(int, t"select 1")

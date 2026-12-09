@@ -1,4 +1,5 @@
-from another import Another, execute
+from another import Another
+from another.db import execute
 
 app = Another()
 

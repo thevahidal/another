@@ -3,17 +3,18 @@ title: Errors
 description: Answer with an error from a handler, and the errors the engine returns itself.
 ---
 
-Call `abort` with a status and a message:
+Raise an error class with a message. `NotFound` is a 404, and `BadRequest`, `Unauthorized`, `Forbidden`, `Conflict`, `Unprocessable` and `TooManyRequests` are 400, 401, 403, 409, 422 and 429. For another status, subclass `HTTPError` and set `status`, or write `HTTPError(418, "message")`:
 
 ```python title="main.py"
-from another import Another, abort
+from another import Another
+from another.errors import NotFound
 
 app = Another()
 
 @app.get("/rooms/{id}")
 def get_room(id: int) -> int:
     if id == 13:
-        abort(404, "There is no room 13")
+        raise NotFound("There is no room 13")
     return id
 ```
 
@@ -22,7 +23,7 @@ $ curl localhost:8000/rooms/13
 {"error":"There is no room 13"}
 ```
 
-The handler stops there, so you don't write `return` or `raise`. The status is a number from 400 to 599. Without a message it is the standard one, such as `Not Found`. Both must be literals or [constants](/another/reference/python/#values).
+The handler stops there, so you don't write a `return` after it. The status is from 400 to 599. Without a message it is the standard one, such as `Not Found`. The message must be a literal or a [constant](/another/reference/python/#values).
 
 ## Errors you don't write
 

@@ -9,12 +9,13 @@ Only handlers are compiled. The rest of your module runs as normal Python, once,
 
 ## The shape of a handler
 
-A handler is a plain `def` whose arguments are [typed inputs](/another/guides/inputs/) and whose return type says what it answers. Its body is an optional docstring, then `name = value`, `if`, `elif` and `else`, with `return` and `abort`.
+A handler is a plain `def` whose arguments are [typed inputs](/another/guides/inputs/) and whose return type says what it answers. Its body is an optional docstring, then `name = value`, `if`, `elif` and `else`, with `return` and `raise`.
 
 ```python title="main.py"
 from dataclasses import dataclass
 
-from another import Another, abort
+from another import Another
+from another.errors import Unprocessable
 
 app = Another()
 
@@ -33,11 +34,11 @@ class Basket:
 def create_basket(id: int, item: Item, gift: bool = False, note: str | None = None) -> Basket:
     """Start a basket with one item."""
     if item.quantity < 1:
-        abort(422, "Take at least one")
+        raise Unprocessable("Take at least one")
     if gift:
         return Basket(id, [item, Item("wrapping paper")], note)
     elif note is not None:
-        abort(422, "Only gifts have a note")
+        raise Unprocessable("Only gifts have a note")
     return Basket(id, [item])
 ```
 
@@ -48,7 +49,7 @@ $ curl "localhost:8000/customers/7/baskets?note=Hi" -H "content-type: applicatio
 {"error":"Only gifts have a note"}
 ```
 
-Every path must end in `return` or `abort`. Only a handler with `-> None` may just end.
+Every path must end in `return` or `raise`. Only a handler with `-> None` may just end.
 
 ## Output
 
@@ -68,7 +69,7 @@ Types are checked at startup. Returning a `str | None` as a `str` is an error, u
 The route sets the rest:
 
 - **`status=`** is a number from 200 to 399. The default is 200, or 204 for `-> None`.
-- **`headers=`** is a dict. The engine sets `connection`, `content-length`, `date` and `transfer-encoding` itself, so you can't. `abort` does not send these headers.
+- **`headers=`** is a dict. The engine sets `connection`, `content-length`, `date` and `transfer-encoding` itself, so you can't. An error from `raise` does not send these headers.
 
 ## Values
 
@@ -95,7 +96,8 @@ An `int` and a `float` only meet when the `int` is a literal, as in `price > 0`:
 ```python title="main.py"
 from dataclasses import dataclass
 
-from another import Another, abort
+from another import Another
+from another.errors import Unprocessable
 
 app = Another()
 
@@ -109,7 +111,7 @@ class Page:
 @app.get("/page")
 def page(number: int = 1, size: int | None = None) -> Page:
     if size is not None and not 1 <= size <= MAX_SIZE:
-        abort(422, "size: from 1 to 100")
+        raise Unprocessable("size: from 1 to 100")
     limit = size or 20
     return Page(limit, (max(number, 1) - 1) * limit)
 ```
@@ -141,7 +143,7 @@ A value that can be `None` must be checked before you calculate with it or order
 
 ## Queries
 
-`name = one(T, t"...")`, `maybe` and `many`, or the same after `return`. `execute(t"...")`, or `execute(t"..." for item in items)` over a list, may also stand alone, outside GET handlers. `or abort(...)` may follow `maybe`, `many` and `execute`. Each `{...}` is a `str`, `int` or `bool`, and may use an earlier row, as in `{user.id}`. [Postgres](/another/connectors/postgres/) has the details.
+`name = one(T, t"...")`, `maybe` and `many`, or the same after `return`. `execute(t"...")`, or `execute(t"..." for item in items)` over a list, may also stand alone, outside GET handlers. A `maybe` followed by `if x is None: raise ...`, or a `many` or `execute` followed by `if not x: raise ...`, stays in the same group of queries. Each `{...}` is a `str`, `int` or `bool`, and may use an earlier row, as in `{user.id}`. [Postgres](/another/connectors/postgres/) has the details.
 
 ## What is refused
 

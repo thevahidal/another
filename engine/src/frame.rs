@@ -22,6 +22,7 @@ const MAX_KEPT: usize = 64 * 1024;
 pub struct Frame {
     path: String,
     query: Vec<u8>,
+    headers: Vec<u8>,
     /// The decoded text of the inputs.
     text: String,
     scratch: Vec<u8>,
@@ -36,7 +37,11 @@ impl Frame {
     pub fn start(&mut self, app: &App, request: &Request) -> Match {
         http::unquote(request.path, false, &mut self.scratch, &mut self.path);
         self.query.extend_from_slice(request.query);
-        app.router.find(request.method, &self.path)
+        let found = app.router.find(request.method, &self.path);
+        if app.route(found).is_some_and(|route| route.reads_headers) {
+            self.headers.extend_from_slice(request.headers);
+        }
+        found
     }
 
     /// Checks the inputs, runs the queries and then the handler.
@@ -62,6 +67,7 @@ impl Frame {
             &route.inputs,
             &params,
             &self.query,
+            &self.headers,
             json,
             &mut self.scratch,
             &mut self.text,
@@ -99,7 +105,7 @@ impl Frame {
     /// Must be called before the next request.
     pub fn clear(&mut self) {
         self.arena.reset();
-        for buffer in [&mut self.query, &mut self.body] {
+        for buffer in [&mut self.query, &mut self.headers, &mut self.body] {
             buffer.clear();
             buffer.shrink_to(MAX_KEPT);
         }

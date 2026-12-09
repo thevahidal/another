@@ -35,7 +35,9 @@ def get_post(id: int) -> PostPage:
         select posts.id, title, content, published_on::text, author_id, authors.name as author_name
         from posts join authors on authors.id = author_id
         where posts.id = {id} and published_on is not null
-        """) or abort(404, "Post not found")
+        """)
+    if post is None:
+        raise NotFound("Post not found")
     comments = many(Comment, t"select id, name, content from comments where post_id = {id} order by id")
     return PostPage(post, comments)
 ```
@@ -49,7 +51,7 @@ $ curl localhost:8000/posts/first
 {"error":"path.id: expected int"}
 ```
 
-`id` is in the path and has a type hint, so it is checked before any query runs. `maybe` gives a `Post`, or `None` when there is no row, and `or abort(...)` answers that case. Post 4 is a draft, so it looks like it doesn't exist.
+`id` is in the path and has a type hint, so it is checked before any query runs. `maybe` gives a `Post`, or `None` when there is no row, and `if post is None: raise NotFound(...)` answers that case. Post 4 is a draft, so it looks like it doesn't exist.
 
 The second query doesn't need the first, so the engine sends both at once. The cost is that the comments of a missing post are looked up too.
 

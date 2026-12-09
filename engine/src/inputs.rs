@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use bumpalo::Bump;
 
+use crate::checks::Checker;
 use crate::compiler::MAX_ITEMS;
 use crate::data::{Data, Kind, Literal};
 use crate::http::unquote;
@@ -27,6 +28,7 @@ pub struct Input {
     default: Option<Literal>,
     /// For a body input that is a dataclass or a list.
     shape: Option<Shape>,
+    checker: Option<Checker>,
 }
 
 /// The type of a nested input, with its dataclasses looked up.
@@ -35,6 +37,8 @@ enum Shape {
     Optional(Box<Shape>),
     List(Box<Shape>),
     Object(&'static ir::Dataclass, Vec<Shape>),
+    /// A field that must also satisfy a check.
+    Checked(Box<Shape>, Checker),
 }
 
 impl Shape {
@@ -53,8 +57,24 @@ impl Shape {
                     .get(*index)
                     .ok_or_else(|| format!("unknown type {index}"))?;
                 let mut fields = Vec::new();
-                for ((name, kind), default) in dataclass.fields.iter().zip(&dataclass.defaults) {
-                    let shape = Shape::new(kind, types, depth + 1)?;
+                for (index, ((name, kind), default)) in
+                    dataclass.fields.iter().zip(&dataclass.defaults).enumerate()
+                {
+                    let mut shape = Shape::new(kind, types, depth + 1)?;
+                    if let Some(check) = &dataclass.checks[index] {
+                        let checker = Checker::new(check.clone())
+                            .map_err(|error| format!("{}.{name}: {error}", dataclass.name))?;
+                        if let Some(default) = default
+                            && let Some(value) = shape.read(default.scalar())
+                            && let Err(problem) = checker.check(&value)
+                        {
+                            return Err(format!(
+                                "the default of {}.{name} is invalid: {problem}",
+                                dataclass.name
+                            ));
+                        }
+                        shape = Shape::Checked(Box::new(shape), checker);
+                    }
                     if let Some(default) = default
                         && shape.read(default.scalar()).is_none()
                     {
@@ -76,6 +96,7 @@ impl Shape {
             (Shape::Optional(_), Data::Null) => Some(Data::Null),
             (Shape::Optional(inner), _) => inner.read(value),
             (Shape::Scalar(kind), _) => kind.read(value),
+            (Shape::Checked(inner, _), _) => inner.read(value),
             _ => None,
         }
     }
@@ -86,6 +107,7 @@ impl Shape {
             Shape::Optional(inner) => inner.expected(),
             Shape::List(_) => "expected list".to_string(),
             Shape::Object(..) => "expected object".to_string(),
+            Shape::Checked(inner, _) => inner.expected(),
         }
     }
 }
@@ -96,6 +118,9 @@ enum Source {
     Path(usize),
     Query,
     Body,
+    Header,
+    Cookie,
+    Bearer,
 }
 
 impl Input {
@@ -107,6 +132,9 @@ impl Input {
         let source = match input.source {
             ir::Source::Query => Source::Query,
             ir::Source::Body => Source::Body,
+            ir::Source::Header => Source::Header,
+            ir::Source::Cookie => Source::Cookie,
+            ir::Source::Bearer => Source::Bearer,
             ir::Source::Path => param_names
                 .iter()
                 .position(|name| *name == input.name)
@@ -132,6 +160,11 @@ impl Input {
         {
             return Err(unsupported());
         }
+        let checker = input
+            .check
+            .map(Checker::new)
+            .transpose()
+            .map_err(|error| format!("input {:?}: {error}", input.name))?;
         let input = Input {
             source,
             name: input.name,
@@ -139,12 +172,21 @@ impl Input {
             nullable,
             default: input.default,
             shape,
+            checker,
         };
         if let Some(default) = &input.default
             && !input.accepts(default.scalar())
         {
             let (name, kind) = (&input.name, kind.name());
             return Err(format!("the default of {name:?} is not a {kind}"));
+        }
+        if let (Some(default), Some(checker)) = (&input.default, &input.checker)
+            && let Err(problem) = checker.check(&default.scalar())
+        {
+            return Err(format!(
+                "the default of {:?} is invalid: {problem}",
+                input.name
+            ));
         }
         Ok(input)
     }
@@ -165,6 +207,13 @@ impl Input {
         self.source == Source::Body
     }
 
+    pub fn reads_headers(&self) -> bool {
+        matches!(
+            self.source,
+            Source::Header | Source::Cookie | Source::Bearer
+        )
+    }
+
     fn error(&self, problem: &str) -> Response {
         self.error_at(&format!(": {problem}"))
     }
@@ -175,6 +224,8 @@ impl Input {
             Source::Path(_) => "path",
             Source::Query => "query",
             Source::Body => "body",
+            Source::Header | Source::Bearer => "header",
+            Source::Cookie => "cookie",
         };
         Response::error_message(422, &format!("{source}.{}{problem}", self.name))
     }
@@ -202,6 +253,7 @@ pub fn read<'a>(
     inputs: &'a [Input],
     params: &Params<'a>,
     query: &[u8],
+    headers: &[u8],
     body: Option<&[u8]>,
     scratch: &mut Vec<u8>,
     text: &'a mut String,
@@ -223,6 +275,7 @@ pub fn read<'a>(
             .ok_or_else(|| Response::error_message(400, "Invalid JSON body"))?;
     }
     read_query(inputs, query, scratch, text, &mut found);
+    read_headers(inputs, headers, text, &mut found);
 
     let text: &'a str = text;
     for ((input, found), value) in inputs.iter().zip(found).zip(scalars) {
@@ -231,12 +284,17 @@ pub fn read<'a>(
         }
         let scalar = match (input.source, found) {
             (Source::Path(index), _) => input.kind.parse(params[index]),
+            (Source::Bearer, Found::Nothing) => {
+                return Err(Response::error_message(401, "Bearer token required"));
+            }
             (_, Found::Nothing) => {
                 let default = input.default.as_ref();
                 let default = default.ok_or_else(|| input.error("required"))?;
                 Some(default.scalar())
             }
-            (Source::Query, Found::Text(range)) => input.kind.parse(&text[range]),
+            (Source::Query | Source::Header | Source::Cookie, Found::Text(range)) => {
+                input.kind.parse(&text[range])
+            }
             (_, Found::Text(range)) => Some(Data::Text(&text[range])),
             (_, Found::Null) => Some(Data::Null),
             (_, Found::Bool(value)) => Some(Data::Bool(value)),
@@ -253,6 +311,11 @@ pub fn read<'a>(
         *value = scalar
             .and_then(|scalar| input.read(scalar))
             .ok_or_else(|| input.error(&expected()))?;
+        if let Some(checker) = &input.checker {
+            checker
+                .check(value)
+                .map_err(|problem| input.error(&problem))?;
+        }
     }
     Ok(())
 }
@@ -288,6 +351,62 @@ fn read_query(
             found[index] = Found::Text(start..text.len());
         }
     }
+}
+
+/// Reads header and cookie inputs. The first header with a name wins.
+fn read_headers(inputs: &[Input], headers: &[u8], text: &mut String, found: &mut [Found]) {
+    if !inputs.iter().any(Input::reads_headers) {
+        return;
+    }
+    for line in headers.split(|&byte| byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let Some(colon) = memchr::memchr(b':', line) else {
+            continue;
+        };
+        let (name, value) = (&line[..colon], line[colon + 1..].trim_ascii());
+        for (index, input) in inputs.iter().enumerate() {
+            let value = match input.source {
+                Source::Header if name.eq_ignore_ascii_case(input.name.as_bytes()) => Some(value),
+                Source::Bearer if name.eq_ignore_ascii_case(b"authorization") => bearer(value),
+                Source::Cookie if name.eq_ignore_ascii_case(b"cookie") => {
+                    cookie(value, input.name.as_bytes())
+                }
+                _ => None,
+            };
+            if let Some(value) = value
+                && found[index] == Found::Nothing
+            {
+                found[index] = match std::str::from_utf8(value) {
+                    Ok(value) => {
+                        let start = text.len();
+                        text.push_str(value);
+                        Found::Text(start..text.len())
+                    }
+                    Err(_) => Found::Other,
+                };
+            }
+        }
+    }
+}
+
+fn bearer(value: &[u8]) -> Option<&[u8]> {
+    let (scheme, token) = value.split_at_checked(7)?;
+    let token = token.trim_ascii();
+    (scheme.eq_ignore_ascii_case(b"bearer ") && !token.is_empty()).then_some(token)
+}
+
+/// The value of one cookie in a `cookie` header, without its quotes.
+fn cookie<'a>(header: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    header.split(|&byte| byte == b';').find_map(|pair| {
+        let pair = pair.trim_ascii();
+        let value = pair.strip_prefix(name)?.strip_prefix(b"=")?;
+        Some(
+            value
+                .strip_prefix(b"\"")
+                .and_then(|value| value.strip_suffix(b"\""))
+                .unwrap_or(value),
+        )
+    })
 }
 
 /// Returns whether the body is an object, or `None` when it is not valid JSON.
@@ -362,6 +481,13 @@ impl<'a> Reader<'_, '_, 'a> {
         match shape {
             Shape::Optional(_) if self.parser.starts_null() => self.skip(),
             Shape::Optional(inner) => self.read(inner),
+            Shape::Checked(inner, checker) => {
+                let value = self.read(inner)?;
+                if let Err(problem) = checker.check(&value) {
+                    self.wrong(&problem);
+                }
+                Some(value)
+            }
             Shape::List(item) if self.parser.starts_list() => self.list(item),
             Shape::Object(dataclass, fields) if self.parser.starts_object() => {
                 self.object(dataclass, fields)

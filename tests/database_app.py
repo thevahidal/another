@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 
-from another import Another, abort, many, maybe, one
+from another import Another
+from another.db import many, maybe, one
+from another.errors import HTTPError, NotFound
 
 app = Another()
 
@@ -40,7 +42,10 @@ def maybe_user(id: int) -> User | None:
 
 @app.get("/named/{id}")
 def named(id: int) -> Named:
-    return maybe(Named, t"select id, name from users where id = {id}") or abort(404, "No such user")
+    user = maybe(Named, t"select id, name from users where id = {id}")
+    if user is None:
+        raise NotFound("No such user")
+    return user
 
 
 @app.get("/count")
@@ -51,7 +56,7 @@ def count(active: bool | None = None) -> int:
 @app.get("/first/{id}")
 def first(id: int) -> str:
     if id < 0:
-        abort(422, "id must not be negative")
+        raise HTTPError(422, "id must not be negative")
     name = one(str, t"select coalesce(name, '-- {{id}}') from users where id = {id}")
     return name if len(name) > 0 else "empty"
 

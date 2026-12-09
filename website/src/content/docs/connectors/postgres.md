@@ -5,10 +5,13 @@ description: Connect an app to Postgres, read rows with one, maybe and many, and
 
 Postgres is a connector: an app works without it. It is built in, and it is the only connector so far. Set `DATABASE_URL` before starting the server.
 
+This page is about raw SQL in t-strings. For tables as classes, with `get`, `filter` and `create`, see [Models](/another/guides/models/).
+
 ```python title="main.py"
 from dataclasses import dataclass
 
-from another import Another, many, one
+from another import Another
+from another.db import many, one
 
 app = Another()
 
@@ -53,10 +56,12 @@ The examples on this page use the tables from the [blog tutorial](/another/conne
 
 `T` is a dataclass, whose fields read the columns of the same name, or `str`, `int` or `bool` for a single column: `one(int, t"select count(*) from posts")`. Columns that `T` doesn't have are ignored. More than one row for `one` or `maybe` is an error, so write `limit 1` if you want the first.
 
-`or abort(...)` chooses your own answer for a missing row:
+`maybe` and a check for `None` choose your own answer for a missing row:
 
 ```python
-post = maybe(Post, t"select id, title from posts where id = {id}") or abort(404, "No such post")
+post = maybe(Post, t"select id, title from posts where id = {id}")
+if post is None:
+    raise NotFound("No such post")
 ```
 
 ## Values in SQL
@@ -136,7 +141,9 @@ Any handler that is not GET can write. `execute(t"...")` runs a statement and gi
 ```python title="main.py"
 from dataclasses import dataclass
 
-from another import Another, abort, execute, maybe
+from another import Another
+from another.db import execute, maybe
+from another.errors import NotFound
 
 app = Another()
 
@@ -151,11 +158,16 @@ class AuthorBio:
 
 @app.put("/authors/{id}/bio")
 def set_bio(id: int, body: Bio) -> AuthorBio:
-    return maybe(AuthorBio, t"update authors set bio = {body.text} where id = {id} returning id, bio") or abort(404, "Author not found")
+    author = maybe(AuthorBio, t"update authors set bio = {body.text} where id = {id} returning id, bio")
+    if author is None:
+        raise NotFound("Author not found")
+    return author
 
 @app.delete("/authors/{id}/bio")
 def clear_bio(id: int) -> None:
-    execute(t"update authors set bio = null where id = {id}") or abort(404, "Author not found")
+    changed = execute(t"update authors set bio = null where id = {id}")
+    if not changed:
+        raise NotFound("Author not found")
 ```
 
 ```console
@@ -165,7 +177,7 @@ $ curl -X DELETE localhost:8000/authors/9/bio
 {"error":"Author not found"}
 ```
 
-`execute(...) or abort(...)` answers when no row changed, because `0` is false in Python too.
+`if not changed: raise ...` answers when no row changed, because `0` is false in Python too.
 
 To run a statement once for each item of a list, give `execute` a generator. The rows are sent together, and the count is their sum:
 
@@ -179,7 +191,7 @@ An empty list sends nothing, and more than 10,000 items is a `422`.
 
 GET and HEAD handlers only read. `execute`, or SQL that starts with `insert`, `update`, `delete`, `merge` or `truncate`, stops the server at startup, and Postgres refuses any other write with a logged `500`.
 
-Any other handler is one transaction. Its queries run one by one, in order, and are saved together when the response is ready, or not at all: an `abort`, a missing row or an error rolls everything back. The response is sent after Postgres confirms.
+Any other handler is one transaction. Its queries run one by one, in order, and are saved together when the response is ready, or not at all: a `raise`, a missing row or an error rolls everything back. The response is sent after Postgres confirms.
 
 | When Postgres says | The answer is |
 |---|---|
@@ -194,9 +206,12 @@ For your own message, let SQL decide and answer the missing row:
 ```python
 @app.post("/authors", status=201)
 def add_author(name: str) -> Author:
-    return maybe(Author, t"""
+    author = maybe(Author, t"""
         insert into authors (name) values ({name}) on conflict (name) do nothing returning id, name
-        """) or abort(409, "That name is taken")
+        """)
+    if author is None:
+        raise Conflict("That name is taken")
+    return author
 ```
 
 A handler has 10 seconds for the database, waiting for a connection included. After that it is rolled back and answered with `500`.

@@ -1,12 +1,13 @@
 import ast
 from dataclasses import is_dataclass, replace
-from decimal import Decimal
 from http import HTTPStatus
 from types import NoneType
 from typing import get_args, get_origin
 
 from .expressions import ARITHMETIC, ExpressionCompiler, Scope, Types, Value, can_join
-from .language import abort, execute, many, maybe, one
+from .db import execute, many, maybe, one
+from .errors import HTTPError
+from .orm import TERMINALS, OrmCompiler, parse_chain
 from .source import find_function, find_global, statements
 from .sql import skip_quoted, writes
 from .types import SCALARS, SignatureError, check_type, is_scalar, type_name, without_none
@@ -16,7 +17,7 @@ MODES = {one: "maybe", maybe: "maybe", many: "many", execute: "execute"}
 MAX_QUERIES = 16  # The engine's limit for one handler.
 
 
-class HandlerCompiler(ExpressionCompiler):
+class HandlerCompiler(ExpressionCompiler, OrmCompiler):
     """Compiles the statements of a handler. The scope is None where no code can run."""
 
     def __init__(self, route, types: Types) -> None:
@@ -35,7 +36,7 @@ class HandlerCompiler(ExpressionCompiler):
         code = self.block(statements(function))
         if self.scope is not None:
             if self.returns is not NoneType:
-                raise self.error(function.body[-1], "every path must end in `return` or `abort`")
+                raise self.error(function.body[-1], "every path must end in `return` or `raise`")
             code.append({"return": None})
         return {
             "status": self.route.status,
@@ -47,16 +48,51 @@ class HandlerCompiler(ExpressionCompiler):
 
     def block(self, nodes: list) -> list:
         code = []
-        for node in nodes:
+        skip = False
+        for node, following in zip(nodes, [*nodes[1:], None]):
+            if skip:
+                skip = False
+                continue
             if self.scope is None:
                 raise self.error(node, "this code can never run")
             self.joinable, self.group = self.group, None
-            code += self.statement(node)
+            missing = self.missing_check(node, following)
+            code += self.statement(node, missing)
+            skip = missing is not None
         return code
 
-    def statement(self, node) -> list:
+    def query_function(self, node):
+        """The db function that a query call acts like, or None if the call is not a query."""
         match node:
-            case ast.Assign(targets=[ast.Name(id=name)], value=value) if (query := self.query(value)):
+            case ast.Call(func=function) if find_global(self.handler, function) in QUERIES:
+                return find_global(self.handler, function)
+            case ast.Call():
+                parsed = parse_chain(self.handler, node)
+                if parsed:
+                    return TERMINALS.get(parsed[1][-1][0], one)
+        return None
+
+    def missing_check(self, node, following) -> dict | None:
+        """For a query followed by `if x is None: raise ...` or `if not x: raise ...`, returns what that raise answers."""
+        match node, following:
+            case ast.Assign(targets=[ast.Name(id=name)], value=ast.Call(func=function)), ast.If(
+                test=test, body=[ast.Raise() as stop], orelse=[],
+            ):
+                query = self.query_function(node.value)
+                is_none = ast.Compare(ast.Name(name), [ast.Is()], [ast.Constant(None)])
+                is_empty = ast.UnaryOp(ast.Not(), ast.Name(name))
+                if (query is maybe and ast.dump(test) == ast.dump(is_none)) or (
+                    query in (many, execute) and ast.dump(test) == ast.dump(is_empty)
+                ):
+                    before = self.scope
+                    answer = self.answer(stop)
+                    self.scope = before
+                    return answer
+        return None
+
+    def statement(self, node, missing: dict | None = None) -> list:
+        match node:
+            case ast.Assign(targets=[ast.Name(id=name)], value=value) if (query := self.query(value, missing)):
                 code, value = query
                 self.name_value(node, name, value)
                 return code
@@ -70,20 +106,14 @@ class HandlerCompiler(ExpressionCompiler):
                 return self.if_statement(node)
             case ast.Return():
                 return [self.return_statement(node)]
-            case ast.Expr(value=ast.Call(func=function) | ast.BoolOp(values=[ast.Call(func=function), _]) as value) if (
-                find_global(self.handler, function) is execute
-            ):
-                if not (query := self.query(value)):
-                    raise self.error(node, "only `abort(...)` can follow `execute(...) or`")
-                code, _ = query
+            case ast.Expr(value=ast.Call() as value) if self.query_function(value) is execute:
+                code, _ = self.query(value)
                 return code
-            case ast.Expr(value=ast.Call() as call) if find_global(self.handler, call.func) is abort:
-                return [self.abort(call)]
             case ast.Raise():
-                raise self.error(node, 'write `abort(404, "message")` instead of `raise`')
+                return [{"abort": self.answer(node)}]
             case ast.Assign() | ast.AnnAssign() | ast.AugAssign():
                 raise self.error(node, "an assignment must look like `name = value`, with a new name")
-        raise self.error(node, "handler may only contain `name = value`, `if`, `return` and `abort`")
+        raise self.error(node, "handler may only contain `name = value`, `if`, `return` and `raise`")
 
     def assign(self, node, name: str, value: Value) -> list:
         # Both branches of an `if` use the same local.
@@ -104,39 +134,35 @@ class HandlerCompiler(ExpressionCompiler):
             raise self.error(node, f"{name!r} already has a value: use a new name")
         self.scope = replace(self.scope, names={**self.scope.names, name: value})
 
-    def query(self, node) -> tuple | None:
-        """Compiles `one(...)`, `maybe(...)`, `many(...)` or `execute(...)`, maybe followed by `or abort(...)`."""
-        match node:
-            case ast.Call(func=function) if find_global(self.handler, function) in QUERIES:
-                call, fallback = node, None
-            case ast.BoolOp(op=ast.Or(), values=[ast.Call(func=function) as call, ast.Call() as fallback]) if (
-                find_global(self.handler, function) in QUERIES and find_global(self.handler, fallback.func) is abort
-            ):
-                pass
-            case _:
-                return None
-
-        function = find_global(self.handler, call.func)
+    def query(self, node, missing: dict | None = None) -> tuple | None:
+        """Compiles `db.one(...)`, `db.maybe(...)`, `db.many(...)`, `db.execute(...)` or a call on a Model."""
+        function = self.query_function(node)
+        if function is None:
+            return None
+        call = node
         is_get = self.route.method in ("GET", "HEAD")
         if function is execute and is_get:
-            raise self.error(node, f"a {self.route.method} handler only reads, so it cannot `execute`: use another method")
+            raise self.error(node, f"a {self.route.method} handler only reads, so it cannot write: use another method")
         self.query_count += 1
         if self.query_count > MAX_QUERIES:
             raise self.error(node, f"more than {MAX_QUERIES} queries in one handler")
 
-        arguments = self.bind(call, function)
-        row = find_global(self.handler, arguments["row"]) if "row" in arguments else int
-        if row not in SCALARS and not (isinstance(row, type) and is_dataclass(row)):
-            raise self.error(call, "the row type must be a module-level dataclass, or a type like str or int for one column")
-        try:
-            check_type(row)
-        except SignatureError as e:
-            raise self.error(call, str(e)) from None
         each = None
-        if function is execute and isinstance(arguments["query"], ast.GeneratorExp):
-            each, sql, args = self.each(arguments["query"])
+        if find_global(self.handler, call.func) in QUERIES:
+            arguments = self.bind(call, function)
+            row = find_global(self.handler, arguments["row"]) if "row" in arguments else int
+            if row not in SCALARS and not (isinstance(row, type) and is_dataclass(row)):
+                raise self.error(call, "the row type must be a module-level dataclass, or a type like str or int for one column")
+            try:
+                check_type(row)
+            except SignatureError as e:
+                raise self.error(call, str(e)) from None
+            if function is execute and isinstance(arguments["query"], ast.GeneratorExp):
+                each, sql, args = self.each(arguments["query"])
+            else:
+                sql, args = self.sql(arguments["query"])
         else:
-            sql, args = self.sql(arguments["query"])
+            _, row, sql, args = self.orm(call)
         if is_get and writes(sql):
             raise self.error(call, f"this SQL writes, but a {self.route.method} handler only reads: use another method")
 
@@ -153,12 +179,8 @@ class HandlerCompiler(ExpressionCompiler):
 
         hint = list[row] if function is many else row
         before = self.scope
-        if fallback:
-            if function is one:
-                raise self.error(node, "`one` answers 404 by itself, so `or` never applies: write `maybe(...) or abort(...)`")
-            if function is maybe and row in (str, int, bool, float, Decimal):
-                raise self.error(node, f"a {row.__name__} that is stored as {row()!r} would be false: check `is None` instead")
-            fetch["missing"] = self.abort(fallback)["abort"]
+        if missing:
+            fetch["missing"] = missing
         elif function is one:
             message = f"{row.__name__} not found" if is_dataclass(row) else "Not Found"
             fetch["missing"] = {"status": 404, "message": message}
@@ -263,22 +285,34 @@ class HandlerCompiler(ExpressionCompiler):
         self.scope = None
         return {"return": value}
 
-    def abort(self, call) -> dict:
-        arguments = {name: self.infer(node).ir.get("lit") for name, node in self.bind(call, abort).items()}
-        status = arguments["status"]
+    def answer(self, node) -> dict:
+        """Compiles `raise NotFound("message")` and `raise HTTPError(status, "message")`."""
+        match node:
+            case ast.Raise(exc=ast.Call(func=function) as call, cause=None):
+                pass
+            case ast.Raise(exc=ast.Name() | ast.Attribute() as function, cause=None):
+                call = ast.Call(func=function, args=[], keywords=[])
+            case _:
+                raise self.error(node, "write `raise NotFound(...)`, or another HTTPError, with no `from`")
+        error = find_global(self.handler, function)
+        if not (isinstance(error, type) and issubclass(error, HTTPError)):
+            raise self.error(node, "only an HTTPError, like `NotFound`, can be raised in a handler")
+
+        arguments = {name: self.infer(item).ir.get("lit") for name, item in self.bind(call, error).items()}
+        status = arguments["status"] if error is HTTPError else getattr(error, "status", None)
         if type(status) is not int or not 400 <= status <= 599:
-            raise self.error(call, "the status of `abort` must be a constant integer from 400 to 599")
+            raise self.error(call, "the status of an HTTPError must be a constant integer from 400 to 599, and a subclass needs a class attribute `status`")
         if "message" in arguments:
             message = arguments["message"]
             if type(message) is not str:
-                raise self.error(call, "the message of `abort` must be a constant string")
+                raise self.error(call, "the message of an HTTPError must be a constant string")
         elif status in HTTPStatus:
             message = HTTPStatus(status).phrase
         else:
-            raise self.error(call, f"{status} is not a standard status, so `abort` needs a message")
+            raise self.error(call, f"{status} is not a standard status, so an HTTPError needs a message")
 
         self.scope = None
-        return {"abort": {"status": status, "message": message}}
+        return {"status": status, "message": message}
 
 
 def parts(ir):

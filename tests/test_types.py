@@ -7,7 +7,9 @@ from uuid import UUID
 
 import pytest
 
-from another import Another, CompileError, abort, many, maybe
+from another import Another, CompileError
+from another.db import many, maybe
+from another.errors import HTTPError
 from another.compiler import compile_app
 
 Status = Literal["draft", "published"]
@@ -126,9 +128,6 @@ def refused():
     def decimal_and_float(id: int, price: Decimal, weight: float) -> bool:
         return price < weight
 
-    def maybe_decimal_or_abort(id: int) -> Decimal:
-        return maybe(Decimal, t"select 1::numeric") or abort(404)
-
     return [
         (int_and_float, "does not work with int and float"),
         (big_int_and_float, "does not work with float and int"),
@@ -142,7 +141,6 @@ def refused():
         (str_for_literal, "expected Literal\\['draft', 'published'\\], got str"),
         (float_of_str, "`float` takes one int"),
         (decimal_and_float, "does not work with Decimal and float"),
-        (maybe_decimal_or_abort, "would be false"),
     ]
 
 

@@ -20,7 +20,8 @@ The result is a small JSON description of the app. A handler like this:
 ```python title="main.py"
 from dataclasses import dataclass
 
-from another import Another, abort
+from another import Another
+from another.errors import NotFound
 
 app = Another()
 
@@ -31,7 +32,7 @@ class User:
 @app.get("/users/{id}")
 def get_user(id: int) -> User:
     if id == 0:
-        abort(404, "User not found")
+        raise NotFound("User not found")
     return User(id)
 ```
 

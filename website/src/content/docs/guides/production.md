@@ -40,7 +40,8 @@ The engine reconnects when a connection drops. The database must be up when the 
 Nothing is built in yet. Write a route:
 
 ```python title="main.py"
-from another import Another, one
+from another import Another
+from another.db import one
 
 app = Another()
 

@@ -13,7 +13,7 @@ This is an early version. Know these before you use the engine.
 - **Database.** Only Postgres, with [these column types](/another/connectors/postgres/#types).
 - **Stability.** Until 1.0, a release can change the way handlers are written, so pin the version you use.
 - **Python.** Only [a small subset](/another/reference/python/) compiles, without a fallback.
-- **Platforms.** Linux and macOS. Not Windows.
+- **Platforms.** Linux, macOS and Windows. The tests run on Linux and macOS, and CI only builds and imports the Windows wheel.
 
 The [roadmap](/another/project/roadmap/) says which of these are planned.
 

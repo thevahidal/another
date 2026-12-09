@@ -12,7 +12,7 @@
 pip install another
 ```
 
-You need Python 3.14 or later, on Linux or macOS.
+You need Python 3.14 or later, on Linux, macOS or Windows.
 
 ## Example
 
@@ -20,7 +20,8 @@ You need Python 3.14 or later, on Linux or macOS.
 # main.py
 from dataclasses import dataclass
 
-from another import Another, abort
+from another import Another
+from another.errors import NotFound
 
 app = Another()
 
@@ -32,7 +33,7 @@ class Room:
 @app.get("/rooms/{id}")
 def get_room(id: int, guest: str | None = None) -> Room:
     if id == 13:
-        abort(404, "There is no room 13")
+        raise NotFound("There is no room 13")
     return Room(id, guest)
 ```
 
@@ -55,7 +56,9 @@ The [tutorial](https://thevahidal.github.io/another/tutorial/menu/) builds a sma
 # main.py
 from dataclasses import dataclass
 
-from another import Another, abort, execute, many, one
+from another import Another
+from another.db import execute, many, one
+from another.errors import NotFound
 
 app = Another()
 
@@ -83,10 +86,26 @@ def get_author(id: int) -> Author:
 
 @app.delete("/posts/{id}")
 def delete_post(id: int) -> None:
-    execute(t"delete from posts where id = {id}") or abort(404, "No such post")
+    deleted = execute(t"delete from posts where id = {id}")
+    if not deleted:
+        raise NotFound("No such post")
 ```
 
-Queries are [t-strings](https://docs.python.org/3.14/library/string.templatelib.html), so `{id}` is always a parameter and never text in the SQL. At startup each query is prepared and its columns are checked against the dataclass. A missing author is a 404, and a handler that writes is one transaction. See the [Postgres connector](https://thevahidal.github.io/another/connectors/postgres/).
+Tables can also be classes, which compile to the same checked SQL:
+
+```python
+from another.db import Model
+
+class Author(Model):
+    id: int
+    name: str
+
+@app.get("/authors/{id}")
+def get_author(id: int) -> Author:
+    return Author.get(id)
+```
+
+Queries in SQL are [t-strings](https://docs.python.org/3.14/library/string.templatelib.html), so `{id}` is always a parameter and never text in the SQL. At startup each query is prepared and its columns are checked against the dataclass. A missing author is a 404, and a handler that writes is one transaction. See [Models](https://thevahidal.github.io/another/guides/models/) and the [Postgres connector](https://thevahidal.github.io/another/connectors/postgres/).
 
 ## Before you use it
 
