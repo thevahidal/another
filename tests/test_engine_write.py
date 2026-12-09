@@ -4,7 +4,7 @@ from concurrent.futures import Future
 
 import pytest
 
-from test_engine import abort, give, handler, lit, make_ir, typed, value, when
+from test_engine import abort, give, handler, lit, make_ir, typed, value
 from test_engine_database import Database, database  # noqa: F401
 
 import another_engine
@@ -78,14 +78,16 @@ ROUTES = [
         query(0, "SELECT * FROM stale", mode="maybe", row={"type": 0}),
         insert(1), give(local(0)),
     ),
-    writer("/delete/{name}", query(0, "DELETE FROM accounts WHERE name = $1", value(0)),
-           when({"==": [local(0), lit(0)]}, abort(404, "No such account")), give(local(0))),
+    writer("/delete/{name}", query(0, "DELETE FROM accounts WHERE name = $1", value(0), missing=(404, "No such account")),
+           give(local(0))),
     writer(
         "/slow/{name}", insert(),
         *[query(n, "SELECT 1 AS x FROM pg_sleep(4)", mode="maybe", row="int") for n in (1, 2, 3)],
         give(local(0)), locals=4,
     ),
     writer("/count", query(0, "SELECT count(*) FROM accounts", mode="maybe", row="int"), give(local(0)),
+           method="GET", inputs=()),
+    writer("/zero", query(0, "SELECT 0 AS n", mode="maybe", row="int", missing=(404, "None")), give(local(0)),
            method="GET", inputs=()),
     writer("/sneaky/{name}", query(0, "SELECT 1 AS x FROM (SELECT set_config('x.y', $1, false)) AS s", value(0),
                                    mode="maybe", row="int"),
@@ -181,6 +183,10 @@ def test_problems_are_logged(engine, capfd):
     assert ask(engine, "/fail/x")[0] == 500
     assert ask(engine, "/accounts/toolongforit")[0] == 422
     assert capfd.readouterr().err == "/app.py:1: ERROR: division by zero\n"
+
+
+def test_zero_is_a_row(engine):
+    assert ask(engine, "/zero", "GET") == (200, "0")
 
 
 def test_a_get_handler_cannot_write(engine, capfd):
