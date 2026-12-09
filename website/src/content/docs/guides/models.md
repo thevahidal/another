@@ -62,7 +62,7 @@ Reading gives `total`, and `Page.total` in a condition means the column `count`.
 | `User.first(...)`, `.first()` | `User \| None` | `... limit 1` |
 | `User.all()`, `.all()` | `list[User]` | |
 | `User.count(...)`, `.count()` | `int` | `select count(*)` |
-| `User.create(name=...)` | the new `User` | `insert ... returning` |
+| `User.create(name=...)`, `User.create(body)` | the new `User` | `insert ... returning` |
 | `.update(name=...)` | the number of changed rows | `update ... set` |
 | `.delete()` | the number of deleted rows | `delete from` |
 

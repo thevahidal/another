@@ -41,6 +41,32 @@ $ curl localhost:8000/users -H "content-type: application/json" -d '{"name": "Ad
 {"error":"body.email: not a valid email"}
 ```
 
+## Say it once, on the model
+
+With a [Model](/another/guides/models/), the table and the request share their constraints, so you write them once. `Create[User]` is a body with the fields of `User`, their constraints included, and without an `int` key that the database makes:
+
+```python
+from another.db import Create, Model
+
+class User(Model):
+    id: int
+    name: Annotated[str, Length(1, 80)]
+    email: Annotated[str, Email]
+    age: Annotated[int, Range(13, 120)] = 18
+
+@app.post("/users", status=201)
+def sign_up(user: Create[User]) -> User:
+    return User.create(user)
+```
+
+To change a field for one request, subclass it. The other fields keep what the model says:
+
+```python
+@dataclass
+class SignUp(Create[User]):
+    age: Annotated[int, Range(18, 120)] = 18
+```
+
 | Constraint | Applies to | Means |
 |---|---|---|
 | `Length(min, max)` | `str`, `list[...]` | The number of characters, or of items. `Length(max=10)` has no minimum |

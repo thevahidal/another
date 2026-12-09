@@ -1,3 +1,4 @@
+import dataclasses
 import json
 from dataclasses import dataclass
 from typing import Annotated
@@ -6,8 +7,9 @@ import pytest
 
 from another import Another, CompileError
 from another.compiler import compile_app
-from another.db import Column, Model, desc, execute, one
+from another.db import Column, Create, Model, desc, execute, one
 from another.errors import Conflict, NotFound
+from another.validate import Length
 from another.testclient import TestClient
 
 # Importing these skips this file too when Postgres is missing.
@@ -24,7 +26,7 @@ INSERT INTO order_lines VALUES ('A1', 5), ('B2', 9);
 
 class Person(Model, table="people"):
     id: int
-    name: str
+    name: Annotated[str, Length(2, 20)]
     age: int
     bio: str | None
     active: bool
@@ -57,6 +59,11 @@ class Names:
 
 
 app = Another()
+
+
+@app.post("/members")
+def add_member(person: Create[Person]) -> Person:
+    return Person.create(person)
 
 
 @app.get("/stock/{code}")
@@ -262,6 +269,22 @@ def test_a_column_with_another_attribute_name(client):
     assert client.get("/stock", query={"min": 6}).json() == [{"code": "B2", "quantity": 9}]
     assert client.post("/stock", query={"code": "C3", "quantity": 2}).json() == {"code": "C3", "quantity": 2}
     assert client.get("/stock/C3").json() == {"code": "C3", "quantity": 2}
+
+
+def test_create_from_a_body_that_comes_from_the_model(client):
+    body = {"name": "Barbara", "age": 30, "bio": None, "active": True}
+    created = client.post("/members", json_body=body).json()
+    assert {key: created[key] for key in body} == body and isinstance(created["id"], int)
+    assert client.post("/members", json_body=body | {"name": "B"}).json() == {"error": "body.name: length must be 2 to 20"}
+    assert client.post("/members", json_body=body | {"id": 7, "name": "Carl"}).json()["id"] != 7
+
+
+def test_a_derived_body_keeps_checks_and_can_be_changed():
+    shape = Create[Person]
+    assert [field.name for field in dataclasses.fields(shape)] == ["name", "age", "bio", "active"]
+    assert Create[Person] is shape
+    with pytest.raises(TypeError, match="takes a Model"):
+        Create[int]
 
 
 def test_a_column_named_like_a_method_is_refused():

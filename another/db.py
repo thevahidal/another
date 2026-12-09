@@ -2,10 +2,12 @@
 
 import annotationlib
 import dataclasses
+import functools
 import re
+import typing
 from collections.abc import Iterable
 from string.templatelib import Template
-from typing import Any, ClassVar, Self, dataclass_transform
+from typing import TYPE_CHECKING, Any, ClassVar, Self, dataclass_transform
 
 NOT_IN_PYTHON = "only works in a handler that the engine runs, not when you call the handler yourself"
 
@@ -132,3 +134,29 @@ class Model:
     @classmethod
     def count(cls, *conditions: bool) -> int:
         raise RuntimeError(f"count {NOT_IN_PYTHON}")
+
+
+@functools.cache
+def create_shape(model: type) -> type:
+    """The fields a request needs to create a row: those of the model, with their checks, without an `int` key."""
+    if not (isinstance(model, type) and issubclass(model, Model) and model is not Model):
+        raise TypeError("Create takes a Model, like `Create[User]`")
+    hints = typing.get_type_hints(model, include_extras=True)
+    fields = []
+    for field in dataclasses.fields(model):
+        if field.name == model.__key__ and hints[field.name] is int:
+            continue
+        default = field.default if field.default is not dataclasses.MISSING else dataclasses.MISSING
+        fields.append((field.name, hints[field.name], dataclasses.field(default=default) if default is not dataclasses.MISSING else dataclasses.field()))
+    return dataclasses.make_dataclass(f"Create{model.__name__}", fields, module=model.__module__)
+
+
+if TYPE_CHECKING:
+    type Create[M] = M
+else:
+
+    class Create:
+        """The body for creating a row of a model: `user: Create[User]`. Subclass it to change a field."""
+
+        def __class_getitem__(cls, model: type) -> type:
+            return create_shape(model)
