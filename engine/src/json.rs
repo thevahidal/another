@@ -51,6 +51,32 @@ impl<'a> Parser<'a> {
         self.peek() == Some(b'{')
     }
 
+    pub fn starts_list(&self) -> bool {
+        self.peek() == Some(b'[')
+    }
+
+    pub fn starts_null(&self) -> bool {
+        self.peek() == Some(b'n')
+    }
+
+    /// Enters a list. Returns whether there is an item to read.
+    pub fn first_item(&mut self) -> Option<bool> {
+        self.expect(b'[')?;
+        self.skip_whitespace();
+        Some(!self.take(b']'))
+    }
+
+    /// Continues after an item. Returns whether there is another one.
+    pub fn next_item(&mut self) -> Option<bool> {
+        self.skip_whitespace();
+        if self.take(b']') {
+            return Some(false);
+        }
+        self.expect(b',')?;
+        self.skip_whitespace();
+        Some(true)
+    }
+
     /// Enters an object. Returns whether there is a key to read.
     pub fn first_key(&mut self) -> Option<bool> {
         self.expect(b'{')?;
