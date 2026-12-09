@@ -1,10 +1,10 @@
 use std::ops::Range;
 
+use crate::data::{Data, Kind, Literal};
 use crate::http::unquote;
 use crate::ir;
 use crate::json::Parser;
 use crate::response::Response;
-use crate::scalar::{Kind, Literal, Scalar};
 
 pub const MAX_PARAMS: usize = 16;
 pub const MAX_INPUTS: usize = 32;
@@ -13,7 +13,7 @@ const MAX_INT_TEXT: usize = 4000;
 
 pub type Params<'a> = [&'a str; MAX_PARAMS];
 /// The value of each input.
-pub type Scalars<'a> = [Scalar<'a>; MAX_INPUTS];
+pub type Scalars<'a> = [Data<'a>; MAX_INPUTS];
 
 pub struct Input {
     source: Source,
@@ -64,9 +64,9 @@ impl Input {
         Ok(input)
     }
 
-    fn accepts(&self, scalar: Scalar) -> bool {
+    fn accepts(&self, scalar: Data) -> bool {
         match scalar {
-            Scalar::Null => self.nullable,
+            Data::Null => self.nullable,
             _ => self.kind.accepts(scalar),
         }
     }
@@ -136,10 +136,10 @@ pub fn read<'a>(
                 Some(default.scalar())
             }
             (Source::Query, Found::Text(range)) => parse_text(&text[range], input.kind),
-            (_, Found::Text(range)) => Some(Scalar::Text(&text[range])),
-            (_, Found::Null) => Some(Scalar::Null),
-            (_, Found::Bool(value)) => Some(Scalar::Bool(value)),
-            (_, Found::Int(value)) => Some(Scalar::Int(value)),
+            (_, Found::Text(range)) => Some(Data::Text(&text[range])),
+            (_, Found::Null) => Some(Data::Null),
+            (_, Found::Bool(value)) => Some(Data::Bool(value)),
+            (_, Found::Int(value)) => Some(Data::Int(value)),
             (_, Found::Other) => None,
         };
         *value = scalar
@@ -149,13 +149,13 @@ pub fn read<'a>(
     Ok(())
 }
 
-fn parse_text(text: &str, kind: Kind) -> Option<Scalar<'_>> {
+fn parse_text(text: &str, kind: Kind) -> Option<Data<'_>> {
     match (kind, text) {
-        (Kind::Str, _) => Some(Scalar::Text(text)),
-        (Kind::Bool, "true") => Some(Scalar::Bool(true)),
-        (Kind::Bool, "false") => Some(Scalar::Bool(false)),
+        (Kind::Str, _) => Some(Data::Text(text)),
+        (Kind::Bool, "true") => Some(Data::Bool(true)),
+        (Kind::Bool, "false") => Some(Data::Bool(false)),
         (Kind::Int, _) if !text.starts_with('+') && text.len() <= MAX_INT_TEXT => {
-            text.parse().ok().map(Scalar::Int)
+            text.parse().ok().map(Data::Int)
         }
         _ => None,
     }

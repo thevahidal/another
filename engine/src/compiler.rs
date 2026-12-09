@@ -3,11 +3,11 @@ use cranelift::prelude::*;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
 
+use crate::data::{Data, Literal};
 use crate::inputs::Scalars;
 use crate::ir::{Dataclass, Expression, Headers, Route, Statement};
 use crate::json;
 use crate::response::Response;
-use crate::scalar::{Literal, Scalar};
 
 pub const MAX_QUERIES: usize = 16;
 
@@ -19,7 +19,7 @@ pub type Results = [Vec<u8>; MAX_QUERIES];
 pub type Handler = extern "C" fn(&Scalars<'_>, &Results, &mut Vec<u8>) -> u32;
 
 // Machine code only passes these references along as addresses and never looks inside.
-extern "C" fn equal(left: &Scalar, right: &Scalar) -> bool {
+extern "C" fn equal(left: &Data, right: &Data) -> bool {
     left == right
 }
 
@@ -27,12 +27,12 @@ extern "C" fn write_literal(body: &mut Vec<u8>, text: &&str) {
     body.extend_from_slice(text.as_bytes());
 }
 
-extern "C" fn write_scalar(body: &mut Vec<u8>, scalar: &Scalar) {
+extern "C" fn write_scalar(body: &mut Vec<u8>, scalar: &Data) {
     scalar.write_json(body);
 }
 
-extern "C" fn scalar_is_none(scalar: &Scalar) -> bool {
-    *scalar == Scalar::Null
+extern "C" fn scalar_is_none(scalar: &Data) -> bool {
+    *scalar == Data::Null
 }
 
 extern "C" fn result_is_none(result: &Vec<u8>) -> bool {
@@ -304,7 +304,7 @@ impl<'a> FunctionCompiler<'a> {
                 }
             },
             _ => {
-                let sides = [self.scalar(condition)?, self.constant(Scalar::Bool(true))];
+                let sides = [self.scalar(condition)?, self.constant(Data::Bool(true))];
                 Ok(self.call(Helper::Equal, &sides))
             }
         }
@@ -425,7 +425,7 @@ impl<'a> FunctionCompiler<'a> {
     fn scalar(&mut self, value: &Expression) -> Result<Value, String> {
         match value {
             Expression::Input(index) if *index < self.route.inputs.len() => {
-                Ok(self.element::<Scalar>(self.scalars, *index))
+                Ok(self.element::<Data>(self.scalars, *index))
             }
             Expression::Input(index) => Err(format!("unknown input {index}")),
             Expression::Lit(literal) => {
@@ -437,7 +437,7 @@ impl<'a> FunctionCompiler<'a> {
             | Expression::Not(_)
             | Expression::IsNone(_) => {
                 let holds = self.condition(value)?;
-                let [yes, no] = [true, false].map(|value| self.constant(Scalar::Bool(value)));
+                let [yes, no] = [true, false].map(|value| self.constant(Data::Bool(value)));
                 Ok(self.builder.ins().select(holds, yes, no))
             }
             _ => Err("unsupported value".to_string()),

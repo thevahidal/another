@@ -10,23 +10,23 @@ type AnyError = Box<dyn Error + Sync + Send>;
 
 /// An input, literal or database column.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Scalar<'a> {
+pub enum Data<'a> {
     Null,
     Bool(bool),
     Int(i64),
     Text(&'a str),
 }
 
-impl Scalar<'_> {
+impl Data<'_> {
     pub fn write_json(&self, output: &mut Vec<u8>) {
         match self {
-            Scalar::Null => output.extend_from_slice(b"null"),
-            Scalar::Bool(true) => output.extend_from_slice(b"true"),
-            Scalar::Bool(false) => output.extend_from_slice(b"false"),
-            Scalar::Int(number) => {
+            Data::Null => output.extend_from_slice(b"null"),
+            Data::Bool(true) => output.extend_from_slice(b"true"),
+            Data::Bool(false) => output.extend_from_slice(b"false"),
+            Data::Int(number) => {
                 output.extend_from_slice(itoa::Buffer::new().format(*number).as_bytes());
             }
-            Scalar::Text(text) => json::write_string(output, text),
+            Data::Text(text) => json::write_string(output, text),
         }
     }
 
@@ -46,12 +46,12 @@ pub enum Literal {
 }
 
 impl Literal {
-    pub fn scalar(&self) -> Scalar<'_> {
+    pub fn scalar(&self) -> Data<'_> {
         match self {
-            Literal::Null => Scalar::Null,
-            Literal::Bool(value) => Scalar::Bool(*value),
-            Literal::Int(value) => Scalar::Int(*value),
-            Literal::Text(value) => Scalar::Text(value),
+            Literal::Null => Data::Null,
+            Literal::Bool(value) => Data::Bool(*value),
+            Literal::Int(value) => Data::Int(*value),
+            Literal::Text(value) => Data::Text(value),
         }
     }
 }
@@ -73,12 +73,10 @@ impl Kind {
         }
     }
 
-    pub fn accepts(self, scalar: Scalar) -> bool {
+    pub fn accepts(self, scalar: Data) -> bool {
         matches!(
             (self, scalar),
-            (Kind::Str, Scalar::Text(_))
-                | (Kind::Int, Scalar::Int(_))
-                | (Kind::Bool, Scalar::Bool(_))
+            (Kind::Str, Data::Text(_)) | (Kind::Int, Data::Int(_)) | (Kind::Bool, Data::Bool(_))
         )
     }
 
@@ -104,19 +102,19 @@ pub fn is_supported(kind: &Type) -> bool {
     .contains(kind)
 }
 
-impl<'a> FromSql<'a> for Scalar<'a> {
+impl<'a> FromSql<'a> for Data<'a> {
     fn from_sql(kind: &Type, raw: &'a [u8]) -> Result<Self, AnyError> {
         Ok(match *kind {
-            Type::BOOL => Scalar::Bool(bool::from_sql(kind, raw)?),
-            Type::INT2 => Scalar::Int(i16::from_sql(kind, raw)?.into()),
-            Type::INT4 => Scalar::Int(i32::from_sql(kind, raw)?.into()),
-            Type::INT8 => Scalar::Int(i64::from_sql(kind, raw)?),
-            _ => Scalar::Text(<&str>::from_sql(kind, raw)?),
+            Type::BOOL => Data::Bool(bool::from_sql(kind, raw)?),
+            Type::INT2 => Data::Int(i16::from_sql(kind, raw)?.into()),
+            Type::INT4 => Data::Int(i32::from_sql(kind, raw)?.into()),
+            Type::INT8 => Data::Int(i64::from_sql(kind, raw)?),
+            _ => Data::Text(<&str>::from_sql(kind, raw)?),
         })
     }
 
     fn from_sql_null(_: &Type) -> Result<Self, AnyError> {
-        Ok(Scalar::Null)
+        Ok(Data::Null)
     }
 
     fn accepts(kind: &Type) -> bool {
@@ -125,19 +123,19 @@ impl<'a> FromSql<'a> for Scalar<'a> {
 }
 
 /// Text is converted to whatever type Postgres expects.
-impl ToSql for Scalar<'_> {
+impl ToSql for Data<'_> {
     fn to_sql(&self, kind: &Type, output: &mut BytesMut) -> Result<IsNull, AnyError> {
         match (*self, kind.clone()) {
-            (Scalar::Null, _) => Ok(IsNull::Yes),
-            (Scalar::Bool(value), Type::BOOL) => value.to_sql(kind, output),
-            (Scalar::Int(value), Type::INT2) => i16::try_from(value)?.to_sql(kind, output),
-            (Scalar::Int(value), Type::INT4) => i32::try_from(value)?.to_sql(kind, output),
-            (Scalar::Int(value), Type::INT8) => value.to_sql(kind, output),
-            (Scalar::Text(text), Type::BOOL) => parse_bool(text)?.to_sql(kind, output),
-            (Scalar::Text(text), Type::INT2) => text.parse::<i16>()?.to_sql(kind, output),
-            (Scalar::Text(text), Type::INT4) => text.parse::<i32>()?.to_sql(kind, output),
-            (Scalar::Text(text), Type::INT8) => text.parse::<i64>()?.to_sql(kind, output),
-            (Scalar::Text(text), _) if !text.contains('\0') => text.to_sql(kind, output),
+            (Data::Null, _) => Ok(IsNull::Yes),
+            (Data::Bool(value), Type::BOOL) => value.to_sql(kind, output),
+            (Data::Int(value), Type::INT2) => i16::try_from(value)?.to_sql(kind, output),
+            (Data::Int(value), Type::INT4) => i32::try_from(value)?.to_sql(kind, output),
+            (Data::Int(value), Type::INT8) => value.to_sql(kind, output),
+            (Data::Text(text), Type::BOOL) => parse_bool(text)?.to_sql(kind, output),
+            (Data::Text(text), Type::INT2) => text.parse::<i16>()?.to_sql(kind, output),
+            (Data::Text(text), Type::INT4) => text.parse::<i32>()?.to_sql(kind, output),
+            (Data::Text(text), Type::INT8) => text.parse::<i64>()?.to_sql(kind, output),
+            (Data::Text(text), _) if !text.contains('\0') => text.to_sql(kind, output),
             _ => Err(format!("not a valid {kind}").into()),
         }
     }
@@ -183,7 +181,7 @@ mod tests {
         ];
         for (text, kind, expected) in cases {
             assert_eq!(
-                Scalar::Text(text).converts_to(&kind),
+                Data::Text(text).converts_to(&kind),
                 expected,
                 "{text:?} as {kind}"
             );
@@ -193,15 +191,15 @@ mod tests {
     #[test]
     fn converts_typed_inputs() {
         let cases = [
-            (Scalar::Int(32767), Type::INT2, true),
-            (Scalar::Int(32768), Type::INT2, false),
-            (Scalar::Int(1 << 31), Type::INT4, false),
-            (Scalar::Int(i64::MIN), Type::INT8, true),
-            (Scalar::Null, Type::INT4, true),
-            (Scalar::Null, Type::TEXT, true),
-            (Scalar::Bool(true), Type::BOOL, true),
-            (Scalar::Bool(true), Type::TEXT, false),
-            (Scalar::Int(1), Type::TEXT, false),
+            (Data::Int(32767), Type::INT2, true),
+            (Data::Int(32768), Type::INT2, false),
+            (Data::Int(1 << 31), Type::INT4, false),
+            (Data::Int(i64::MIN), Type::INT8, true),
+            (Data::Null, Type::INT4, true),
+            (Data::Null, Type::TEXT, true),
+            (Data::Bool(true), Type::BOOL, true),
+            (Data::Bool(true), Type::TEXT, false),
+            (Data::Int(1), Type::TEXT, false),
         ];
         for (scalar, kind, expected) in cases {
             assert_eq!(scalar.converts_to(&kind), expected, "{scalar:?} as {kind}");

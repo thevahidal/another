@@ -164,8 +164,8 @@ fn check_argument(argument: ir::Argument, inputs: &[Input]) -> Result<Argument, 
 mod tests {
     use super::*;
     use crate::compiler::Results;
+    use crate::data::Data;
     use crate::inputs::{self, MAX_PARAMS};
-    use crate::scalar::Scalar;
     use serde_json::{Value, json};
 
     fn route(method: &str, path: &str, code: Value) -> Value {
@@ -204,7 +204,7 @@ mod tests {
         let mut params = [""; _];
         app.router.capture(index, path, &mut params);
         let (mut scratch, mut text) = Default::default();
-        let mut scalars = [Scalar::Null; _];
+        let mut scalars = [Data::Null; _];
         let inputs = &route.inputs;
         let read = inputs::read(
             inputs,

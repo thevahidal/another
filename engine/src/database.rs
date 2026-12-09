@@ -14,11 +14,11 @@ use tokio_postgres::types::Type;
 use tokio_postgres::{Client, Config, NoTls, Row, Statement};
 
 use crate::compiler::Results;
+use crate::data::{Data, Kind, Literal, is_supported};
 use crate::inputs::Scalars;
 use crate::ir::Mode;
 use crate::json;
 use crate::response::Response;
-use crate::scalar::{Kind, Literal, Scalar, is_supported};
 use crate::worker::local_runtime;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -48,7 +48,7 @@ pub enum Argument {
 }
 
 impl Argument {
-    fn scalar<'a>(&'a self, scalars: &Scalars<'a>) -> Scalar<'a> {
+    fn scalar<'a>(&'a self, scalars: &Scalars<'a>) -> Data<'a> {
         match self {
             Argument::Input(index, _) => scalars[*index],
             Argument::Lit(literal) => literal.scalar(),
@@ -440,7 +440,7 @@ impl Prepared {
         }
         for (index, key) in self.keys.iter().enumerate() {
             json.extend_from_slice(key);
-            row.try_get::<_, Scalar>(index)?.write_json(json);
+            row.try_get::<_, Data>(index)?.write_json(json);
         }
         json.push(b'}');
         Ok(())

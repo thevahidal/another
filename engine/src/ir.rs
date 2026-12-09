@@ -1,6 +1,6 @@
 use serde::{Deserialize, Deserializer};
 
-use crate::scalar::{Kind, Literal};
+use crate::data::{Kind, Literal};
 
 pub type Headers = Vec<(String, String)>;
 

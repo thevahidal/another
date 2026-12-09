@@ -2,6 +2,7 @@ mod app;
 mod clock;
 mod compiler;
 mod connection;
+mod data;
 mod database;
 mod frame;
 mod http;
@@ -11,7 +12,6 @@ mod ir;
 mod json;
 mod response;
 mod router;
-mod scalar;
 mod server;
 mod worker;
 

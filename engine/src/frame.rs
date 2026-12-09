@@ -1,11 +1,11 @@
 use crate::app::App;
 use crate::compiler::Results;
+use crate::data::Data;
 use crate::database::Pool;
 use crate::http::{self, Request};
 use crate::inputs;
 use crate::response::Response;
 use crate::router::Match;
-use crate::scalar::Scalar;
 
 /// Larger buffers are given back after a request.
 const MAX_KEPT: usize = 64 * 1024;
@@ -48,7 +48,7 @@ impl Frame {
         let mut params = [""; _];
         app.router.capture(index, &self.path, &mut params);
 
-        let mut scalars = [Scalar::Null; _];
+        let mut scalars = [Data::Null; _];
         let route = &app.routes[index];
         inputs::read(
             &route.inputs,
