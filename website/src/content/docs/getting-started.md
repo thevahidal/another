@@ -3,7 +3,7 @@ title: Getting started
 description: Install another with its native engine and serve your first compiled handler.
 ---
 
-You need Python 3.14 or later, on Linux or macOS.
+You need Python 3.14 or later, on Linux, macOS or Windows.
 
 ## Install
 

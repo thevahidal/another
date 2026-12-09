@@ -36,8 +36,11 @@ This describes 0.5 and IR version 5. The handler syntax and the IR itself are in
 - A body that is empty, or whose `content-type` does not contain `application/json` (lowercase), counts as `{}`.
 - Unknown JSON fields are ignored, and the last duplicate wins. A JSON string with a lone surrogate is not a `str`.
 
-Input is checked before the handler runs. The first problem is the response: JSON syntax, then path, query and body
-inputs, each in declared order.
+- A header input is found by its lower-case name, ignoring case, and the first one wins. A cookie input is found in the `cookie` header by its name, without quotes. A `bearer` input is the token of `authorization: Bearer <token>`. A header value that is not UTF-8 is a type error.
+- A `check` on an input or a type's field is applied after the type: lengths count characters or items, and a `null` is not checked.
+
+Input is checked before the handler runs. The first problem is the response: JSON syntax, then path, query, header, cookie and body
+inputs, each in declared order. A missing `bearer` is a 401 `Bearer token required` instead.
 
 | Problem | Response |
 |---|---|
