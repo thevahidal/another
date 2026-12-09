@@ -75,10 +75,15 @@ impl Frame {
         };
         let (body, arena) = (&mut self.body, &self.arena);
         let mut outcome = run(app, route, &scalars, body, arena, &mut session).await;
+        // A table changed under the transaction, so it runs once more from the start.
         if let Some(stale) = session.lease.as_mut().filter(|lease| lease.is_stale()) {
             stale.end(false, &route.name, session.deadline).await?;
             body.clear();
             outcome = run(app, route, &scalars, body, arena, &mut session).await;
+            if session.lease.as_ref().is_some_and(Lease::is_stale) {
+                log(&route.name, "tables changed again during the request");
+                outcome = Err(Response::error(500));
+            }
         }
         if let Some(lease) = &mut session.lease {
             let commit = matches!(outcome, Ok(response) if response.status < 400);
