@@ -81,6 +81,10 @@ NAME = USERS[0]["name"]
     ("/after/3", 200, []),
     ("/after/9", 404, {"error": "User not found"}),
     ("/missing-first/9", 404, {"error": "Not Found"}),
+    ("/branch/1", 200, 1),
+    ("/branch/-1", 404, {"error": "Not Found"}),
+    ("/either/1", 200, -1),
+    ("/either/9", 404, {"error": "Not Found"}),
     ("/missing-first/1", 500, {"error": "Internal Server Error"}),
     ("/failure-first/9", 500, {"error": "Internal Server Error"}),
 ])

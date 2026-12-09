@@ -178,6 +178,8 @@ Any other handler is one transaction. Its queries run one by one, in order, and 
 | A `not null` or check constraint is violated, or text is too long for its column | `422` with `{"error":"Invalid input"}` |
 | Anything else, such as a deadlock | `500`, and the error is logged |
 
+A handler is never retried, with one exception: if a migration changed a table under one of its queries before the commit, it is rolled back and runs once more. Nothing was saved yet, so that is safe.
+
 For your own message, let SQL decide and answer the missing row:
 
 ```python

@@ -82,3 +82,20 @@ def failure_first(id: int) -> int:
 @app.get("/any")
 def any_user() -> int | None:
     return maybe(int, t"select id from users")
+
+
+@app.get("/branch/{id}")
+def branch(id: int) -> int:
+    if id > 0:
+        found = one(int, t"select 1")
+    else:
+        missing = one(int, t"select 5 where false")
+    return id
+
+
+@app.get("/either/{id}")
+def either(id: int) -> int:
+    if id > 50:
+        return one(int, t"select id from users where id = {id}")
+    else:
+        return one(int, t"select -id from users where id = {id}")

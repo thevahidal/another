@@ -58,6 +58,7 @@ inputs, each in declared order.
   response is built and before it is sent, and an `abort`, a `missing` answer or any failure rolls it back.
 - A unique, foreign key or exclusion violation, also at commit, is 409 `{"error": "Conflict"}`. `not null`, a check, or text
   too long for its column is 422 `{"error": "Invalid input"}`. A deadlock or a connection lost during commit is a logged
-  500 and never retried.
+  500 and never retried. Only a table that changed under a prepared query before commit rolls back and runs the handler
+  once more.
 - Tests start a throwaway Postgres with `initdb` in a temporary directory on a free port, and skip if there is none.
   Never use a server that is already running.
