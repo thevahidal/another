@@ -1,11 +1,12 @@
 import json
 from dataclasses import dataclass
+from typing import Annotated
 
 import pytest
 
 from another import Another, CompileError
 from another.compiler import compile_app
-from another.db import Model, desc, execute, one
+from another.db import Column, Model, desc, execute, one
 from another.errors import Conflict, NotFound
 from another.testclient import TestClient
 
@@ -17,6 +18,7 @@ CREATE TABLE people (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text 
 INSERT INTO people (name, age, bio) VALUES ('Ada', 36, 'Engines'), ('Linus', 28, NULL), ('Grace', 45, 'Compilers'), ('Alan', 41, NULL);
 UPDATE people SET active = false WHERE name = 'Alan';
 CREATE TABLE order_lines (code text PRIMARY KEY, qty int NOT NULL);
+INSERT INTO order_lines VALUES ('A1', 5), ('B2', 9);
 """
 
 
@@ -31,6 +33,11 @@ class Person(Model, table="people"):
 class Item(Model):
     id: int
     price: float
+
+
+class Line(Model, table="order_lines", key="code"):
+    code: str
+    quantity: Annotated[int, Column("qty")]
 
 
 class OrderLine(Model, key="code"):
@@ -50,6 +57,21 @@ class Names:
 
 
 app = Another()
+
+
+@app.get("/stock/{code}")
+def stock_line(code: str) -> Line:
+    return Line.get(code)
+
+
+@app.get("/stock")
+def stock_lines(min: int) -> list[Line]:
+    return Line.filter(Line.quantity >= min).order_by(Line.quantity).all()
+
+
+@app.post("/stock")
+def add_line(code: str, quantity: int) -> Line:
+    return Line.create(code=code, quantity=quantity)
 
 
 @app.get("/people/{id}")
@@ -233,6 +255,21 @@ def test_a_float_column_compares_with_an_int():
         return Item.filter(Item.price >= 10).all()
 
     assert sql_of(cheap)[0].endswith('where "price" >= $1')
+
+
+def test_a_column_with_another_attribute_name(client):
+    assert client.get("/stock/A1").json() == {"code": "A1", "quantity": 5}
+    assert client.get("/stock", query={"min": 6}).json() == [{"code": "B2", "quantity": 9}]
+    assert client.post("/stock", query={"code": "C3", "quantity": 2}).json() == {"code": "C3", "quantity": 2}
+    assert client.get("/stock/C3").json() == {"code": "C3", "quantity": 2}
+
+
+def test_a_column_named_like_a_method_is_refused():
+    with pytest.raises(TypeError, match="Column"):
+
+        class Counter(Model):
+            id: int
+            count: int
 
 
 def test_queries_group_like_raw_ones():

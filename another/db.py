@@ -1,5 +1,6 @@
 """What a handler can ask the database. The compiler replaces these, so they never run."""
 
+import annotationlib
 import dataclasses
 import re
 from collections.abc import Iterable
@@ -73,6 +74,13 @@ class Query[T]:
 
 
 @dataclass_transform()
+@dataclasses.dataclass(frozen=True)
+class Column:
+    """The column's name in the table, if the attribute needs another name: `total: Annotated[int, Column("count")]`."""
+
+    name: str
+
+
 class Model:
     """A table. Each field is a column, and the class is a dataclass: `class User(Model): id: int`."""
 
@@ -80,6 +88,13 @@ class Model:
     __key__: ClassVar[str]
 
     def __init_subclass__(cls, table: str | None = None, key: str = "id") -> None:
+        taken = {name for name, value in vars(Model).items() if isinstance(value, classmethod)}
+        for name in annotationlib.get_annotations(cls, format=annotationlib.Format.FORWARDREF):
+            if name in taken:
+                raise TypeError(
+                    f"{cls.__name__}.{name} is a method of Model: name the attribute differently "
+                    f"and keep the column, like `total: Annotated[int, Column({name!r})]`"
+                )
         dataclasses.dataclass(cls)
         cls.__table__ = table or re.sub(r"(?<!^)(?=[A-Z])", "_", cls.__name__).lower() + "s"
         cls.__key__ = key

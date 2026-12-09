@@ -43,6 +43,19 @@ def remove(id: int) -> None:
 
 The table is the class name in snake case with an `s`: `OrderLine` is `order_lines`. For another name or key write `class Person(Model, table="people", key="code")`. The key is `id` by default.
 
+`get`, `create`, `filter`, `order_by`, `limit`, `all`, `first` and `count` are methods of `Model`, so a field cannot have these names. If a table has such a column, give the attribute another name and say which column it is:
+
+```python
+from typing import Annotated
+from another.db import Column
+
+class Page(Model):
+    id: int
+    total: Annotated[int, Column("count")]   # the column "count"
+```
+
+Reading gives `total`, and `Page.total` in a condition means the column `count`. A model that uses a reserved name stops at its definition and shows this fix.
+
 | Call | Gives | SQL |
 |---|---|---|
 | `User.get(key)` | `User`, or a 404 `User not found` | `select ... where "id" = $1` |
