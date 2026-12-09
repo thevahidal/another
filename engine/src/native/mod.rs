@@ -67,6 +67,11 @@ fn table(def: &TableDef) -> Result<Table, String> {
         .as_ref()
         .and_then(|key| columns.iter().position(|column| &column.name == key))
         .ok_or_else(|| format!("{name} has no key column: set `key=` on the class"))?;
+    if columns[key].kind == Kind::Decimal {
+        return Err(format!(
+            "{name}: a decimal cannot be the key of the native database yet"
+        ));
+    }
     Ok(Table::new(name.clone(), columns, key))
 }
 
@@ -175,7 +180,12 @@ fn check_query(store: &Store, query: &Query) -> Result<(), String> {
             let table = find(table)?;
             optional(filter, table)?;
             for item in order {
-                column_of(table, &item.col)?;
+                if column_of(table, &item.col)?.kind == Kind::Decimal {
+                    return Err(format!(
+                        "{} is a decimal, which the native database cannot sort by yet",
+                        item.col
+                    ));
+                }
             }
             for count in [limit, offset].into_iter().flatten() {
                 if let Count::Arg { arg } = count {

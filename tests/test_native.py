@@ -1,5 +1,6 @@
 import json
 import os
+from decimal import Decimal
 import signal
 import subprocess
 import sys
@@ -16,7 +17,7 @@ from another.db import Create, Model, desc, many
 from another.engine import InProcessEngine
 from another.errors import Conflict, NotFound
 from another.testclient import TestClient
-from another.validate import Length
+from another.validate import Length, Range
 
 
 class Note(Model):
@@ -29,6 +30,20 @@ class Note(Model):
 class Other(Model, table="notes"):
     id: int
     text: str
+
+
+class Product(Model):
+    id: int
+    price: Decimal
+
+
+class Coupon(Model, key="code"):
+    code: Decimal
+
+
+class Keyed(Model):
+    id: Annotated[int, Range(1, None)]
+    total: int
 
 
 class Tag(Model, key="name"):
@@ -295,3 +310,95 @@ def test_one_process_at_a_time_has_the_file(tmp_path):
     with pytest.raises(ValueError, match="open in another process"):
         InProcessEngine(build(Native(path)))
     first.close()
+
+
+def test_a_decimal_cannot_be_sorted_or_be_the_key_yet():
+    app = Another(database=Native(":memory:"))
+
+    @app.get("/products")
+    def products() -> list[Product]:
+        return Product.order_by(desc(Product.price)).all()
+
+    with pytest.raises(ValueError, match="cannot sort by"):
+        InProcessEngine(app)
+
+    other = Another(database=Native(":memory:"))
+
+    @other.get("/coupons")
+    def coupons() -> list[Coupon]:
+        return Coupon.all()
+
+    with pytest.raises(ValueError, match="cannot be the key"):
+        InProcessEngine(other)
+
+
+def test_create_drops_an_annotated_int_key():
+    import dataclasses
+
+    assert [field.name for field in dataclasses.fields(Create[Keyed])] == ["total"]
+
+
+def test_a_text_cut_in_the_middle_of_a_character_is_dropped(tmp_path):
+    path = tmp_path / "notes.data"
+    engine = InProcessEngine(build(Native(str(path))))
+    call(engine, "POST", "/notes", note("milk"))
+    call(engine, "POST", "/notes", note("caf\u00e9 \U0001f600"))
+    engine.close()
+    data = path.read_bytes()
+    path.write_bytes(data[: data.rindex("\u00e9".encode()) + 1])
+
+    engine = InProcessEngine(build(Native(str(path))))
+    assert titles_of_status(call(engine, "GET", "/notes")) == ["milk"]
+    engine.close()
+
+
+def test_removing_a_route_does_not_lock_the_data_out(tmp_path):
+    path = str(tmp_path / "notes.data")
+    first = InProcessEngine(build(Native(path)))
+    call(first, "POST", "/tags/a")
+    first.close()
+
+    app = Another(database=Native(path))
+
+    @app.get("/notes")
+    def notes() -> list[Note]:
+        return Note.all()
+
+    second = InProcessEngine(app)
+    assert call(second, "GET", "/notes")[0] == 200
+    second.close()
+
+
+FULL_DISK = textwrap.dedent("""
+    import resource, signal, sys
+    from test_native import build, call, note
+    from another.databases.native import Native
+    from another.engine import InProcessEngine
+
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    path = sys.argv[1]
+    engine = InProcessEngine(build(Native(path)))
+    print(call(engine, "POST", "/notes", note("first"))[0])
+    import os
+    size = os.path.getsize(path)
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (size, hard))
+    print(call(engine, "POST", "/notes", note("second"))[0])
+    resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+    print(call(engine, "POST", "/notes", note("third"))[0])
+    engine.close()
+""")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a file size limit")
+def test_a_failed_write_leaves_the_log_whole(tmp_path):
+    path = tmp_path / "notes.data"
+    done = subprocess.run(
+        [sys.executable, "-c", FULL_DISK, str(path)], capture_output=True, text=True,
+        env={**os.environ, "PYTHONPATH": os.path.dirname(__file__)},
+    )
+    assert done.stdout.split() == ["201", "500", "201"], done.stderr
+
+    engine = InProcessEngine(build(Native(str(path))))
+    assert sorted(titles_of_status(call(engine, "GET", "/notes"))) == ["first", "third"]
+    engine.close()

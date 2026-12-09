@@ -172,6 +172,8 @@ pub struct Transaction {
 pub struct Store {
     tables: HashMap<String, Table>,
     log: Option<File>,
+    /// A write failed and the file could not be cut back to its last whole line.
+    damaged: bool,
 }
 
 const HEADER: &str = r#"{"another":"native","version":1}"#;
@@ -183,6 +185,7 @@ impl Store {
         let mut store = Store {
             tables: HashMap::new(),
             log: None,
+            damaged: false,
         };
         let creates = create_all(&models);
         let Some(path) = path else {
@@ -234,6 +237,7 @@ impl Store {
         let mut store = Store {
             tables: HashMap::new(),
             log: None,
+            damaged: false,
         };
         let text = read(path)?;
         if !text.is_empty() {
@@ -307,19 +311,11 @@ impl Store {
             return Ok(());
         }
         let backup = self.tables.clone();
-        let result = self
-            .migrated(changes.clone())
-            .and_then(|()| match &mut self.log {
-                None => Ok(()),
-                Some(file) => serde_json::to_string(&MigrationRef { migrate: &changes })
-                    .map_err(|error| error.to_string())
-                    .and_then(|mut line| {
-                        line.push('\n');
-                        file.write_all(line.as_bytes())
-                            .and_then(|()| file.sync_data())
-                            .map_err(|error| format!("cannot write the log: {error}"))
-                    }),
-            });
+        let result = self.migrated(changes.clone()).and_then(|()| {
+            let line = serde_json::to_string(&MigrationRef { migrate: &changes })
+                .map_err(|error| error.to_string())?;
+            self.append(&line)
+        });
         if result.is_err() {
             self.tables = backup;
         }
@@ -366,19 +362,19 @@ impl Store {
     }
 
     /// Returns how many bytes are whole lines.
-    fn replay(&mut self, text: &str, path: &str) -> Result<usize, String> {
-        let mut lines = text.split_inclusive('\n');
-        let first = lines.next().unwrap_or("");
-        if first.trim_end() != HEADER {
+    fn replay(&mut self, text: &[u8], path: &str) -> Result<usize, String> {
+        let mut lines = text.split_inclusive(|byte| *byte == b'\n');
+        let first = lines.next().unwrap_or(&[]);
+        if first.trim_ascii_end() != HEADER.as_bytes() {
             return Err(format!("{path} is not a file of the native database"));
         }
         let mut good = first.len();
-        let rest: Vec<&str> = lines.collect();
+        let rest: Vec<&[u8]> = lines.collect();
         for (number, line) in rest.iter().enumerate() {
             let is_last = number + 1 == rest.len();
             let parsed = line
-                .strip_suffix('\n')
-                .and_then(|line| serde_json::from_str::<Line>(line).ok());
+                .strip_suffix(b"\n")
+                .and_then(|line| serde_json::from_slice::<Line>(line).ok());
             match parsed {
                 Some(Line::Migrate { migrate }) => self.migrated(migrate)?,
                 Some(Line::Commit { changes }) => {
@@ -422,23 +418,44 @@ impl Store {
         if transaction.changes.is_empty() {
             return Ok(());
         }
-        let written = match &mut self.log {
-            None => Ok(()),
-            Some(file) => serde_json::to_string(&CommitRef {
-                changes: &transaction.changes,
-            })
-            .map_err(|error| error.to_string())
-            .and_then(|mut line| {
-                line.push('\n');
-                file.write_all(line.as_bytes())
-                    .and_then(|()| file.sync_data())
-                    .map_err(|error| format!("cannot write the log: {error}"))
-            }),
-        };
+        let written = serde_json::to_string(&CommitRef {
+            changes: &transaction.changes,
+        })
+        .map_err(|error| error.to_string())
+        .and_then(|line| self.append(&line));
         if written.is_err() {
             self.rollback(transaction);
         }
         written
+    }
+
+    /// Adds a line to the log and waits until the disk has it. If that fails, the file goes back to what it was,
+    /// so that the next line does not follow half of this one.
+    fn append(&mut self, line: &str) -> Result<(), String> {
+        if self.damaged {
+            return Err(
+                "an earlier write failed and left the log damaged: restart the server".to_string(),
+            );
+        }
+        let Some(file) = &mut self.log else {
+            return Ok(());
+        };
+        let before = file.metadata().map_err(|error| error.to_string())?.len();
+        let written = file
+            .write_all(line.as_bytes())
+            .and_then(|()| file.write_all(b"\n"))
+            .and_then(|()| file.sync_data());
+        if let Err(error) = written {
+            if file
+                .set_len(before)
+                .and_then(|()| file.sync_data())
+                .is_err()
+            {
+                self.damaged = true;
+            }
+            return Err(format!("cannot write the log: {error}"));
+        }
+        Ok(())
     }
 
     pub fn rollback(&mut self, transaction: Transaction) {
@@ -770,15 +787,15 @@ fn create_all(models: &[Table]) -> Vec<Migration> {
         .collect()
 }
 
-fn read(path: &str) -> Result<String, String> {
+fn read(path: &str) -> Result<Vec<u8>, String> {
     match File::open(path) {
         Ok(mut file) => {
-            let mut text = String::new();
-            file.read_to_string(&mut text)
+            let mut text = Vec::new();
+            file.read_to_end(&mut text)
                 .map_err(|error| format!("cannot read {path}: {error}"))?;
             Ok(text)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(format!("cannot open {path}: {error}")),
     }
 }

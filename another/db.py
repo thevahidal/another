@@ -141,10 +141,12 @@ def create_shape(model: type) -> type:
     """The fields a request needs to create a row: those of the model, with their checks, without an `int` key."""
     if not (isinstance(model, type) and issubclass(model, Model) and model is not Model):
         raise TypeError("Create takes a Model, like `Create[User]`")
+    from .types import unwrap
+
     hints = typing.get_type_hints(model, include_extras=True)
     fields = []
     for field in dataclasses.fields(model):
-        if field.name == model.__key__ and hints[field.name] is int:
+        if field.name == model.__key__ and unwrap(hints[field.name])[0] is int:
             continue
         default = field.default if field.default is not dataclasses.MISSING else dataclasses.MISSING
         fields.append((field.name, hints[field.name], dataclasses.field(default=default) if default is not dataclasses.MISSING else dataclasses.field()))
