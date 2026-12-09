@@ -1,7 +1,9 @@
 from dataclasses import dataclass
 from datetime import date
 
-from another import Another, abort, execute, many, maybe, one
+from another import Another
+from another.db import execute, many, maybe, one
+from another.errors import NotFound
 
 app = Another()
 
@@ -107,7 +109,9 @@ def get_post(id: int) -> PostPage:
         select posts.id, title, content, published_on, author_id, authors.name as author_name
         from posts join authors on authors.id = author_id
         where posts.id = {id} and published_on is not null
-        """) or abort(404, "Post not found")
+        """)
+    if post is None:
+        raise NotFound("Post not found")
     comments = many(Comment, t"select id, name, content from comments where post_id = {id} order by id")
     return PostPage(post, comments)
 
@@ -140,13 +144,18 @@ def create_post(post: NewPost) -> Created:
 
 @app.post("/posts/{id}/comments", status=201)
 def add_comment(id: int, comment: NewComment) -> Comment:
-    return maybe(Comment, t"""
+    added = maybe(Comment, t"""
         insert into comments (post_id, name, content)
         select id, {comment.name}, {comment.content} from posts where id = {id} and published_on is not null
         returning id, name, content
-        """) or abort(404, "Post not found")
+        """)
+    if added is None:
+        raise NotFound("Post not found")
+    return added
 
 
 @app.delete("/comments/{id}")
 def delete_comment(id: int) -> None:
-    execute(t"delete from comments where id = {id}") or abort(404, "Comment not found")
+    deleted = execute(t"delete from comments where id = {id}")
+    if not deleted:
+        raise NotFound("Comment not found")

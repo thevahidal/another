@@ -67,7 +67,7 @@ def read_status(status: int | None, returns) -> int:
     if status is None:
         return 204 if returns is NoneType else 200
     if type(status) is not int or not 200 <= status <= 399:
-        raise SignatureError("status must be an integer from 200 to 399; use `abort` for errors")
+        raise SignatureError("status must be an integer from 200 to 399; use `raise` for errors")
     if status in STATUSES_WITHOUT_BODY and returns is not NoneType:
         raise SignatureError(f"a {status} response has no body, so the return type must be None")
     return status

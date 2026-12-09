@@ -8,7 +8,8 @@ An order has several values, so it comes as JSON. Describe it with a dataclass a
 ```python title="cafe.py" {12-16,34-38}
 from dataclasses import dataclass
 
-from another import Another, abort
+from another import Another
+from another.errors import NotFound, Unprocessable
 
 app = Another()
 
@@ -37,12 +38,12 @@ def get_drink(name: str, large: bool = False) -> Drink:
         return Drink(name, 4)
     elif name == "tea":
         return Drink(name, 2)
-    abort(404, "We don't serve that")
+    raise NotFound("We don't serve that")
 
 @app.post("/orders", status=201)
 def create_order(order: Order) -> Order:
     if order.cups < 1:
-        abort(422, "Order at least one cup")
+        raise Unprocessable("Order at least one cup")
     return order
 ```
 

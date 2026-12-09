@@ -3,6 +3,7 @@
 import ast
 import builtins
 import linecache
+import types
 from functools import lru_cache
 
 from .exceptions import error_at
@@ -49,7 +50,10 @@ def statements(function: ast.FunctionDef) -> list:
 
 
 def find_global(handler, node):
-    """Returns the module-level object or builtin a name refers to, or None."""
+    """Returns the module-level object or builtin a name refers to, or None. `module.name` works too."""
+    if isinstance(node, ast.Attribute):
+        owner = find_global(handler, node.value)
+        return getattr(owner, node.attr, None) if isinstance(owner, type | types.ModuleType) else None
     code = handler.__code__
     if not isinstance(node, ast.Name) or node.id in code.co_varnames + code.co_freevars:
         return None

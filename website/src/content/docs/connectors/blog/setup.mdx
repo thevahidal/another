@@ -31,7 +31,9 @@ The engine reads `DATABASE_URL` too, so keep it set in the terminal where you ru
 ```python title="app.py"
 from dataclasses import dataclass
 
-from another import Another, abort, many, maybe, one
+from another import Another
+from another.db import many, maybe, one
+from another.errors import NotFound
 
 app = Another()
 
@@ -40,7 +42,7 @@ def health() -> str:
     return "ok"
 ```
 
-`dataclass`, `abort`, `many`, `maybe` and `one` are for the next steps.
+`dataclass`, `NotFound`, `many`, `maybe` and `one` are for the next steps.
 
 ```bash
 python -m another run app:app

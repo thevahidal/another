@@ -5,7 +5,9 @@ from urllib.parse import urlencode
 
 import pytest
 
-from another import Another, CompileError, abort, execute
+from another import Another, CompileError
+from another.db import execute
+from another.errors import HTTPError
 from another.compiler import compile_app
 from another.engine import InProcessEngine
 from another.testclient import TestClient
@@ -49,7 +51,7 @@ class Search:
 @app.post("/users/{id}/posts", status=201)
 def create_post(id: int, body: NewPost, draft: bool = False) -> Echo:
     if body.note == "":
-        abort(409, "Empty note")
+        raise HTTPError(409, "Empty note")
     return Echo(id, body.title, body.views, body.pinned, body.note, draft)
 
 
@@ -222,7 +224,7 @@ def test_nested_input_ir():
 def test_nested_input_as_values():
     def handler(order: Order) -> list[Line]:
         if len(order.lines) > 2 or order.tags is None:
-            abort(422, "Too many lines")
+            raise HTTPError(422, "Too many lines")
         return order.lines
 
     [route] = json.loads(compile_app(app_with(handler)))["routes"]

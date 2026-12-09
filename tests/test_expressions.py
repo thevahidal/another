@@ -4,7 +4,8 @@ from dataclasses import dataclass
 
 import pytest
 
-from another import Another, CompileError, abort
+from another import Another, CompileError
+from another.errors import HTTPError
 from another.compiler import compile_app
 from another.testclient import TestClient
 
@@ -37,7 +38,7 @@ def double(n: int) -> int:
 @app.get("/page")
 def page(number: int = 1, size: int | None = None, label: str | None = None) -> Page:
     if size is not None and not 1 <= size <= MAX_PAGE:
-        abort(422, GREETING)
+        raise HTTPError(422, GREETING)
     limit = size or 20
     result = Page(limit, (max(number, 1) - 1) * limit, label and label)
     if result.offset >= 1000:
@@ -58,7 +59,7 @@ def book(n: int) -> Book:
     first = Page(n, n * n)
     both = Book([first, Page(first.offset + 1, 0, "b")], None)
     if both.best or not both.pages:
-        abort(500, "never")
+        raise HTTPError(500, "never")
     size = len(both.pages)
     best = Page(size, n) if n % 2 == 0 else both.best
     if best is None and first.label is None:

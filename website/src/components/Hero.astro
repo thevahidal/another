@@ -4,7 +4,8 @@ import { Code, LinkButton } from '@astrojs/starlight/components';
 const { hero } = Astro.locals.starlightRoute.entry.data;
 
 const app = `from dataclasses import dataclass
-from another import Another, abort
+from another import Another
+from another.errors import NotFound
 
 app = Another()
 
@@ -16,7 +17,7 @@ class Drink:
 @app.get("/menu/{name}")
 def get_drink(name: str, large: bool = False) -> Drink:
     if name != "latte":
-        abort(404, "We only serve lattes")
+        raise NotFound("We only serve lattes")
     if large:
         return Drink(name, 5)
     return Drink(name, 4)`;

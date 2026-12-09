@@ -4,7 +4,9 @@ from dataclasses import dataclass
 import pytest
 
 import another
-from another import Another, CompileError, abort, execute, many, maybe, one
+from another import Another, CompileError
+from another.db import execute, many, maybe, one
+from another.errors import HTTPError
 from another.compiler import compile_app
 from another.sql import skip_quoted, writes
 
@@ -47,7 +49,7 @@ def without_lines(code):
 def test_queries_ir():
     def handler(id: int, tag: str | None = None) -> Page:
         if id < 0:
-            abort(422, "id must not be negative")
+            raise HTTPError(422, "id must not be negative")
         user = one(User, t"select * from users where id = {id}")
         names = many(str, t"select name from users where {tag} is null or tag = {tag} limit {LIMIT}")
         return Page(user, names)
@@ -70,20 +72,27 @@ def test_queries_ir():
     ]
 
 
-@pytest.mark.parametrize("query, row, missing", [
-    ("one(int, t'select 1')", "int", {"status": 404, "message": "Not Found"}),
-    ("one(User, t'select 1')", {"type": 0}, {"status": 404, "message": "User not found"}),
-    ("maybe(User, t'select 1') or abort(410, 'Gone')", {"type": 0}, {"status": 410, "message": "Gone"}),
-    ("many(User, t'select 1') or abort(410)", {"type": 0}, {"status": 410, "message": "Gone"}),
-    ("many(User, t'select 1')", {"type": 0}, None),
+@pytest.mark.parametrize("body, returns, row, missing", [
+    ("return one(int, t'select 1')", "int", "int", {"status": 404, "message": "Not Found"}),
+    ("return one(User, t'select 1')", "User", {"type": 0}, {"status": 404, "message": "User not found"}),
+    (
+        "found = maybe(User, t'select 1')\n    if found is None:\n        raise HTTPError(410, 'Gone')\n    return found",
+        "User", {"type": 0}, {"status": 410, "message": "Gone"},
+    ),
+    (
+        "found = many(User, t'select 1')\n    if not found:\n        raise Gone()\n    return found",
+        "list[User]", {"type": 0}, {"status": 410, "message": "Gone"},
+    ),
+    ("return many(User, t'select 1')", "list[User]", {"type": 0}, None),
 ])
-def test_missing_rows(tmp_path, query, row, missing):
+def test_missing_rows(tmp_path, body, returns, row, missing):
     file = tmp_path / "app.py"
-    returns = "list[User]" if query.startswith("many") else "int" if "int" in query else "User"
     file.write_text(
-        "from another import Another, abort, many, maybe, one\n"
+        "from another.db import many, maybe, one\n"
+        "from another.errors import HTTPError\n"
         "from test_queries import User\n"
-        f"def handler() -> {returns}:\n    return {query}\n"
+        "class Gone(HTTPError):\n    status = 410\n"
+        f"def handler() -> {returns}:\n    {body}\n"
     )
     namespace = {}
     exec(compile(file.read_text(), str(file), "exec"), namespace)
@@ -175,7 +184,9 @@ def test_grouping():
         if user is None:
             other = one(User, t"select * from users limit 1")
             return Page(other, [])
-        names = many(str, t"select name from users where id <> {user.id}") or abort(404, "No one else")
+        names = many(str, t"select name from users where id <> {user.id}")
+        if not names:
+            raise HTTPError(404, "No one else")
         return Page(user, names)
 
     assert shape(compile_one(together)["code"]) == [[0, 1], "return"]
@@ -188,7 +199,9 @@ def test_grouping():
 def test_three_in_a_group_keep_their_order():
     def three(id: int) -> list[str]:
         a = one(User, t"select * from users where id = {id}")
-        b = maybe(User, t"select * from users where id = {id}") or abort(410, "Gone")
+        b = maybe(User, t"select * from users where id = {id}")
+        if b is None:
+            raise HTTPError(410, "Gone")
         c = many(str, t"select name from users where id > {id}")
         return [a.name, b.name] if c else c
 
@@ -256,23 +269,11 @@ def rejected():
     def statement(id: int) -> None:
         one(int, t"select 1")
 
-    def one_int_or_abort(id: int) -> int:
-        return one(int, t"select 0") or abort(410)
-
-    def one_str_or_abort(id: int) -> str:
-        return one(str, t"select ''") or abort(410)
-
-    def one_row_or_abort(id: int) -> User:
-        return one(User, t"select * from users") or abort(410)
-
     def in_nested_comment(id: int) -> User:
         return one(User, t"select * from users /* a /* b */ where id = {id} */")
 
     def execute_or_other(id: int) -> None:
         execute(t"delete from users") or print("none")
-
-    def maybe_int_or_abort(id: int) -> int:
-        return maybe(int, t"select count(*) from users") or abort(404)
 
     def optional_row(id: int) -> int:
         return one(int | None, t"select 1")
@@ -304,12 +305,8 @@ def rejected():
         (nested, "must stand alone"),
         (in_condition, "must stand alone"),
         (statement, "handler may only contain"),
-        (one_int_or_abort, "`one` answers 404 by itself"),
-        (one_str_or_abort, "`one` answers 404 by itself"),
-        (one_row_or_abort, "`one` answers 404 by itself"),
         (in_nested_comment, "inside quotes or a comment"),
-        (execute_or_other, "only `abort"),
-        (maybe_int_or_abort, "stored as 0 would be false"),
+        (execute_or_other, "handler may only contain"),
         (optional_row, "row type must be"),
         (list_row, "row type must be"),
         (class_row, "row type must be"),
@@ -359,7 +356,9 @@ def test_groups_in_head():
 
 def test_execute():
     def handler(id: int) -> None:
-        changed = execute(t"update users set name = 'x' where id = {id}") or abort(404, "No user")
+        changed = execute(t"update users set name = 'x' where id = {id}")
+        if not changed:
+            raise HTTPError(404, "No user")
         execute(t"delete from users where id = {changed}")
 
     route = compile_one(handler, "post")
@@ -425,7 +424,7 @@ def test_queries_need_the_engine(function):
 def test_query_limit(tmp_path):
     lines = [f"    a{n} = one(int, t'select {n}')" for n in range(17)]
     file = tmp_path / "many_queries.py"
-    file.write_text("from another import one\n\ndef handler() -> int:\n" + "\n".join(lines) + "\n    return a0\n")
+    file.write_text("from another.db import one\n\ndef handler() -> int:\n" + "\n".join(lines) + "\n    return a0\n")
     namespace = {}
     exec(compile(file.read_text(), str(file), "exec"), namespace)
     app = Another()

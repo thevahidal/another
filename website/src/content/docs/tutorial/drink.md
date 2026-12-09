@@ -8,7 +8,8 @@ Add a route with the name of the drink in its path. It returns a name and a pric
 ```python title="cafe.py"
 from dataclasses import dataclass
 
-from another import Another, abort
+from another import Another
+from another.errors import NotFound
 
 app = Another()
 
@@ -31,7 +32,7 @@ def get_drink(name: str, large: bool = False) -> Drink:
         return Drink(name, 4)
     elif name == "tea":
         return Drink(name, 2)
-    abort(404, "We don't serve that")
+    raise NotFound("We don't serve that")
 ```
 
 Stop the server with Ctrl+C, start it again and try it:
@@ -50,7 +51,7 @@ $ curl "localhost:8000/menu/latte?large=very"
 - `name` is in the path, so it is read from there. `large` is not, so it is read from the query string. Its default makes it optional.
 - The type hints are checked before the handler runs. You never see a `large` that isn't a `bool`.
 - The fields of `Drink` become the fields of the JSON object, in the same order.
-- `abort` stops the handler and answers with that status and message.
-- Every path through a handler must end in `return` or `abort`. Without the last line, the server would refuse to start.
+- `raise NotFound(...)` stops the handler and answers with a 404 and that message.
+- Every path through a handler must end in `return` or `raise`. Without the last line, the server would refuse to start.
 
 Next: [take an order](/another/tutorial/order/).

@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
-from another import Another, many, one
+from another import Another
+from another.db import many, one
 
 
 app = Another()

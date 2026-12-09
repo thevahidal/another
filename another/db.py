@@ -1,14 +1,9 @@
-"""What a handler can call. The compiler replaces these, so they never run."""
+"""What a handler can ask the database. The compiler replaces these, so they never run."""
 
 from collections.abc import Iterable
 from string.templatelib import Template
-from typing import NoReturn
 
 NOT_IN_PYTHON = "only works in a handler that the engine runs, not when you call the handler yourself"
-
-
-def abort(status: int, message: str | None = None) -> NoReturn:
-    raise RuntimeError(f"abort {NOT_IN_PYTHON}")
 
 
 def one[T](row: type[T], query: Template) -> T:

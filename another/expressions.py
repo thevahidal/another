@@ -9,7 +9,7 @@ from typing import get_args, get_origin
 from uuid import UUID
 
 from .exceptions import CompileError
-from .language import execute, many, maybe, one
+from .db import execute, many, maybe, one
 from .source import changed_globals, find_global
 from .types import (
     NAMES, NO_DEFAULT, SCALARS, SignatureError, base, check_type, fields_of, is_literal, is_optional, is_scalar,
