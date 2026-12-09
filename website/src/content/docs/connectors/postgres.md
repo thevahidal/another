@@ -158,6 +158,14 @@ $ curl -X DELETE localhost:8000/authors/9/bio
 
 `execute(...) or abort(...)` answers when no row changed, because `0` is false in Python too.
 
+To run a statement once for each item of a list, give `execute` a generator. The rows are sent together, and the count is their sum:
+
+```python
+execute(t"insert into tags (post_id, name) values ({id}, {tag.name})" for tag in tags)
+```
+
+An empty list sends nothing, and more than 10,000 items is a `422`.
+
 ## Transactions
 
 A GET handler only reads. `execute`, or SQL that starts with `insert`, `update`, `delete`, `merge` or `truncate`, stops the server at startup, and Postgres refuses any other write with a logged `500`.

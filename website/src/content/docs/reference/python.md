@@ -136,7 +136,7 @@ A value that can be `None` must be checked before you calculate with it or order
 
 ## Queries
 
-`name = one(T, t"...")`, `maybe` and `many`, or the same after `return`. `execute(t"...")` may also stand alone, outside GET handlers. `or abort(...)` may follow `maybe`, `many` and `execute`. Each `{...}` is a `str`, `int` or `bool`, and may use an earlier row, as in `{user.id}`. [Postgres](/another/connectors/postgres/) has the details.
+`name = one(T, t"...")`, `maybe` and `many`, or the same after `return`. `execute(t"...")`, or `execute(t"..." for item in items)` over a list, may also stand alone, outside GET handlers. `or abort(...)` may follow `maybe`, `many` and `execute`. Each `{...}` is a `str`, `int` or `bool`, and may use an earlier row, as in `{user.id}`. [Postgres](/another/connectors/postgres/) has the details.
 
 ## What is refused
 
