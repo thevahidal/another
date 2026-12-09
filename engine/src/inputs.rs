@@ -54,14 +54,32 @@ impl Shape {
                 let dataclass = types
                     .get(*index)
                     .ok_or_else(|| format!("unknown type {index}"))?;
-                let fields = dataclass
-                    .fields
-                    .iter()
-                    .map(|(_, kind)| Shape::new(kind, types, depth + 1));
-                let fields = fields.collect::<Result<_, _>>()?;
+                let mut fields = Vec::new();
+                for ((name, kind), default) in dataclass.fields.iter().zip(&dataclass.defaults) {
+                    let shape = Shape::new(kind, types, depth + 1)?;
+                    if let Some(default) = default
+                        && !shape.accepts(default.scalar())
+                    {
+                        return Err(format!(
+                            "the default of {}.{name} does not fit",
+                            dataclass.name
+                        ));
+                    }
+                    fields.push(shape);
+                }
                 Shape::Object(Box::leak(Box::new(dataclass.clone())), fields)
             }
         })
+    }
+
+    /// Whether a default fits.
+    fn accepts(&self, value: Data) -> bool {
+        match (self, value) {
+            (Shape::Optional(_), Data::Null) => true,
+            (Shape::Optional(inner), _) => inner.accepts(value),
+            (Shape::Scalar(kind), _) => kind.accepts(value),
+            _ => false,
+        }
     }
 
     fn expected(&self) -> String {
@@ -419,10 +437,16 @@ impl<'a> Reader<'_, '_, 'a> {
             }
             more = self.parser.next_key()?;
         }
-        if let Some(index) = is_found.iter().position(|found| !found) {
-            self.path.push(Step::Field(&dataclass.fields[index].0));
-            self.wrong("required");
-            self.path.pop();
+        for (index, default) in dataclass.defaults.iter().enumerate() {
+            match default {
+                _ if is_found[index] => {}
+                Some(default) => values[index] = default.scalar(),
+                None => {
+                    self.path.push(Step::Field(&dataclass.fields[index].0));
+                    self.wrong("required");
+                    self.path.pop();
+                }
+            }
         }
         Some(Data::Object(dataclass, values))
     }
