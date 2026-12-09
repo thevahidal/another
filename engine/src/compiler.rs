@@ -4,7 +4,7 @@ use cranelift::prelude::*;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
 
-use crate::data::{Data, Literal, floor_divide, floor_remainder};
+use crate::data::{Data, Literal, float_divmod, floor_divide, floor_remainder};
 use crate::inputs::Scalars;
 use crate::ir::{Dataclass, Each, Expression, Fetch, Headers, Route, Statement};
 use crate::json;
@@ -58,7 +58,7 @@ type Operation = for<'a> fn(Data<'a>, Data<'a>) -> Option<Data<'a>>;
 
 // Machine code only passes these references along as addresses and never looks inside.
 extern "C" fn equal(left: &Data, right: &Data) -> bool {
-    left == right
+    left.equals(*right)
 }
 
 extern "C" fn write_literal(body: &mut Vec<u8>, text: &&str) {
@@ -619,21 +619,21 @@ impl<'a> FunctionCompiler<'a> {
             Expression::Max(sides) => self.binary("max", sides, |a, b| {
                 Some(if b.compare(a)?.is_gt() { b } else { a })
             }),
-            Expression::Add(sides) => {
-                self.binary("+", sides, |a, b| a.calculate(b, i64::checked_add))
-            }
-            Expression::Subtract(sides) => {
-                self.binary("-", sides, |a, b| a.calculate(b, i64::checked_sub))
-            }
-            Expression::Multiply(sides) => {
-                self.binary("*", sides, |a, b| a.calculate(b, i64::checked_mul))
-            }
-            Expression::Divide(sides) => {
-                self.binary("//", sides, |a, b| a.calculate(b, floor_divide))
-            }
-            Expression::Remainder(sides) => {
-                self.binary("%", sides, |a, b| a.calculate(b, floor_remainder))
-            }
+            Expression::Add(sides) => self.binary("+", sides, |a, b| {
+                a.calculate(b, i64::checked_add, |a, b| Some(a + b))
+            }),
+            Expression::Subtract(sides) => self.binary("-", sides, |a, b| {
+                a.calculate(b, i64::checked_sub, |a, b| Some(a - b))
+            }),
+            Expression::Multiply(sides) => self.binary("*", sides, |a, b| {
+                a.calculate(b, i64::checked_mul, |a, b| Some(a * b))
+            }),
+            Expression::Divide(sides) => self.binary("//", sides, |a, b| {
+                a.calculate(b, floor_divide, |a, b| Some(float_divmod(a, b)?.0))
+            }),
+            Expression::Remainder(sides) => self.binary("%", sides, |a, b| {
+                a.calculate(b, floor_remainder, |a, b| Some(float_divmod(a, b)?.1))
+            }),
             Expression::Len(value) => {
                 let value = self.data(value)?;
                 Ok(self.operate("len", value, value, |value, _| value.len()))

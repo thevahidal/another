@@ -157,9 +157,11 @@ impl Query {
             // Text is copied, because the rows are gone before the handler ends.
             let value = match row.try_get(column).map_err(|error| describe(&error))? {
                 Data::Text(text) => Data::Text(arena.alloc_str(text)),
+                Data::Null => Data::Null,
                 Data::Bool(value) => Data::Bool(value),
                 Data::Int(value) => Data::Int(value),
-                _ => Data::Null,
+                Data::Float(value) => Data::Float(value),
+                Data::List(_) | Data::Object(..) => unreachable!("not read from Postgres"),
             };
             if value == Data::Null && !nullable {
                 return Err(format!("{} is null", self.row.describe(field)));

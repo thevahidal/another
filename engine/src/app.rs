@@ -508,7 +508,7 @@ mod tests {
                 "not a int",
             ),
             (
-                json!({"in": "query", "name": "a", "type": "float"}),
+                json!({"in": "query", "name": "a", "type": "decimal"}),
                 "invalid IR",
             ),
         ];
@@ -542,7 +542,6 @@ mod tests {
                 code(json!([{"let": {"local": 0, "value": {"lit": 1}}}, lit(1)[0]])),
                 "unknown local",
             ),
-            (code(json!([{"return": {"lit": 1.5}}])), "invalid IR"),
             (code(json!([{"return": {"lit": 1u64 << 63}}])), "invalid IR"),
             (
                 code(json!([{"abort": {"status": 200, "message": ""}}])),

@@ -16,6 +16,8 @@ pub enum Data<'a> {
     Null,
     Bool(bool),
     Int(i64),
+    /// Never NaN or infinite.
+    Float(f64),
     Text(&'a str),
     List(&'a [Data<'a>]),
     Object(&'a Dataclass, &'a [Data<'a>]),
@@ -30,6 +32,7 @@ impl<'a> Data<'a> {
             Data::Int(number) => {
                 output.extend_from_slice(itoa::Buffer::new().format(*number).as_bytes());
             }
+            Data::Float(number) => json::write_float(output, *number),
             Data::Text(text) => json::write_string(output, text),
             Data::List(items) => {
                 output.push(b'[');
@@ -62,7 +65,23 @@ impl<'a> Data<'a> {
         !matches!(
             self,
             Data::Null | Data::Bool(false) | Data::Int(0) | Data::Text("") | Data::List([])
-        )
+        ) && *self != Data::Float(0.0)
+    }
+
+    /// As `==` in Python, where `1 == 1.0`.
+    pub fn equals(self, other: Self) -> bool {
+        match (self, other) {
+            (Data::Int(_) | Data::Float(_), Data::Int(_) | Data::Float(_)) => {
+                self.compare(other) == Some(Ordering::Equal)
+            }
+            (Data::List(left), Data::List(right)) => {
+                left.len() == right.len() && left.iter().zip(right).all(|(a, b)| a.equals(*b))
+            }
+            (Data::Object(left, a), Data::Object(right, b)) => {
+                left == right && a.iter().zip(b).all(|(a, b)| a.equals(*b))
+            }
+            _ => self == other,
+        }
     }
 
     // `None` below is an overflow, a division by zero or a wrong type.
@@ -70,15 +89,31 @@ impl<'a> Data<'a> {
     pub fn compare(self, other: Self) -> Option<Ordering> {
         match (self, other) {
             (Data::Int(left), Data::Int(right)) => Some(left.cmp(&right)),
+            (Data::Float(left), Data::Float(right)) => left.partial_cmp(&right),
+            (Data::Int(left), Data::Float(right)) => Some(compare_exactly(left, right)),
+            (Data::Float(left), Data::Int(right)) => Some(compare_exactly(right, left).reverse()),
             (Data::Text(left), Data::Text(right)) => Some(left.cmp(right)),
             _ => None,
         }
     }
 
-    pub fn calculate(self, other: Self, operation: fn(i64, i64) -> Option<i64>) -> Option<Self> {
-        match (self, other) {
-            (Data::Int(left), Data::Int(right)) => operation(left, right).map(Data::Int),
+    /// With an int and a float, the int becomes a float, as in Python.
+    pub fn calculate(
+        self,
+        other: Self,
+        ints: fn(i64, i64) -> Option<i64>,
+        floats: fn(f64, f64) -> Option<f64>,
+    ) -> Option<Self> {
+        let float = |data| match data {
+            Data::Int(value) => Some(value as f64),
+            Data::Float(value) => Some(value),
             _ => None,
+        };
+        match (self, other) {
+            (Data::Int(left), Data::Int(right)) => ints(left, right).map(Data::Int),
+            _ => floats(float(self)?, float(other)?)
+                .filter(|result| result.is_finite())
+                .map(Data::Float),
         }
     }
 
@@ -101,6 +136,51 @@ impl<'a> Data<'a> {
     pub fn converts_to(&self, expected: &Type) -> bool {
         self.to_sql(expected, &mut BytesMut::new()).is_ok()
     }
+}
+
+/// Compares exactly, even where the int has no exact float.
+fn compare_exactly(int: i64, float: f64) -> Ordering {
+    // 2^63, the first float above every i64.
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if float >= LIMIT {
+        return Ordering::Less;
+    }
+    if float < -LIMIT {
+        return Ordering::Greater;
+    }
+    let whole = float.trunc();
+    match int.cmp(&(whole as i64)) {
+        Ordering::Equal => 0.0.partial_cmp(&(float - whole)).expect("finite"),
+        unequal => unequal,
+    }
+}
+
+/// `left // right` and `left % right` for floats, as CPython's `float_divmod` does it.
+pub fn float_divmod(left: f64, right: f64) -> Option<(f64, f64)> {
+    if right == 0.0 {
+        return None;
+    }
+    let mut remainder = left % right;
+    let mut quotient = (left - remainder) / right;
+    if remainder != 0.0 {
+        if (right < 0.0) != (remainder < 0.0) {
+            remainder += right;
+            quotient -= 1.0;
+        }
+    } else {
+        remainder = 0.0_f64.copysign(right);
+    }
+    let floored = if quotient != 0.0 {
+        let floored = quotient.floor();
+        if quotient - floored > 0.5 {
+            floored + 1.0
+        } else {
+            floored
+        }
+    } else {
+        0.0_f64.copysign(left / right)
+    };
+    Some((floored, remainder))
 }
 
 /// Rounds down, as in Python.
@@ -128,7 +208,17 @@ pub enum Literal {
     Null,
     Bool(bool),
     Int(i64),
+    Float(#[serde(deserialize_with = "float")] f64),
     Text(String),
+}
+
+/// Only a number written as a float, so that a too large int stays an error.
+fn float<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    let number = serde_json::Number::deserialize(deserializer)?;
+    number
+        .as_f64()
+        .filter(|_| number.is_f64())
+        .ok_or_else(|| serde::de::Error::custom("not a float"))
 }
 
 impl Literal {
@@ -137,6 +227,7 @@ impl Literal {
             Literal::Null => Data::Null,
             Literal::Bool(value) => Data::Bool(*value),
             Literal::Int(value) => Data::Int(*value),
+            Literal::Float(value) => Data::Float(*value),
             Literal::Text(value) => Data::Text(value),
         }
     }
@@ -148,6 +239,7 @@ pub enum Kind {
     Str,
     Int,
     Bool,
+    Float,
 }
 
 impl Kind {
@@ -156,14 +248,42 @@ impl Kind {
             Kind::Str => "str",
             Kind::Int => "int",
             Kind::Bool => "bool",
+            Kind::Float => "float",
         }
     }
 
     pub fn accepts(self, scalar: Data) -> bool {
         matches!(
             (self, scalar),
-            (Kind::Str, Data::Text(_)) | (Kind::Int, Data::Int(_)) | (Kind::Bool, Data::Bool(_))
+            (Kind::Str, Data::Text(_))
+                | (Kind::Int, Data::Int(_))
+                | (Kind::Bool, Data::Bool(_))
+                | (Kind::Float, Data::Float(_))
         )
+    }
+
+    /// The value of this kind for a value from JSON, or `None` if there is none.
+    pub fn read(self, value: Data<'_>) -> Option<Data<'_>> {
+        match (self, value) {
+            (Kind::Float, Data::Int(value)) => Some(Data::Float(value as f64)),
+            _ if self.accepts(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// The value of this kind for text in a path or query.
+    pub fn parse(self, text: &str) -> Option<Data<'_>> {
+        match (self, text) {
+            (Kind::Bool, "true") => Some(Data::Bool(true)),
+            (Kind::Bool, "false") => Some(Data::Bool(false)),
+            (Kind::Bool, _) => None,
+            (Kind::Int, _) if !text.starts_with('+') && text.len() <= MAX_NUMBER_TEXT => {
+                text.parse().ok().map(Data::Int)
+            }
+            (Kind::Int, _) => None,
+            (Kind::Float, _) => parse_float(text).map(Data::Float),
+            (Kind::Str, _) => Some(Data::Text(text)),
+        }
     }
 
     /// Whether a column of this type can be read as this kind.
@@ -180,6 +300,7 @@ impl Kind {
             Kind::Str => Type::TEXT,
             Kind::Int => Type::INT8,
             Kind::Bool => Type::BOOL,
+            Kind::Float => Type::FLOAT8,
         }
     }
 
@@ -189,8 +310,23 @@ impl Kind {
             Kind::Str => true,
             Kind::Int => [Type::INT2, Type::INT4, Type::INT8].contains(expected),
             Kind::Bool => *expected == Type::BOOL,
+            Kind::Float => [Type::FLOAT4, Type::FLOAT8].contains(expected),
         }
     }
+}
+
+/// The longest number in a path or query.
+const MAX_NUMBER_TEXT: usize = 4000;
+
+/// Python's `float()` without NaN, infinity, spaces or underscores.
+fn parse_float(text: &str) -> Option<f64> {
+    let is_plain = text.len() <= MAX_NUMBER_TEXT
+        && text.bytes().any(|byte| byte.is_ascii_digit())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'+' | b'-' | b'.' | b'e' | b'E'));
+    let value: f64 = text.parse().ok().filter(|_| is_plain)?;
+    value.is_finite().then_some(value)
 }
 
 pub fn is_supported(kind: &Type) -> bool {
@@ -199,6 +335,8 @@ pub fn is_supported(kind: &Type) -> bool {
         Type::INT2,
         Type::INT4,
         Type::INT8,
+        Type::FLOAT4,
+        Type::FLOAT8,
         Type::TEXT,
         Type::VARCHAR,
     ]
@@ -212,6 +350,8 @@ impl<'a> FromSql<'a> for Data<'a> {
             Type::INT2 => Data::Int(i16::from_sql(kind, raw)?.into()),
             Type::INT4 => Data::Int(i32::from_sql(kind, raw)?.into()),
             Type::INT8 => Data::Int(i64::from_sql(kind, raw)?),
+            Type::FLOAT4 => finite(f32::from_sql(kind, raw)?.into())?,
+            Type::FLOAT8 => finite(f64::from_sql(kind, raw)?)?,
             _ => Data::Text(<&str>::from_sql(kind, raw)?),
         })
     }
@@ -234,6 +374,18 @@ impl ToSql for Data<'_> {
             (Data::Int(value), Type::INT2) => i16::try_from(value)?.to_sql(kind, output),
             (Data::Int(value), Type::INT4) => i32::try_from(value)?.to_sql(kind, output),
             (Data::Int(value), Type::INT8) => value.to_sql(kind, output),
+            (Data::Float(value), Type::FLOAT4) => {
+                let single = value as f32;
+                if single.is_infinite() {
+                    return Err("out of float4 range".into());
+                }
+                single.to_sql(kind, output)
+            }
+            (Data::Float(value), Type::FLOAT8) => value.to_sql(kind, output),
+            (Data::Text(text), Type::FLOAT4 | Type::FLOAT8) => {
+                let value = parse_float(text).ok_or("not a number")?;
+                Data::Float(value).to_sql(kind, output)
+            }
             (Data::Text(text), Type::BOOL) => parse_bool(text)?.to_sql(kind, output),
             (Data::Text(text), Type::INT2) => text.parse::<i16>()?.to_sql(kind, output),
             (Data::Text(text), Type::INT4) => text.parse::<i32>()?.to_sql(kind, output),
@@ -248,6 +400,15 @@ impl ToSql for Data<'_> {
     }
 
     tokio_postgres::types::to_sql_checked!();
+}
+
+/// Python has no NaN or infinity in JSON, so neither comes from Postgres.
+fn finite<'a>(value: f64) -> Result<Data<'a>, AnyError> {
+    if value.is_finite() {
+        Ok(Data::Float(value))
+    } else {
+        Err(format!("{value} cannot be written as JSON").into())
+    }
 }
 
 fn parse_bool(text: &str) -> Result<bool, AnyError> {
@@ -325,6 +486,114 @@ mod tests {
         ];
         for (scalar, kind, expected) in cases {
             assert_eq!(scalar.converts_to(&kind), expected, "{scalar:?} as {kind}");
+        }
+    }
+
+    #[test]
+    fn writes_floats_like_python() {
+        let cases = [
+            (1.0_f64, "1.0"),
+            (0.1_f64, "0.1"),
+            (-0.0_f64, "-0.0"),
+            (1e+16_f64, "1e+16"),
+            (1e-05_f64, "1e-05"),
+            (0.0001_f64, "0.0001"),
+            (123456789012345.6_f64, "123456789012345.6"),
+            (1234567890123456.8_f64, "1234567890123456.8"),
+            (1.5e+300_f64, "1.5e+300"),
+            (5e-324_f64, "5e-324"),
+            (2.5_f64, "2.5"),
+            (-1e+22_f64, "-1e+22"),
+            (0.30000000000000004_f64, "0.30000000000000004"),
+            (1000000000000000.0_f64, "1000000000000000.0"),
+            (9999999999999998.0_f64, "9999999999999998.0"),
+            (9.223372036854776e+18_f64, "9.223372036854776e+18"),
+        ];
+        for (value, expected) in cases {
+            let mut output = Vec::new();
+            json::write_float(&mut output, value);
+            assert_eq!(String::from_utf8(output).unwrap(), expected, "{value:e}");
+        }
+    }
+
+    #[test]
+    fn divides_floats_like_python() {
+        let cases = [
+            (7.0_f64, 2.0_f64, 3.0_f64, 1.0_f64),
+            (-7.0_f64, 2.0_f64, -4.0_f64, 1.0_f64),
+            (7.0_f64, -2.0_f64, -4.0_f64, -1.0_f64),
+            (-7.0_f64, -2.0_f64, 3.0_f64, -1.0_f64),
+            (0.0_f64, -3.0_f64, -0.0_f64, -0.0_f64),
+            (-0.0_f64, 3.0_f64, -0.0_f64, 0.0_f64),
+            (5.5_f64, 0.5_f64, 11.0_f64, 0.0_f64),
+            (-1.0_f64, 1e+300_f64, -1.0_f64, 1e+300_f64),
+            (0.1_f64, 0.03_f64, 3.0_f64, 0.010000000000000009_f64),
+        ];
+        for (left, right, quotient, remainder) in cases {
+            let (q, r) = float_divmod(left, right).unwrap();
+            assert_eq!(
+                (q.to_bits(), r.to_bits()),
+                (quotient.to_bits(), remainder.to_bits()),
+                "{left} {right}"
+            );
+        }
+        assert_eq!(float_divmod(1.0, 0.0), None);
+    }
+
+    #[test]
+    fn compares_ints_and_floats_exactly() {
+        let cases = [
+            (
+                9007199254740993_i64,
+                9007199254740992.0_f64,
+                Ordering::Greater,
+            ),
+            (
+                -9223372036854775808_i64,
+                -9.223372036854776e+18_f64,
+                Ordering::Equal,
+            ),
+            (
+                9223372036854775807_i64,
+                9.223372036854776e+18_f64,
+                Ordering::Less,
+            ),
+            (3_i64, 3.5_f64, Ordering::Less),
+            (-3_i64, -3.5_f64, Ordering::Greater),
+            (0_i64, -0.0_f64, Ordering::Equal),
+            (5_i64, 1e+300_f64, Ordering::Less),
+            (5_i64, -1e+300_f64, Ordering::Greater),
+        ];
+        for (int, float, expected) in cases {
+            assert_eq!(
+                Data::Int(int).compare(Data::Float(float)),
+                Some(expected),
+                "{int} {float}"
+            );
+            assert_eq!(
+                Data::Float(float).compare(Data::Int(int)),
+                Some(expected.reverse())
+            );
+        }
+        assert!(Data::Int(1).equals(Data::Float(1.0)));
+    }
+
+    #[test]
+    fn parses_floats_like_python_without_nan() {
+        for (text, expected) in [
+            ("1.5", Some(1.5)),
+            ("-2", Some(-2.0)),
+            ("1e3", Some(1000.0)),
+            (".5", Some(0.5)),
+            ("nan", None),
+            ("inf", None),
+            ("1e999", None),
+            ("1_0", None),
+            (" 1", None),
+            ("", None),
+            ("e", None),
+        ] {
+            assert_eq!(Kind::Float.parse(text), expected.map(Data::Float), "{text}");
         }
     }
 }

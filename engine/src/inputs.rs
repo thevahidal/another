@@ -11,8 +11,6 @@ use crate::response::Response;
 
 pub const MAX_PARAMS: usize = 16;
 pub const MAX_INPUTS: usize = 32;
-/// The longest integer in the path or query.
-const MAX_INT_TEXT: usize = 4000;
 /// How deeply a body input's type can nest, which also refuses a dataclass that contains itself.
 const MAX_DEPTH: usize = 32;
 
@@ -58,7 +56,7 @@ impl Shape {
                 for ((name, kind), default) in dataclass.fields.iter().zip(&dataclass.defaults) {
                     let shape = Shape::new(kind, types, depth + 1)?;
                     if let Some(default) = default
-                        && !shape.accepts(default.scalar())
+                        && shape.read(default.scalar()).is_none()
                     {
                         return Err(format!(
                             "the default of {}.{name} does not fit",
@@ -72,13 +70,13 @@ impl Shape {
         })
     }
 
-    /// Whether a default fits.
-    fn accepts(&self, value: Data) -> bool {
+    /// The value of a default.
+    fn read<'a>(&self, value: Data<'a>) -> Option<Data<'a>> {
         match (self, value) {
-            (Shape::Optional(_), Data::Null) => true,
-            (Shape::Optional(inner), _) => inner.accepts(value),
-            (Shape::Scalar(kind), _) => kind.accepts(value),
-            _ => false,
+            (Shape::Optional(_), Data::Null) => Some(Data::Null),
+            (Shape::Optional(inner), _) => inner.read(value),
+            (Shape::Scalar(kind), _) => kind.read(value),
+            _ => None,
         }
     }
 
@@ -152,9 +150,14 @@ impl Input {
     }
 
     fn accepts(&self, scalar: Data) -> bool {
+        self.read(scalar).is_some()
+    }
+
+    fn read<'a>(&self, scalar: Data<'a>) -> Option<Data<'a>> {
         match scalar {
-            Data::Null => self.nullable,
-            _ => self.shape.is_some() || self.kind.accepts(scalar),
+            Data::Null => self.nullable.then_some(Data::Null),
+            _ if self.shape.is_some() => Some(scalar),
+            _ => self.kind.read(scalar),
         }
     }
 
@@ -184,6 +187,7 @@ pub enum Found {
     Null,
     Bool(bool),
     Int(i64),
+    Float(f64),
     Text(Range<usize>),
     /// A list, an object, or anything else that is never valid.
     Other,
@@ -226,17 +230,18 @@ pub fn read<'a>(
             return Err(Response::error_message(422, "body: expected object"));
         }
         let scalar = match (input.source, found) {
-            (Source::Path(index), _) => parse_text(params[index], input.kind),
+            (Source::Path(index), _) => input.kind.parse(params[index]),
             (_, Found::Nothing) => {
                 let default = input.default.as_ref();
                 let default = default.ok_or_else(|| input.error("required"))?;
                 Some(default.scalar())
             }
-            (Source::Query, Found::Text(range)) => parse_text(&text[range], input.kind),
+            (Source::Query, Found::Text(range)) => input.kind.parse(&text[range]),
             (_, Found::Text(range)) => Some(Data::Text(&text[range])),
             (_, Found::Null) => Some(Data::Null),
             (_, Found::Bool(value)) => Some(Data::Bool(value)),
             (_, Found::Int(value)) => Some(Data::Int(value)),
+            (_, Found::Float(value)) => Some(Data::Float(value)),
             (_, Found::Other) => None,
             (_, Found::Nested(Ok(index))) => Some(nested[index]),
             (_, Found::Nested(Err(problem))) => return Err(input.error_at(&problem)),
@@ -246,22 +251,10 @@ pub fn read<'a>(
             None => format!("expected {}", input.kind.name()),
         };
         *value = scalar
-            .filter(|&scalar| input.accepts(scalar))
+            .and_then(|scalar| input.read(scalar))
             .ok_or_else(|| input.error(&expected()))?;
     }
     Ok(())
-}
-
-fn parse_text(text: &str, kind: Kind) -> Option<Data<'_>> {
-    match (kind, text) {
-        (Kind::Str, _) => Some(Data::Text(text)),
-        (Kind::Bool, "true") => Some(Data::Bool(true)),
-        (Kind::Bool, "false") => Some(Data::Bool(false)),
-        (Kind::Int, _) if !text.starts_with('+') && text.len() <= MAX_INT_TEXT => {
-            text.parse().ok().map(Data::Int)
-        }
-        _ => None,
-    }
 }
 
 /// Like `parse_qsl(query, keep_blank_values=True)`, where the last value wins.
@@ -378,14 +371,16 @@ impl<'a> Reader<'_, '_, 'a> {
                 let value = match self.parser.value(self.text)? {
                     Found::Text(range) => Data::Text(self.arena.alloc_str(&self.text[range])),
                     Found::Int(value) => Data::Int(value),
+                    Found::Float(value) => Data::Float(value),
                     Found::Bool(value) => Data::Bool(value),
                     _ => Data::Null,
                 };
                 self.text.truncate(start);
-                if !kind.accepts(value) {
+                let value = kind.read(value);
+                if value.is_none() {
                     self.wrong(&shape.expected());
                 }
-                Some(value)
+                Some(value.unwrap_or(Data::Null))
             }
             _ => {
                 self.wrong(&shape.expected());
@@ -440,7 +435,11 @@ impl<'a> Reader<'_, '_, 'a> {
         for (index, default) in dataclass.defaults.iter().enumerate() {
             match default {
                 _ if is_found[index] => {}
-                Some(default) => values[index] = default.scalar(),
+                Some(default) => {
+                    values[index] = fields[index]
+                        .read(default.scalar())
+                        .expect("checked at startup");
+                }
                 None => {
                     self.path.push(Step::Field(&dataclass.fields[index].0));
                     self.wrong("required");
