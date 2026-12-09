@@ -1,7 +1,9 @@
 import json
+import math
 import operator
 import os
 import random
+import struct
 import subprocess
 import sys
 
@@ -47,6 +49,9 @@ def run(node, inputs):
         return run(args[1], inputs) if run(args[0], inputs) else run(args[2], inputs)
     result = (ARITHMETIC | COMPARISONS)[name](run(args[0], inputs), run(args[1], inputs))
     if type(result) is int and not -LIMIT <= result < LIMIT:
+        raise OverflowError
+    # The engine refuses infinity as soon as it appears.
+    if type(result) is float and not math.isfinite(result):
         raise OverflowError
     return result
 
@@ -146,3 +151,54 @@ print([response[0][9:12].decode() for response in responses])
 
     assert result.stdout == "['500', '200', '500', '200']\n"
     assert result.stderr == (f"POST /fail: {problem}\n" * 2 if has_stderr else "")
+
+
+FLOATS = [0.0, -0.0, 0.5, -1.5, 3.0, 1e-7, 1e16, -2.5e300, 9007199254740993.0, 0.1]
+FLOAT_INPUTS = [typed("body", "a", "int"), typed("body", "b", "float"), typed("body", "c", "float")]
+
+
+def number(choose, depth):
+    if depth == 0:
+        return choose([value(0), value(1), value(2), lit(choose(FLOATS)), lit(choose(NUMBERS))])
+    return {choose([*ARITHMETIC]): [number(choose, depth - 1), number(choose, depth - 1)]}
+
+
+def test_random_float_expressions_match_python():
+    choose = random.Random(1).choice
+    nodes = [number(choose, choose([1, 2, 3])) for _ in range(600)]
+    nodes += [{choose([*COMPARISONS]): [number(choose, 1), number(choose, 1)]} for _ in range(200)]
+    routes = [handler("POST", f"/{index}", give(node), inputs=FLOAT_INPUTS) for index, node in enumerate(nodes)]
+    engine = another_engine.Engine(json.dumps(make_ir(*routes)))
+
+    cases = []
+    for index, node in enumerate(nodes):
+        for _ in range(10):
+            inputs = [choose(NUMBERS), choose(FLOATS + NUMBERS[:6]), choose(FLOATS)]
+            try:
+                # The engine reads an int into a float input, as `float(b)` would.
+                expected = run(node, [inputs[0], float(inputs[1]), inputs[2]])
+            except (OverflowError, ZeroDivisionError):
+                expected = FAILED
+            cases.append((node, inputs, expected, submit(engine, f"/{index}", dict(zip("abc", inputs)))))
+    engine.close()
+
+    for node, inputs, expected, responses in cases:
+        head, _, body = responses[0].partition(b"\r\n\r\n")
+        if expected is FAILED:
+            assert head[9:12] == b"500", (node, inputs, body)
+        else:
+            assert (head[9:12], body.decode()) == (b"200", dump(expected)), (node, inputs)
+
+
+def test_floats_are_written_like_python():
+    rng = random.Random(2)
+    floats = [struct.unpack("<d", rng.randbytes(8))[0] for _ in range(20000)]
+    floats = [x for x in floats if math.isfinite(x)] + [rng.uniform(-1e6, 1e6) for _ in range(5000)]
+    floats += [round(rng.uniform(0, 100), 2) for _ in range(5000)] + [9007199254740992.0 * 0.1, 1e16, 1e-4, 5e-324]
+    engine = another_engine.Engine(json.dumps(make_ir(
+        handler("POST", "/", give(value(0)), inputs=[typed("body", "x", "float")]),
+    )))
+    responses = [submit(engine, "/", {"x": x}) for x in floats]
+    engine.close()
+    for x, response in zip(floats, responses):
+        assert response[0].partition(b"\r\n\r\n")[2].decode() == repr(x)

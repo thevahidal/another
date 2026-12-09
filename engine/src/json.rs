@@ -29,6 +29,56 @@ pub fn write_string(output: &mut Vec<u8>, text: &str) {
     output.push(b'"');
 }
 
+/// Writes a finite float as Python's `repr`: the shortest digits that read back the
+/// same, in plain notation from 1e-4 to below 1e16, like `1.0`, `1e+16` and `1e-05`.
+pub fn write_float(output: &mut Vec<u8>, value: f64) {
+    if value == 0.0 {
+        let zero: &[u8] = if value.is_sign_negative() {
+            b"-0.0"
+        } else {
+            b"0.0"
+        };
+        return output.extend_from_slice(zero);
+    }
+    // Ryu picks the same digits as Python: Rust's `{:e}` rounds a tie up, not to even.
+    let mut buffer = ryu::Buffer::new();
+    let text = buffer.format_finite(value);
+    let (sign, text) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text),
+    };
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((text, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let all = format!("{whole}{fraction}");
+    let significant = all.trim_start_matches('0');
+    let digits = significant.trim_end_matches('0');
+    // The power of ten of the first digit.
+    let exponent = exponent
+        .parse::<i32>()
+        .expect("ryu writes an integer exponent")
+        + whole.len() as i32
+        - 1
+        - (all.len() - significant.len()) as i32;
+    output.extend_from_slice(sign.as_bytes());
+    let text = if (-4..16).contains(&exponent) {
+        let point = exponent + 1;
+        if point <= 0 {
+            format!("0.{}{digits}", "0".repeat(-point as usize))
+        } else if point as usize >= digits.len() {
+            format!("{digits}{}.0", "0".repeat(point as usize - digits.len()))
+        } else {
+            let (whole, fraction) = digits.split_at(point as usize);
+            format!("{whole}.{fraction}")
+        }
+    } else {
+        let (first, rest) = digits.split_at(1);
+        let point = if rest.is_empty() { "" } else { "." };
+        let exponent_sign = if exponent < 0 { '-' } else { '+' };
+        format!("{first}{point}{rest}e{exponent_sign}{:02}", exponent.abs())
+    };
+    output.extend_from_slice(text.as_bytes());
+}
+
 /// Python refuses to read longer integers.
 const MAX_INT_DIGITS: usize = 4300;
 
@@ -273,7 +323,13 @@ impl<'a> Parser<'a> {
             }
         }
         if !is_integer {
-            return Some(Found::Other);
+            let number: f64 = self.text[start..self.position].parse().ok()?;
+            // Python reads 1e999 as infinity, which no handler can use.
+            return Some(if number.is_finite() {
+                Found::Float(number)
+            } else {
+                Found::Other
+            });
         }
         if digits > MAX_INT_DIGITS {
             return None;
@@ -355,7 +411,7 @@ mod tests {
             ("-0", Found::Int(0)),
             ("-9223372036854775808", Found::Int(i64::MIN)),
             ("9223372036854775808", Found::Other),
-            ("1.0", Found::Other),
+            ("1.0", Found::Float(1.0)),
             ("1e999", Found::Other),
             ("[]", Found::Other),
         ];
