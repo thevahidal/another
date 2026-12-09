@@ -110,6 +110,8 @@ class HandlerCompiler:
                     return self.error(
                         child, f"{name!r} can only be used whole: select just the columns you need and write `{name}`",
                     )
+                case ast.BinOp() | ast.UnaryOp(op=ast.USub(), operand=ast.Name() | ast.Attribute() | ast.Subscript()):
+                    return self.error(child, f"`{ast.unparse(child)}` is valid Python, but arithmetic is not supported yet")
         return self.error(node, reason)
 
     def block(self, statements, depth: int = 0) -> list:

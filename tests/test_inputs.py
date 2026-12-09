@@ -375,6 +375,17 @@ def rejected_handlers():
     def input_arithmetic(req, page: int):
         return Response(page + 1)
 
+    def negative_input(req, page: int):
+        return Response({"page": -page})
+
+    def arithmetic_in_condition(req, page: int):
+        if page * 2 == 4:
+            return Response({})
+        return Response({})
+
+    def negative_literal(req, page: int):
+        return Response({"offset": -1, "page": str(page)})
+
     def input_in_header(req, page: str):
         return Response({}, headers={"x-page": page})
 
@@ -389,7 +400,10 @@ def rejected_handlers():
         (never_none, "never None"),
         (equals_none, "expected an input"),
         (replaced_input, "already used"),
-        (input_arithmetic, "literal"),
+        (input_arithmetic, "`page \\+ 1` is valid Python, but arithmetic is not supported yet"),
+        (negative_input, "`-page` is valid Python"),
+        (arithmetic_in_condition, "`page \\* 2` is valid Python"),
+        (negative_literal, "response data can only contain"),
         (input_in_header, "literal"),
     ]
 

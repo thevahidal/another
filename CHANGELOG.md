@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.2](https://github.com/thevahidal/another/compare/v0.4.1...v0.4.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* say plainly that arithmetic is not supported yet ([3365191](https://github.com/thevahidal/another/commit/3365191a8e4b3f73147b7c59a77d02d0ef74b28d))
+* say that arithmetic is not supported yet ([dd58882](https://github.com/thevahidal/another/commit/dd5888211dc348ee762e917b567e8bc3653b6d39))
+
+
+### Documentation
+
+* simplify the README opening ([93a5142](https://github.com/thevahidal/another/commit/93a5142410f2a4aa3bdd2f310f33ff2b7a701fd7))
+* simplify the README opening ([d129e45](https://github.com/thevahidal/another/commit/d129e454f293cc6a0447887347629b6bdf44e9c2))
+
 ## [0.4.1](https://github.com/thevahidal/another/compare/v0.4.0...v0.4.1) (2026-12-09)
 
 
