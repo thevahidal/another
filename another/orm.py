@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from .db import Model, asc, desc, execute, many, maybe, one
 from .source import find_global
-from .types import base, fields_of, is_optional, type_name, without_none
+from .types import NO_DEFAULT, base, fields_of, is_optional, type_name, without_none
 
 TERMINALS = {"get": one, "first": maybe, "all": many, "count": one, "create": one, "update": execute, "delete": execute}
 BUILDERS = ("filter", "order_by", "limit", "offset")
@@ -41,7 +41,12 @@ def join(word: str, parts: list) -> Condition:
 
 def table_of(model, fields: list, types) -> dict:
     """The table the native database creates for a model."""
-    columns = [{"name": field.sql_name, "type": types.type(field.type)} for field in fields]
+    columns = []
+    for field in fields:
+        column = {"name": field.sql_name, "type": types.type(field.type)}
+        if field.default is not NO_DEFAULT and type(field.default) in (str, int, float, bool):
+            column["default"] = field.default
+        columns.append(column)
     key = next((field.sql_name for field in fields if field.name == model.__key__), None)
     return {"name": model.__table__, "key": key, "columns": columns}
 

@@ -59,7 +59,7 @@ app = Another(database=Native("data/notes.data"))
 
 ## What it cannot do yet
 
-- **Change a table.** If the models no longer match the file, the server refuses to start and says so. Migrations are next, and until then start a new file.
+- **Drop or rename a column, or change its type.** If the models no longer match the file, the server refuses to start and says what differs. [`db apply`](/another/guides/migrations/) adds tables and columns.
 - **Run SQL.** It runs calls on a Model, not `one(...)` or `many(...)`. The server says which query when it refuses.
 - **Look anything up but the key fast.** `get` and `filter(Note.id == ...)` are a tree lookup. Any other filter reads the table. All of it lives in memory.
 - **Compact the file.** It grows with every change.

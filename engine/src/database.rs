@@ -159,12 +159,15 @@ impl Query {
             // Text is copied, because the rows are gone before the handler ends.
             let value = if *row.columns()[column].type_() == Type::NUMERIC {
                 let value = row.try_get::<_, Option<Numeric>>(column);
-                match value.map_err(|error| describe(&error))? {
+                match value.map_err(|error| describe_error(&error))? {
                     Some(Numeric(text)) => Data::Decimal(arena.alloc_str(&text)),
                     None => Data::Null,
                 }
             } else {
-                match row.try_get(column).map_err(|error| describe(&error))? {
+                match row
+                    .try_get(column)
+                    .map_err(|error| describe_error(&error))?
+                {
                     Data::Text(text) => Data::Text(arena.alloc_str(text)),
                     Data::Null => Data::Null,
                     Data::Bool(value) => Data::Bool(value),
@@ -206,7 +209,7 @@ impl Settings {
         })?;
         let config = url
             .parse()
-            .map_err(|error| format!("database url: {}", describe(&error)))?;
+            .map_err(|error| format!("database url: {}", describe_error(&error)))?;
         let pool_size = match pool {
             _ if rollback => 1,
             Some(size) if (1..=Semaphore::MAX_PERMITS).contains(&size) => size,
@@ -238,7 +241,7 @@ async fn check_all(queries: &mut [Query], settings: Settings) -> Result<Settings
     let connection = timeout(STARTUP_TIMEOUT, connect)
         .await
         .map_err(|_| "timed out".to_string())
-        .and_then(|result| result.map_err(|error| describe(&error)))
+        .and_then(|result| result.map_err(|error| describe_error(&error)))
         .map_err(|error| format!("cannot connect to the database: {error}"))?;
 
     for query in queries {
@@ -294,7 +297,7 @@ async fn warn_about_nulls(
         let row = connection.client.query_one(sql, &[&table, &number]).await;
         let is_not_null: bool = row
             .and_then(|row| row.try_get(0))
-            .map_err(|error| describe(&error))?;
+            .map_err(|error| describe_error(&error))?;
         if !is_not_null {
             let (name, column) = (query.row.describe(field), column.name());
             let problem =
@@ -354,7 +357,7 @@ impl Pool {
         let settings = &self.settings;
         let open = Connection::open(&settings.config, self.query_count, settings.rollback);
         match timeout_at(deadline, open).await {
-            Ok(result) => result.map_err(|error| describe(&error)),
+            Ok(result) => result.map_err(|error| describe_error(&error)),
             Err(_) => Err("timed out".to_string()),
         }
     }
@@ -764,7 +767,7 @@ impl Connection {
         if matches!(severity, Some(Severity::Fatal | Severity::Panic)) {
             self.ended.set(true);
         }
-        describe(error)
+        describe_error(error)
     }
 
     async fn prepare(&self, query: &Query) -> Result<(), String> {
@@ -891,7 +894,7 @@ fn hint(kind: &Type) -> &'static str {
     }
 }
 
-fn describe(error: &tokio_postgres::Error) -> String {
+pub(crate) fn describe_error(error: &tokio_postgres::Error) -> String {
     match error.source() {
         Some(source) if error.as_db_error().is_some() => source.to_string(),
         Some(source) => format!("{error}: {source}"),

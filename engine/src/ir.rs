@@ -27,6 +27,9 @@ pub struct ColumnDef {
     pub name: String,
     #[serde(rename = "type")]
     pub kind: Type,
+    /// What a row gets when it does not say, if the model says.
+    #[serde(default)]
+    pub default: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

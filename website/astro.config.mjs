@@ -50,7 +50,7 @@ export default defineConfig({
         },
         {
           label: 'Guides',
-          items: ['guides/inputs', 'guides/validation', 'guides/errors', 'guides/models', 'guides/native', 'guides/testing', 'guides/production', 'guides/asgi'],
+          items: ['guides/inputs', 'guides/validation', 'guides/errors', 'guides/models', 'guides/native', 'guides/migrations', 'guides/testing', 'guides/production', 'guides/asgi'],
         },
         {
           label: 'Connectors',

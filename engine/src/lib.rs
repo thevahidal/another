@@ -16,6 +16,7 @@ mod json;
 mod native;
 mod response;
 mod router;
+mod schema;
 mod server;
 mod worker;
 
@@ -34,6 +35,20 @@ fn check_pattern(pattern: &str) -> Option<String> {
     regex::Regex::new(pattern)
         .err()
         .map(|error| error.to_string())
+}
+
+/// The tables of a database as JSON.
+#[pyfunction]
+fn read_schema(py: Python<'_>, database: &str) -> PyResult<String> {
+    py.detach(|| schema::read(database))
+        .map_err(PyValueError::new_err)
+}
+
+/// Makes changes to the tables: SQL statements for Postgres, native changes as JSON.
+#[pyfunction]
+fn change_schema(py: Python<'_>, database: &str, changes: &str) -> PyResult<()> {
+    py.detach(|| schema::change(database, changes))
+        .map_err(PyValueError::new_err)
 }
 
 #[pyfunction]
@@ -116,5 +131,7 @@ fn with_signals(py: Python<'_>, wait: impl FnOnce() -> PyResult<()>) -> PyResult
 fn another_engine(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<inprocess::Engine>()?;
     module.add_function(wrap_pyfunction!(check_pattern, module)?)?;
+    module.add_function(wrap_pyfunction!(read_schema, module)?)?;
+    module.add_function(wrap_pyfunction!(change_schema, module)?)?;
     module.add_function(wrap_pyfunction!(serve, module)?)
 }

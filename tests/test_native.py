@@ -211,7 +211,7 @@ def test_a_file_of_other_tables_is_refused(tmp_path):
     def other() -> list[Other]:
         return Other.all()
 
-    with pytest.raises(ValueError, match="other tables than the models now say"):
+    with pytest.raises(ValueError, match="does not have what the models say"):
         InProcessEngine(app)
 
 
