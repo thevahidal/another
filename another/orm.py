@@ -24,6 +24,11 @@ def parse_chain(handler, node) -> tuple | None:
     return None
 
 
+def selected(field) -> str:
+    """The column, named as the attribute when the two differ."""
+    return quote(field.sql_name) + (f" as {quote(field.name)}" if field.column else "")
+
+
 def quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
@@ -49,7 +54,7 @@ class OrmCompiler:
 
         fields = fields_of(model)
         by_name = {field.name: field for field in fields}
-        columns = ", ".join(quote(field.name) for field in fields)
+        columns = ", ".join(selected(field) for field in fields)
         table, args = quote(model.__table__), []
         reads = terminal in ("all", "first", "count")
 
@@ -64,7 +69,7 @@ class OrmCompiler:
                 raise self.error(call, f"{model.__name__} has no column {model.__key__!r}, its key: set `key=` on the class")
             value = self.infer(key)
             self.same_type(call, field, value)
-            sql = f"select {columns} from {table} where {quote(field.name)} = {bind(value.ir, value.type)}"
+            sql = f"select {columns} from {table} where {quote(field.sql_name)} = {bind(value.ir, value.type)}"
             return one, model, sql, args
 
         if terminal == "create":
@@ -73,7 +78,7 @@ class OrmCompiler:
             names, marks = [], []
             for keyword in call.keywords:
                 field = self.column_named(model, by_name, keyword.value, keyword.arg)
-                names.append(quote(field.name))
+                names.append(quote(field.sql_name))
                 marks.append(bind(self.value(keyword.value, field.type), field.type))
             body = f"({', '.join(names)}) values ({', '.join(marks)})" if names else "default values"
             return one, model, f"insert into {table} {body} returning {columns}", args
@@ -100,7 +105,7 @@ class OrmCompiler:
             sets = []
             for keyword in call.keywords:
                 field = self.column_named(model, by_name, keyword.value, keyword.arg)
-                sets.append(f"{quote(field.name)} = {bind(self.value(keyword.value, field.type), field.type)}")
+                sets.append(f"{quote(field.sql_name)} = {bind(self.value(keyword.value, field.type), field.type)}")
             return execute, int, f"update {table} set {', '.join(sets)}{sql_where}", args
 
         if terminal == "count":
@@ -166,7 +171,7 @@ class OrmCompiler:
         field = self.column(model, by_name, node)
         if field is None:
             raise self.error(node, "`order_by` takes columns, like `User.name` or `desc(User.created)`")
-        return quote(field.name) + direction
+        return quote(field.sql_name) + direction
 
     def condition_sql(self, model, by_name: dict, node, args: list, skip_none: bool) -> str:
         """Turns a condition on columns into SQL. A comparison with a None input is left out if `skip_none`."""
@@ -193,11 +198,11 @@ class OrmCompiler:
                 return self.column_comparison(node, field, op, right, args, skip_none)
         field = self.column(model, by_name, node)
         if field is not None and field.type is bool:
-            return quote(field.name)
+            return quote(field.sql_name)
         raise self.error(node, f"`{ast.unparse(node)}` cannot be a condition: compare a column, like `User.age >= 18`")
 
     def column_comparison(self, node, field, op, right, args: list, skip_none: bool) -> str:
-        column = quote(field.name)
+        column = quote(field.sql_name)
         if isinstance(op, (ast.Is, ast.IsNot)):
             if not (isinstance(right, ast.Constant) and right.value is None):
                 raise self.error(node, "`is` only works with None")

@@ -11,6 +11,7 @@ from uuid import UUID
 
 import another_engine
 
+from .db import Column
 from .validate import Email, Length, Pattern, Range
 
 SCALARS = (str, int, bool, float, Decimal, date, datetime, UUID)
@@ -29,6 +30,12 @@ class Field:
     default: object = NO_DEFAULT
     # What the engine checks on input, from `Annotated[...]`.
     check: dict | None = None
+    # The column's name in a table, when it is not the field's.
+    column: str | None = None
+
+    @property
+    def sql_name(self) -> str:
+        return self.column or self.name
 
     def __post_init__(self) -> None:
         if self.default is not NO_DEFAULT and not is_literal_of(self.default, self.type):
@@ -186,7 +193,8 @@ def fields_of(cls) -> list[Field]:
     result = []
     for field in fields:
         hint, marks = unwrap(hints[field.name])
-        result.append(Field(field.name, hint, arguments[field.name].default, build_check(field.name, hint, marks)))
+        column = next((mark.name for mark in marks if isinstance(mark, Column)), None)
+        result.append(Field(field.name, hint, arguments[field.name].default, build_check(field.name, hint, marks), column))
     return result
 
 
