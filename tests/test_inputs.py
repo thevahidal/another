@@ -92,8 +92,8 @@ def test_body(send, body, query, status, data):
     ("q=a&tag=a", "a"),
     ("q=a&tag=b&exact=true", True),
     ("q=a&page=-9223372036854775808", -2**63),
-    ("q=a&page=0", {}),
-    ("q=&page=-1", {}),
+    ("q=a&page=0", 0),
+    ("q=&page=-1", ""),
 ])
 def test_query(send, query, data):
     assert send("GET", "/search/x", query=query) == (200, data)
@@ -149,15 +149,15 @@ def test_inputs_ir():
     route = json.loads(compile_app(app))["routes"][0]
 
     assert route["inputs"] == [
-        {"in": "path", "name": "id", "type": "int", "nullable": False, "required": True},
-        {"in": "query", "name": "draft", "type": "bool", "nullable": False, "required": False, "default": False},
-        {"in": "body", "name": "title", "type": "str", "nullable": False, "required": True},
-        {"in": "body", "name": "views", "type": "int", "nullable": False, "required": False, "default": 0},
-        {"in": "body", "name": "pinned", "type": "bool", "nullable": False, "required": False, "default": False},
-        {"in": "body", "name": "note", "type": "str", "nullable": True, "required": False, "default": None},
+        {"in": "path", "name": "id", "type": "int"},
+        {"in": "query", "name": "draft", "type": "bool", "default": False},
+        {"in": "body", "name": "title", "type": "str"},
+        {"in": "body", "name": "views", "type": "int", "default": 0},
+        {"in": "body", "name": "pinned", "type": "bool", "default": False},
+        {"in": "body", "name": "note", "type": {"optional": "str"}, "default": None},
+        {"in": "path", "name": "id", "type": "str"},
     ]
-    assert route["code"][0]["if"]["left"] == {"input": 1}
-    assert route["code"][0]["if"]["right"] == {"lit": True}
+    assert route["code"][0]["if"]["condition"] == {"input": 1}
 
 
 def test_inputs_as_query_arguments():
@@ -167,8 +167,8 @@ def test_inputs_as_query_arguments():
 
     route = compile_one(handler)
     assert route["queries"][0]["args"] == [{"input": 0}, {"input": 1}, {"lit": "x"}]
-    assert route["code"][0]["return"]["body"] == [
-        {"lit": '{"post": '}, {"query": 0}, {"lit": ', "title": '}, {"input": 1}, {"lit": "}"},
+    assert route["code"][0]["respond"]["body"] == [
+        {"json": "{"}, {"json": '"post":'}, {"query": 0}, {"json": ","}, {"json": '"title":'}, {"input": 1}, {"json": "}"},
     ]
 
 
@@ -329,9 +329,6 @@ def rejected_handlers():
         (many_fields, "more than 32"),
     ]
 
-    def whole_body(req, body: NewPost):
-        return Response(body)
-
     def unknown_field(req, body: NewPost):
         return Response(body.nope)
 
@@ -390,20 +387,19 @@ def rejected_handlers():
         return Response({}, headers={"x-page": page})
 
     return signature_errors, [
-        (whole_body, "literal"),
-        (unknown_field, "literal"),
-        (field_without_body, "literal"),
-        (truthy_int, "condition must be"),
+        (unknown_field, "NewPost has no field 'nope'"),
+        (field_without_body, "'title' is not an input"),
+        (truthy_int, "condition must be a bool"),
         (mixed_types, "cannot compare int with str"),
         (bool_and_int, "cannot compare int with bool"),
         (big_literal, "64 bits"),
         (never_none, "never None"),
-        (equals_none, "expected an input"),
+        (equals_none, "using `is None`"),
         (replaced_input, "already used"),
         (input_arithmetic, "`page \\+ 1` is valid Python, but arithmetic is not supported yet"),
         (negative_input, "`-page` is valid Python"),
         (arithmetic_in_condition, "`page \\* 2` is valid Python"),
-        (negative_literal, "response data can only contain"),
+        (negative_literal, "`str` cannot be called here"),
         (input_in_header, "literal"),
     ]
 
@@ -438,7 +434,7 @@ def test_ignored_argument_compiles_unless_it_is_used():
         return Response(limit)
 
     assert compile_one(unused)["inputs"] == []
-    with pytest.raises(CompileError, match="response data"):
+    with pytest.raises(CompileError, match="'limit' is not an input"):
         compile_one(used)
 
 

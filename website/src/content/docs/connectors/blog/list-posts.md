@@ -23,7 +23,7 @@ Restart the server and ask for them:
 
 ```console
 $ curl localhost:8000/posts
-{"posts": [{"id": 3, "author_id": 2, "title": "Reading from Postgres", "published_on": "2026-03-15"}, {"id": 2, "author_id": 1, "title": "Why 100% compiled?", "published_on": "2026-02-10"}, {"id": 1, "author_id": 1, "title": "Hello, engine", "published_on": "2026-01-05"}]}
+{"posts":[{"id":3,"author_id":2,"title":"Reading from Postgres","published_on":"2026-03-15"},{"id":2,"author_id":1,"title":"Why 100% compiled?","published_on":"2026-02-10"},{"id":1,"author_id":1,"title":"Hello, engine","published_on":"2026-01-05"}]}
 ```
 
 `db.all` gives a list of rows, and each row becomes a JSON object with its columns in the order you selected them. Rows go from Postgres to the response in Rust, without becoming Python objects.

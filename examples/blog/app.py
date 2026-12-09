@@ -5,8 +5,8 @@ app = Another()
 
 
 @app.get("/health")
-def health(req):
-    return Response({"status": "ok"})
+def health() -> str:
+    return "ok"
 
 
 @app.get("/posts")

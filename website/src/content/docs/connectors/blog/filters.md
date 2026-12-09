@@ -25,11 +25,11 @@ def list_posts(req, author: int | None = None, search: str | None = None, limit:
 
 ```console
 $ curl "localhost:8000/posts?search=engine&limit=5"
-{"posts": [{"id": 1, "author_id": 1, "title": "Hello, engine", "published_on": "2026-01-05"}], "limit": 5, "offset": 0}
+{"posts":[{"id":1,"author_id":1,"title":"Hello, engine","published_on":"2026-01-05"}],"limit":5,"offset":0}
 $ curl "localhost:8000/posts?author=2"
-{"posts": [{"id": 3, "author_id": 2, "title": "Reading from Postgres", "published_on": "2026-03-15"}], "limit": 20, "offset": 0}
+{"posts":[{"id":3,"author_id":2,"title":"Reading from Postgres","published_on":"2026-03-15"}],"limit":20,"offset":0}
 $ curl "localhost:8000/posts?limit=many"
-{"error": "query.limit: expected int"}
+{"error":"query.limit: expected int"}
 ```
 
 Three things are going on:

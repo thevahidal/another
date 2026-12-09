@@ -75,7 +75,7 @@ def test_request():
 
     assert (status, data) == (200, {"name": "a b?é\n", "page": 2})
     assert headers == {
-        b"content-type": b"application/json", b"x-version": b"2", b"content-length": b"%d" % len(json.dumps(data)),
+        b"content-type": b"application/json", b"x-version": b"2", b"content-length": b"%d" % len('{"name":"a b?é\\n","page":2}'.encode()),
     }
 
 

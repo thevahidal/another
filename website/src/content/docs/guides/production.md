@@ -45,8 +45,8 @@ from another import Another, Response, db
 app = Another()
 
 @app.get("/health")
-def health(req):
-    return Response({"status": "ok"})
+def health() -> str:
+    return "ok"
 
 @app.get("/ready")
 def ready(req):
@@ -56,9 +56,9 @@ def ready(req):
 
 ```console
 $ curl localhost:8000/health
-{"status": "ok"}
+"ok"
 $ curl localhost:8000/ready
-{"database": {"ok": true}}
+{"database":{"ok":true}}
 ```
 
 `/ready` answers `503` or `500` when the database can't.

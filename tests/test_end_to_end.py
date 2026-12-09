@@ -59,11 +59,11 @@ def blog_port(database):
         "others": [{"id": 2}, {"id": 3}],
     }),
     ("/users/9", 404, {"error": "User not found"}),
-    ("/users/abc", 400, {"error": "Invalid parameter"}),
+    ("/users/abc", 422, {"error": "Invalid parameter"}),
     ("/one/1", 200, {"id": 1}),
-    ("/one/9", 200, {}),
+    ("/one/9", 200, None),
     ("/all/1", 200, [{"id": 1}]),
-    ("/all/9", 200, {}),
+    ("/all/9", 200, []),
     ("/branches/1", 200, [{"id": 1}, {"again": {"id": 1}}, "1"]),
     ("/branches/2", 201, {"user": {"id": 2}}),
     ("/branches/9", 200, {"missing": None, "first": {"id": 1}}),
@@ -72,7 +72,7 @@ def test_handlers_with_queries(port, path, status, data):
     with Client(port) as client:
         response = client.request(get(path))
 
-    assert (response[0], response[2]) == (status, json.dumps(data))
+    assert (response[0], response[2]) == (status, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
 
 
 def test_client_with_queries(monkeypatch, database):
@@ -90,7 +90,7 @@ POSTS = [
 
 
 @pytest.mark.parametrize("path, status, data", [
-    ("/health", 200, {"status": "ok"}),
+    ("/health", 200, "ok"),
     ("/posts", 200, {"posts": POSTS, "limit": 20, "offset": 0}),
     ("/posts?author=1", 200, {"posts": POSTS[1:], "limit": 20, "offset": 0}),
     ("/posts?search=ENGINE", 200, {"posts": POSTS[2:], "limit": 20, "offset": 0}),
@@ -118,4 +118,4 @@ def test_blog_example(blog_port, path, status, data):
     with Client(blog_port) as client:
         response = client.request(get(path))
 
-    assert (response[0], response[2]) == (status, json.dumps(data))
+    assert (response[0], response[2]) == (status, json.dumps(data, ensure_ascii=False, separators=(",", ":")))

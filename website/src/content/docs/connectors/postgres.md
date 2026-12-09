@@ -21,8 +21,12 @@ def get_author(req, id: int):
 
 ```console
 $ curl localhost:8000/authors/1
-{"author": {"id": 1, "name": "Ada"}, "posts": [{"id": 1, "title": "Hello, engine"}, {"id": 2, "title": "Why 100% compiled?"}]}
+{"author":{"id":1,"name":"Ada"},"posts":[{"id":1,"title":"Hello, engine"},{"id":2,"title":"Why 100% compiled?"}]}
 ```
+
+:::caution[This will change]
+A handler with queries takes the request as `req` and returns a `Response`, as in 0.4. A later step of 0.5 replaces this with [typed output](/another/reference/python/#output) and typed queries.
+:::
 
 The examples on this page use the tables from the [blog tutorial](/another/connectors/blog/setup/).
 
@@ -48,7 +52,7 @@ Columns and arguments can be `bool`, `int2`, `int4`, `int8`, `text` or `varchar`
 | `bool` | `bool` |
 | `str` and `req.params["name"]` | Any of the types. The text is converted |
 
-A value that doesn't convert, such as a number too big for an `int4` column, is answered with `{"error": "Invalid parameter"}`. The status is `422` for an input and `400` for `req.params`.
+A value that doesn't convert, such as a number too big for an `int4` column, is answered with `{"error":"Invalid parameter"}`. The status is `422`.
 
 ## Checked at startup
 
@@ -98,7 +102,7 @@ def set_bio(req, id: int, body: Bio):
 
 ```console
 $ curl -X PUT localhost:8000/authors/2/bio -H "content-type: application/json" -d '{"text": "Likes kernels."}'
-{"id": 2, "bio": "Likes kernels."}
+{"id":2,"bio":"Likes kernels."}
 ```
 
 :::caution[One write per handler]

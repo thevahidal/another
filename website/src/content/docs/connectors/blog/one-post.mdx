@@ -27,11 +27,11 @@ def get_post(req, id: int):
 
 ```console
 $ curl localhost:8000/posts/1
-{"post": {"id": 1, "title": "Hello, engine", "content": "The first post.", "published_on": "2026-01-05", "author_id": 1, "author_name": "Ada"}, "comments": [{"id": 1, "name": "Grace", "content": "Nice start!"}, {"id": 2, "name": "Alan", "content": "Does it halt?"}]}
+{"post":{"id":1,"title":"Hello, engine","content":"The first post.","published_on":"2026-01-05","author_id":1,"author_name":"Ada"},"comments":[{"id":1,"name":"Grace","content":"Nice start!"},{"id":2,"name":"Alan","content":"Does it halt?"}]}
 $ curl localhost:8000/posts/4
-{"error": "Post not found"}
+{"error":"Post not found"}
 $ curl localhost:8000/posts/first
-{"error": "path.id: expected int"}
+{"error":"path.id: expected int"}
 ```
 
 `id` is in the path and has a type hint, so it is checked before any query runs. `db.one` gives a row, or `None` when there is none. Post 4 is a draft, so it looks like it doesn't exist.
@@ -46,7 +46,7 @@ One more route for authors, and the blog is done:
 
 ```console
 $ curl localhost:8000/authors/2
-{"id": 2, "name": "Linus", "bio": null}
+{"id":2,"name":"Linus","bio":null}
 ```
 
 ## Where to go from here
