@@ -21,8 +21,8 @@ DB_PATHS = ["/users/[1-9][0-9]{3}"]
 
 def server_command(side, port, workers, db):
     if side == "baseline":
-        app = "bench.db_baseline:app" if db else "bench.app:app"
-        command = ["uvicorn", app, "--no-access-log", "--log-level", "warning"]
+        app = "bench.db_baseline:app" if db else "bench.baseline:app"
+        command = ["uvicorn", app, "--no-access-log", "--log-level", "warning", "--lifespan", "on"]
     else:
         command = ["another", "run", "bench.db_app:app" if db else "bench.app:app"]
     return [sys.executable, "-m", *command, "--host", HOST, "--port", str(port), "--workers", str(workers)]
