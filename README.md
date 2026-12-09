@@ -57,55 +57,39 @@ The [tutorial](https://thevahidal.github.io/another/tutorial/menu/) builds a sma
 from dataclasses import dataclass
 
 from another import Another
-from another.db import execute, many, one
+from another.db import Model
 from another.errors import NotFound
 
 app = Another()
-
-@dataclass
-class Writer:
-    id: int
-    name: str
-
-@dataclass
-class Post:
-    id: int
-    title: str
-
-@dataclass
-class Author:
-    id: int
-    name: str
-    posts: list[Post]
-
-@app.get("/authors/{id}")
-def get_author(id: int) -> Author:
-    author = one(Writer, t"select id, name from authors where id = {id}")
-    posts = many(Post, t"select id, title from posts where author_id = {author.id}")
-    return Author(author.id, author.name, posts)
-
-@app.delete("/posts/{id}")
-def delete_post(id: int) -> None:
-    deleted = execute(t"delete from posts where id = {id}")
-    if not deleted:
-        raise NotFound("No such post")
-```
-
-Tables can also be classes, which compile to the same checked SQL:
-
-```python
-from another.db import Model
 
 class Author(Model):
     id: int
     name: str
 
+class Post(Model):
+    id: int
+    author_id: int
+    title: str
+
+@dataclass
+class AuthorPage:
+    author: Author
+    posts: list[Post]
+
 @app.get("/authors/{id}")
-def get_author(id: int) -> Author:
-    return Author.get(id)
+def get_author(id: int) -> AuthorPage:
+    author = Author.get(id)
+    posts = Post.filter(Post.author_id == author.id).all()
+    return AuthorPage(author, posts)
+
+@app.delete("/posts/{id}")
+def delete_post(id: int) -> None:
+    deleted = Post.filter(Post.id == id).delete()
+    if not deleted:
+        raise NotFound("No such post")
 ```
 
-Queries in SQL are [t-strings](https://docs.python.org/3.14/library/string.templatelib.html), so `{id}` is always a parameter and never text in the SQL. At startup each query is prepared and its columns are checked against the dataclass. A missing author is a 404, and a handler that writes is one transaction. See [Models](https://thevahidal.github.io/another/guides/models/) and the [Postgres connector](https://thevahidal.github.io/another/connectors/postgres/).
+A model is a class for a table, and each call on it compiles to SQL. For joins and anything else a model can't say, write the SQL yourself with `one`, `maybe`, `many` and `execute` from `another.db`; they take [t-strings](https://docs.python.org/3.14/library/string.templatelib.html), so `{id}` is always a parameter and never text in the SQL. At startup each query is prepared and its columns are checked against the dataclass. A missing author is a 404, and a handler that writes is one transaction. See [Models](https://thevahidal.github.io/another/guides/models/) and the [Postgres connector](https://thevahidal.github.io/another/connectors/postgres/).
 
 ## Before you use it
 
