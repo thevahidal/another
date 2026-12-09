@@ -87,11 +87,18 @@ def fields_of(cls) -> list[Field]:
     for field in fields:
         if field.default_factory is not MISSING:
             raise SignatureError(f"field {field.name!r} cannot use default_factory")
-    return [Field(name, hints[name], argument.default) for name, argument in arguments.items()]
+    return [Field(field.name, hints[field.name], arguments[field.name].default) for field in fields]
 
 
 def has_custom_code(cls) -> bool:
     """Whether creating an object or reading its fields runs code the engine would skip."""
+    if type(cls).__call__ is not type.__call__:
+        return True
+    for field in dataclasses.fields(cls):
+        attribute = inspect.getattr_static(cls, field.name, None)
+        # With `slots=True` each field is a member descriptor.
+        if inspect.isdatadescriptor(attribute) and not inspect.ismemberdescriptor(attribute):
+            return True
     for name in ("__new__", "__init__", "__setattr__", "__getattribute__"):
         method = getattr(cls, name)
         # Methods written by @dataclass come from a string, not from a file.

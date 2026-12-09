@@ -28,10 +28,10 @@ class Route:
         # Hints that do not resolve only matter on inputs.
         signature = inspect.signature(handler, follow_wrapped=False, annotation_format=Format.FORWARDREF)
         parameters = list(signature.parameters.values())
-        self.is_legacy = is_legacy(signature)
         self.returns = None
         try:
             check_path(path, self.param_names)
+            self.is_legacy = is_legacy(handler, signature)
             if self.is_legacy:
                 if status is not None or headers is not None:
                     raise SignatureError("`status=` and `headers=` on the route need a handler with a return type")
@@ -62,12 +62,14 @@ def check_path(path: str, param_names: list) -> None:
             raise SignatureError(f"path {path!r} has a parameter that is not a whole segment, like '/{{name}}'")
 
 
-def is_legacy(signature) -> bool:
+def is_legacy(handler, signature) -> bool:
     """Whether the handler takes the request and returns a Response, as in 0.4."""
-    if signature.return_annotation not in (signature.empty, Response):
+    if resolve_hint(handler, signature.return_annotation, "return") not in (signature.empty, Response):
         return False
     first = next(iter(signature.parameters.values()), None)
-    return first is not None and (first.name == "req" or first.annotation in (first.empty, Request))
+    if first is None:
+        return False
+    return first.name == "req" or resolve_hint(handler, first.annotation, first.name) in (first.empty, Request)
 
 
 def is_ignored(parameter) -> bool:

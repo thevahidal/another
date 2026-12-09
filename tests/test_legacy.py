@@ -271,6 +271,12 @@ def rejected_handlers():
             return Response({})
         return Response({})
 
+    def infinite(req):
+        return Response({"a": 1e999})
+
+    def negative_infinite(req):
+        return Response([-1e999])
+
     def f_string(req):
         return Response(f"{1}")
 
@@ -512,6 +518,8 @@ def rejected_handlers():
         (request_body, "request.body cannot be compiled: add an argument .* dataclass"),
         (request_query_in_condition, "req.query cannot be compiled"),
         (query_field_in_condition, "'user' can only be used whole"),
+        (infinite, "too large for a float"),
+        (negative_infinite, "too large for a float"),
         (f_string, "f-strings are not supported yet"),
         (empty_set_call, "`set` cannot be called here"),
         (local_response, "direct call"),
