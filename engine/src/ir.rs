@@ -110,9 +110,7 @@ pub struct Query {
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     /// The row, or null without one.
-    #[serde(alias = "one")]
     Maybe,
-    #[serde(alias = "all")]
     Many,
 }
 

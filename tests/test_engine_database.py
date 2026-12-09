@@ -87,7 +87,7 @@ def database(tmp_path_factory):
         database.stop()
 
 
-def query(sql, *args, mode="one"):
+def query(sql, *args, mode="maybe"):
     return {"sql": sql, "mode": mode, "args": args}
 
 
@@ -123,15 +123,15 @@ IR = make_ir(
         when(is_none(0), abort(404, "User not found")),
         respond(text('{"user":'), result(0), text(',"all":'), result(1), text(',"id":'), value(0), text("}")),
         inputs=texts("id"),
-        queries=[query("SELECT * FROM users WHERE id = $1", value(0)), query(ALL_USERS, mode="all")],
+        queries=[query("SELECT * FROM users WHERE id = $1", value(0)), query(ALL_USERS, mode="many")],
     ),
-    handler("HEAD", "/all", respond(result(0)), queries=[query(ALL_USERS, mode="all")]),
-    handler("GET", "/all", respond(result(0)), queries=[query(ALL_USERS, mode="all")]),
+    handler("HEAD", "/all", respond(result(0)), queries=[query(ALL_USERS, mode="many")]),
+    handler("GET", "/all", respond(result(0)), queries=[query(ALL_USERS, mode="many")]),
     handler("GET", "/first", respond(result(0)), queries=[query(ALL_USERS)]),
     handler("GET", "/one/{id}", respond(result(0)), inputs=texts("id"), queries=[query("SELECT id FROM users WHERE id = $1", value(0))]),
     handler(
         "GET", "/list/{id}", respond(result(0)),
-        inputs=texts("id"), queries=[query("SELECT id FROM users WHERE id = $1", value(0), mode="all")],
+        inputs=texts("id"), queries=[query("SELECT id FROM users WHERE id = $1", value(0), mode="many")],
     ),
     handler(
         "GET", "/wrapped/{id}",
@@ -149,7 +149,7 @@ IR = make_ir(
     handler("GET", "/divide/{v}", respond(result(0)), inputs=texts("v"), queries=[query("SELECT 1 / $1::int4 AS v", value(0))]),
     handler("GET", "/changing", respond(result(0)), queries=[query("SELECT * FROM changing")]),
     handler("GET", "/large", respond(result(0)), queries=[
-        query("SELECT n, repeat('x', 1000) AS t FROM generate_series(1, 5000) AS n", mode="all"),
+        query("SELECT n, repeat('x', 1000) AS t FROM generate_series(1, 5000) AS n", mode="many"),
     ]),
     handler("GET", "/sleep", respond(result(0)), queries=[sleep(0.5)]),
     handler("GET", "/sleep-twice", respond(result(0)), queries=[sleep(0.5), sleep(0.5)]),

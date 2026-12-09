@@ -481,7 +481,7 @@ mod tests {
                 respond(json!([{"query": 2}]))[0],
             ]),
         );
-        route["queries"] = json!([query("one"), query("one"), query("all")]);
+        route["queries"] = json!([query("maybe"), query("maybe"), query("many")]);
         let app = build(json!([route])).unwrap();
 
         let cases = [
@@ -500,7 +500,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_queries() {
-        let query = |args| json!({"sql": "", "mode": "one", "args": args});
+        let query = |args| json!({"sql": "", "mode": "maybe", "args": args});
         let cases = [
             (
                 json!([query(json!([{"input": 0}]))]),
