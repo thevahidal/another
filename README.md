@@ -57,10 +57,11 @@ The [tutorial](https://thevahidal.github.io/another/tutorial/menu/) builds a sma
 from dataclasses import dataclass
 
 from another import Another
+from another.databases.postgres import Postgres
 from another.db import Model
 from another.errors import NotFound
 
-app = Another()
+app = Another(database=Postgres("postgresql://user:password@localhost:5432/blog"))
 
 class Author(Model):
     id: int
@@ -89,14 +90,15 @@ def delete_post(id: int) -> None:
         raise NotFound("No such post")
 ```
 
-Point the engine at your database with an environment variable, then start the server:
+The database is a setting of the app, in the code where you can see it:
 
-```bash
-export DATABASE_URL=postgres://user:password@localhost:5432/blog
-python -m another run main:app
+```python
+from another.databases.postgres import Postgres
+
+app = Another(database=Postgres("postgresql://user:password@localhost:5432/blog", pool=4))
 ```
 
-Without `DATABASE_URL` an app with queries refuses to start. `DATABASE_POOL` sets the connections per worker (default 2). There is no setting in code yet.
+`pool` is the connections each worker keeps (default 2). There is no environment variable: an app with queries and no `database=` refuses to start and says what to add. If you keep the password out of the file, read it yourself, with `os.environ[...]`, so it is visible there too.
 
 A model is a class for a table, and each call on it compiles to SQL. For joins and anything else a model can't say, write the SQL yourself with `one`, `maybe`, `many` and `execute` from `another.db`; they take [t-strings](https://docs.python.org/3.14/library/string.templatelib.html), so `{id}` is always a parameter and never text in the SQL. At startup each query is prepared and its columns are checked against the dataclass. A missing author is a 404, and a handler that writes is one transaction. See [Models](https://thevahidal.github.io/another/guides/models/) and the [Postgres connector](https://thevahidal.github.io/another/connectors/postgres/).
 

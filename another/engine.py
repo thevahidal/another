@@ -13,7 +13,11 @@ CONNECTION_HEADERS = {b"connection", b"content-length", b"expect", b"host", b"tr
 
 class InProcessEngine:
     def __init__(self, app, database: str | None = None) -> None:
-        self.engine = another_engine.Engine(compile_app(app), database=database, rollback=database is not None)
+        """`database` is a url that replaces the app's, with everything one transaction that is rolled back."""
+        arguments = app.database.engine_arguments() if app.database else {}
+        if database is not None:
+            arguments = {"database": database, "rollback": True}
+        self.engine = another_engine.Engine(compile_app(app), **arguments)
         # Also closes it when it is garbage collected and before Python exits.
         self.close = weakref.finalize(self, self.engine.close)
 

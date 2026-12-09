@@ -46,4 +46,4 @@ The engine answers these itself, always as `{"error":"..."}`:
 
 `Cannot compile` means a handler uses Python that is [not supported](/another/reference/python/). It names the file and line.
 
-`Cannot serve` usually means a problem with the database, such as a missing `DATABASE_URL` or a query that Postgres rejects. It names the route and the query if there is one.
+`Cannot serve` usually means a problem with the database, such as a missing `database=` or a query that Postgres rejects. It names the route and the query if there is one.

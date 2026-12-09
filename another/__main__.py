@@ -36,7 +36,8 @@ def main() -> None:
         sys.exit(f"Cannot compile {args.app}\n{e}")
 
     try:
-        another_engine.serve(ir, args.host, args.port, args.workers)
+        arguments = app.database.engine_arguments() if app.database else {}
+        another_engine.serve(ir, args.host, args.port, args.workers, **arguments)
     except ValueError as e:
         sys.exit(f"Cannot serve {args.app}\n{e}")
 

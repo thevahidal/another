@@ -19,11 +19,8 @@ Imports `app` from `module`, compiles it, checks its queries and serves it until
 
 The module is looked up from the current directory, like with `python -m`.
 
-## Environment variables
+## Settings
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `DATABASE_URL` | none | Postgres to connect to, like `postgres://user:password@host:5432/name`. Needed only if a handler has queries |
-| `DATABASE_POOL` | `2` | Database connections per worker |
+The command reads no environment variables. The database is part of the app: `Another(database=Postgres(url, pool=2))`.
 
 There are no other settings. The timeouts and sizes in [Limits](/another/reference/limits/) are fixed.

@@ -3,7 +3,7 @@ title: Postgres
 description: Connect an app to Postgres, read rows with one, maybe and many, and write in transactions.
 ---
 
-Postgres is a connector: an app works without it. It is built in, and it is the only connector so far. Set `DATABASE_URL` before starting the server.
+Postgres is a connector: an app works without it. It is built in, and it is the only connector so far. Pass it to the app: `Another(database=Postgres("postgresql://user:password@host/name"))`, with `from another.databases.postgres import Postgres`.
 
 This page is about raw SQL in t-strings. For tables as classes, with `get`, `filter` and `create`, see [Models](/another/guides/models/).
 
@@ -218,6 +218,6 @@ A handler has 10 seconds for the database, waiting for a connection included. Af
 
 ## Connections
 
-Each worker keeps its own pool of 2 connections. Change it with `DATABASE_POOL`. See [Production](/another/guides/production/#database-connections) for how to choose a number.
+Each worker keeps its own pool of 2 connections. Change it with `Postgres(url, pool=4)`. See [Production](/another/guides/production/#database-connections) for how to choose a number.
 
 Connections to Postgres are not encrypted.

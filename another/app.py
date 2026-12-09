@@ -9,7 +9,8 @@ class Decorator(Protocol):
 
 
 class Another:
-    def __init__(self) -> None:
+    def __init__(self, *, database=None) -> None:
+        self.database = database
         self.routes = []
         self.engine = None
 

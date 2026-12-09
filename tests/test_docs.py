@@ -24,5 +24,5 @@ def test_readme_postgres_sample_compiles(tmp_path):
 
 
 def test_engine_signature_in_contract():
-    assert "`another_engine.Engine(ir, database=None, rollback=False)`" in (ROOT / "docs/engine-contract.md").read_text()
-    another_engine.Engine(json.dumps({"version": 5, "types": [], "routes": []}), database=None, rollback=False).close()
+    assert "`another_engine.Engine(ir, database=None, pool=None, rollback=False)`" in (ROOT / "docs/engine-contract.md").read_text()
+    another_engine.Engine(json.dumps({"version": 5, "types": [], "routes": []}), database=None, pool=None, rollback=False).close()

@@ -335,7 +335,7 @@ Processes:
   compiled and the queries are checked there, so a mistake still stops the server.
 - A request without a lifespan startup is a clear error that says to turn lifespan on.
 - The lifespan shutdown closes the engine. It must be closed before Python exits.
-- Each server process has its own engine, so Postgres sees processes × `DATABASE_POOL` connections.
+- Each server process has its own engine, so Postgres sees processes × the pool connections.
 
 Costs:
 

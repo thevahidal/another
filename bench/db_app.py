@@ -1,10 +1,11 @@
+import os
 from dataclasses import dataclass
 
 from another import Another
+from another.databases.postgres import Postgres
 from another.db import many, one
 
-
-app = Another()
+app = Another(database=Postgres(os.environ["DATABASE_URL"], pool=int(os.environ["DATABASE_POOL"])))
 
 
 @dataclass

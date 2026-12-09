@@ -1,11 +1,13 @@
+import os
 from dataclasses import dataclass
 from datetime import date
 
 from another import Another
+from another.databases.postgres import Postgres
 from another.db import Model, execute, many, maybe, one
 from another.errors import NotFound
 
-app = Another()
+app = Another(database=Postgres(os.environ.get("DATABASE_URL", "postgresql://localhost/blog")))
 
 MAX_LIMIT = 100
 

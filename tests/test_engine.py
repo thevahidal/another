@@ -129,8 +129,10 @@ def free_port():
 def start_engine(workers=2, ir=IR, env=None):
     port = free_port()
     code = (
-        "import sys, another_engine\n"
-        "another_engine.serve(sys.stdin.read(), '127.0.0.1', int(sys.argv[1]), workers=int(sys.argv[2]))\n"
+        "import os, sys, another_engine\n"
+        "pool = os.environ.get('DATABASE_POOL')\n"
+        "another_engine.serve(sys.stdin.read(), '127.0.0.1', int(sys.argv[1]), workers=int(sys.argv[2]),\n"
+        "                     database=os.environ.get('DATABASE_URL'), pool=int(pool) if pool else None)\n"
         "print('stopped')\n"
     )
     process = subprocess.Popen(

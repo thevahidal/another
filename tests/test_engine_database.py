@@ -574,10 +574,10 @@ def test_bad_queries_stop_the_server(database, monkeypatch, broken, message):
 
 
 @pytest.mark.parametrize("url, pool, message", [
-    (None, None, "DATABASE_URL must be set"),
-    ("nonsense", None, "DATABASE_URL"),
+    (None, None, "no database"),
+    ("nonsense", None, "database url"),
     ("postgres://test@127.0.0.1:1/postgres", None, "cannot connect to the database"),
-    ("postgres://test@127.0.0.1:1/postgres", "0", "DATABASE_POOL"),
+    ("postgres://test@127.0.0.1:1/postgres", "0", "the pool must be"),
 ])
 def test_bad_settings_stop_the_server(monkeypatch, url, pool, message):
     for name, value in [("DATABASE_URL", url), ("DATABASE_POOL", pool)]:
