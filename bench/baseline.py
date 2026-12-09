@@ -2,8 +2,8 @@ import json
 
 # No framework and prebuilt bodies: about as little work as Python can do per request
 RESPONSES = {
-    "/hello": json.dumps({"message": "hello world"}).encode(),
-    "/users": json.dumps({"name": "Ada"}).encode(),
+    "/hello": json.dumps({"message": "hello world"}, separators=(",", ":")).encode(),
+    "/users": json.dumps({"name": "Ada"}, separators=(",", ":")).encode(),
 }
 
 

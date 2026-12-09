@@ -4,6 +4,9 @@ import os
 
 import asyncpg
 
+USER = "SELECT id, name, email FROM users WHERE id = $1"
+POSTS = "SELECT id, title FROM posts WHERE user_id = $1 ORDER BY id"
+
 
 async def keep_session(connection):
     pass
@@ -21,14 +24,21 @@ async def lifespan(receive, send):
     await send({"type": "lifespan.shutdown.complete"})
 
 
-async def get_user(user_id):
-    user, posts = await asyncio.gather(
-        pool.fetchrow("SELECT id, name, email FROM users WHERE id = $1", user_id),
-        pool.fetch("SELECT id, title FROM posts WHERE user_id = $1 ORDER BY id", user_id),
-    )
+def profile(user, posts):
     if user is None:
         return 404, {"error": "User not found"}
     return 200, {"user": dict(user), "posts": [dict(post) for post in posts]}
+
+
+async def get_user(user_id):
+    user, posts = await asyncio.gather(pool.fetchrow(USER, user_id), pool.fetch(POSTS, user_id))
+    return profile(user, posts)
+
+
+async def get_profile(user_id):
+    user = await pool.fetchrow(USER, user_id)
+    posts = await pool.fetch(POSTS, user["id"]) if user else None
+    return profile(user, posts)
 
 
 async def app(scope, receive, send):
@@ -36,8 +46,9 @@ async def app(scope, receive, send):
         await lifespan(receive, send)
         return
 
-    status, data = await get_user(int(scope["path"].removeprefix("/users/")))
-    body = json.dumps(data).encode()
+    _, route, user_id = scope["path"].split("/")
+    status, data = await (get_user if route == "users" else get_profile)(int(user_id))
+    body = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode()
     await send({"type": "http.response.start", "status": status,
                 "headers": [(b"content-type", b"application/json"), (b"content-length", b"%d" % len(body))]})
     await send({"type": "http.response.body", "body": body})
