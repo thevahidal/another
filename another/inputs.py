@@ -2,7 +2,7 @@ import dataclasses
 import typing
 from dataclasses import dataclass
 
-from .types import NO_DEFAULT, SCALARS, Field, SignatureError, check_type, fields_of, is_optional, without_none
+from .types import NO_DEFAULT, Field, SignatureError, check_type, fields_of, is_optional, is_scalar, without_none
 
 MAX_INPUTS = 32
 
@@ -14,8 +14,10 @@ class Input(Field):
     def __post_init__(self) -> None:
         if self.source == "body":
             check_type(self.type)
-        elif without_none(self.type) not in SCALARS:
-            raise SignatureError(f"{self.source} input {self.name!r} must be a str, int or bool")
+        elif not is_scalar(without_none(self.type)):
+            raise SignatureError(f"{self.source} input {self.name!r} must be one value, like a str, int or date, not a list or dataclass")
+        else:
+            check_type(self.type)
         super().__post_init__()
 
 

@@ -1,5 +1,6 @@
 import ast
 from dataclasses import is_dataclass, replace
+from decimal import Decimal
 from http import HTTPStatus
 from types import NoneType
 from typing import get_args, get_origin
@@ -8,7 +9,7 @@ from .expressions import ARITHMETIC, ExpressionCompiler, Scope, Types, Value, ca
 from .language import abort, execute, many, maybe, one
 from .source import find_function, find_global, statements
 from .sql import skip_quoted, writes
-from .types import SCALARS, SignatureError, check_type, type_name, without_none
+from .types import SCALARS, SignatureError, check_type, is_scalar, type_name, without_none
 
 QUERIES = (one, maybe, many, execute)
 MODES = {one: "maybe", maybe: "maybe", many: "many", execute: "execute"}
@@ -126,7 +127,7 @@ class HandlerCompiler(ExpressionCompiler):
         arguments = self.bind(call, function)
         row = find_global(self.handler, arguments["row"]) if "row" in arguments else int
         if row not in SCALARS and not (isinstance(row, type) and is_dataclass(row)):
-            raise self.error(call, "the row type must be a module-level dataclass, or str, int or bool for one column")
+            raise self.error(call, "the row type must be a module-level dataclass, or a type like str or int for one column")
         try:
             check_type(row)
         except SignatureError as e:
@@ -155,7 +156,7 @@ class HandlerCompiler(ExpressionCompiler):
         if fallback:
             if function is one:
                 raise self.error(node, "`one` answers 404 by itself, so `or` never applies: write `maybe(...) or abort(...)`")
-            if function is maybe and row in SCALARS:
+            if function is maybe and row in (str, int, bool, float, Decimal):
                 raise self.error(node, f"a {row.__name__} that is stored as {row()!r} would be false: check `is None` instead")
             fetch["missing"] = self.abort(fallback)["abort"]
         elif function is one:
@@ -213,8 +214,11 @@ class HandlerCompiler(ExpressionCompiler):
                 name = ast.unparse(part.value)
                 raise self.error(node, f"`{{{name}}}` is inside quotes or a comment, so it is not a value: write `'%' || {{{name}}} || '%'`, not `'%{{{name}}}%'`")
             value = self.infer(part.value)
-            if without_none(value.type) not in SCALARS:
-                raise self.error(node, f"`{ast.unparse(part.value)}` in a query must be a str, int or bool")
+            kind = without_none(value.type)
+            if get_origin(kind) is list:
+                kind = without_none(*get_args(kind))
+            if not is_scalar(kind):
+                raise self.error(node, f"`{ast.unparse(part.value)}` in a query must be one value, like a str or int, or a list of them")
             args.append({"value": value.ir, "type": self.types.type(value.type)})
             sql += f"${len(args)}"
         return sql, args

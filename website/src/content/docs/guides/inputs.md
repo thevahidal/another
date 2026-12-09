@@ -50,13 +50,19 @@ $ curl "localhost:8000/users/7/posts" -H "content-type: application/json" -d '{"
 
 ## Types
 
-The types are `str`, `int` and `bool`. Floats and custom validation are not supported.
+The types are `str`, `int`, `bool`, `float`, `Decimal`, `date`, `datetime`, `UUID` and `Literal` of strings. Custom validation is not supported.
 
 | Type | In the path or query | In JSON |
 |---|---|---|
 | `str` | Any text | A string |
 | `int` | Digits with an optional `-`, 64-bit | An integer, 64-bit. `"1"`, `1.0` and `true` are refused |
 | `bool` | `true` or `false` | `true` or `false` |
+| `float` | A JSON number, like `1.5` or `-2e3` | A finite number. `1` becomes `1.0` |
+| `Decimal` | Digits with an optional `-` and `.`, like `9.90` | The same, as a string |
+| `date` | `2026-03-15` | The same, as a string |
+| `datetime` | `2026-03-15T10:00:00Z`, or with an offset like `+02:00` | The same, as a string. It must have `Z` or an offset |
+| `UUID` | `123e4567-e89b-12d3-a456-426614174000`, in any case | The same, as a string |
+| `Literal["a", "b"]` | One of its values | One of its values, as a string |
 | `T \| None` | Left out | Left out if it has a default, or `null` |
 
 If a query parameter is repeated, the last one wins. Unknown JSON fields are ignored.

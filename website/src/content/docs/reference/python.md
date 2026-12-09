@@ -56,7 +56,8 @@ Every path must end in `return` or `abort`. Only a handler with `-> None` may ju
 |---|---|
 | A dataclass | An object, with the fields in order |
 | `list[T]` | An array |
-| `str`, `int`, `bool` | That value |
+| `str`, `int`, `bool`, `float` | That value |
+| `Decimal`, `date`, `datetime`, `UUID`, `Literal[...]` | A string, as in the [Postgres types](/another/connectors/postgres/#types) |
 | `T \| None` | The value or `null` |
 | `None` | None, with status 204 |
 
@@ -75,15 +76,19 @@ The route sets the rest:
 |---|---|
 | Inputs and their fields | `id`, `item`, `item.product` |
 | Literals | `"tea"`, `5`, `True`, `None` |
-| Constants from the top level of a module | `MAX_PAGE`, if it is a `str`, `int` or `bool`. It is read once, at startup |
+| Constants from the top level of a module | `MAX_PAGE`, if it is a `str`, `int`, `bool` or `float`. It is read once, at startup |
 | New objects and lists | `Item("tea")`, `Item(product="tea")`, `[item]` |
 | Arithmetic on `int` | `n * 2`, `(page - 1) * size`, `-n`, with `+`, `-`, `*`, `//` and `%` |
-| `min`, `max` | Two or more `int`, or two or more `str` |
+| Arithmetic on `float` | `price * 2`, `-price`, with `+`, `-` and `*`. `float(n)` turns an `int` into a `float` |
+| Comparisons | `==` and `!=` for any two values of one type. `<`, `>` and the rest also for `int`, `str`, `float`, `Decimal`, `date` and `datetime` |
+| `min`, `max` | Two or more values of one of those types |
 | `len` | A `str` or a list |
 | A choice | `size or 20`, `"big" if n > 9 else "small"`, where both sides have the same type or one is `None` |
 | A condition | `n > 9` is a `bool` |
 
 They give what Python gives, with one exception: an `int` has 64 bits. A result that doesn't fit is logged and answered with `500`, and so is a division by zero.
+
+An `int` and a `float` only meet when the `int` is a literal, as in `price > 0`: Python compares a large `int` with a `float` exactly, which the engine does not. Write `float(n)` instead. `Decimal`, `date`, `datetime` and `UUID` have no arithmetic, and can't be used as a condition by themselves: write `is None` or a comparison.
 
 ## Names
 
@@ -149,11 +154,11 @@ Everything else. These are the things people reach for first, with what to do to
 | `async def` | `def`. The engine is never blocked by a query |
 | f-strings, joining strings, `in` | Do it in SQL, or in the client |
 | Your own functions, methods such as `name.upper()`, and libraries | Do it in SQL, or in the client |
-| `/` and `float` | `//` and whole numbers, such as cents |
+| `/`, and `//` or `%` with a `float` | `//` on whole numbers, such as cents, or `*` with a `float` |
 | Changing a name, as in `n += 1` | A new name |
 | `for`, `while`, `try`, `with`, comprehensions | `if` statements, and lists from `many` |
 | A dict as output | A dataclass |
-| `float`, `list`, `dict` and `datetime` inputs | `str` and a cast in SQL, such as `{day}::date`. Text that does not convert is answered with `500` |
+| Lists in the path or query, and `dict` inputs | A body with a list or a dataclass |
 | Lambdas and callable objects as handlers | Plain functions |
 
 Body fields can be dataclasses, lists and `T | None` of these. See [Typed inputs](/another/guides/inputs/#nested-data).
