@@ -295,6 +295,16 @@ mod tests {
                 json!({"list": [{"input": 0}, {"list": [{"lit": 1}]}, pair(json!({"lit": ""}), json!({"list": []}))]}),
                 r#"["x",[1],{"a":"","\"b\"":[]}]"#,
             ),
+            (
+                json!({"list": [
+                    {"==": [{"input": 0}, {"lit": "x"}]},
+                    {"!=": [{"input": 0}, {"lit": "x"}]},
+                    {"not": {"is_none": {"input": 0}}},
+                    {"==": [{"not": {"lit": true}}, {"lit": false}]},
+                ]}),
+                "[true,false,true,true]",
+            ),
+            (json!({"is_none": {"lit": null}}), "true"),
             (json!({"lit": null}), "null"),
         ];
         for (value, expected) in cases {
@@ -424,7 +434,10 @@ mod tests {
                 code(json!([{"return": {"new": {"type": 1, "values": [{"lit": 1}]}}}])),
                 "wrong number of values for Empty",
             ),
-            (code(json!([{"return": equal}])), "unsupported value"),
+            (
+                code(json!([{"return": {"==": [{"list": []}, {"lit": 1}]}}])),
+                "unsupported value",
+            ),
             (
                 code(json!([{"abort": {"status": 200, "message": ""}}])),
                 "abort with status 200",
