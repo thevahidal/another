@@ -2,11 +2,13 @@ use bumpalo::Bump;
 use tokio::time::Instant;
 
 use crate::app::App;
-use crate::compiler::{FETCH, MAX_QUERIES, Results};
+use crate::app::Route;
+use crate::compiler::{FETCH, MAX_QUERIES};
 use crate::data::Data;
 use crate::database::{HANDLER_TIMEOUT, Lease, Pool};
 use crate::http::{self, Request};
 use crate::inputs;
+use crate::inputs::Scalars;
 use crate::log;
 use crate::response::Response;
 use crate::router::Match;
@@ -22,7 +24,6 @@ pub struct Frame {
     /// The decoded text of the inputs.
     text: String,
     scratch: Vec<u8>,
-    results: Results,
     /// What the handler computes.
     arena: Bump,
     /// The response body, unless the response has its own.
@@ -65,73 +66,23 @@ impl Frame {
             &mut self.text,
             &mut scalars,
         )?;
-        let queries = &app.queries[route.queries.clone()];
-        let deadline = Instant::now() + HANDLER_TIMEOUT;
-        let mut lease = None;
-        let mut fetched = [None; MAX_QUERIES];
-        let locals = self.arena.alloc_slice_fill_copy(route.locals, &Data::Null);
-        let mut arguments = Vec::new();
-
-        let legacy = &queries[route.legacy.clone()];
-        if !legacy.is_empty() {
-            arguments.extend(
-                legacy
-                    .iter()
-                    .flat_map(|query| &query.args)
-                    .map(|arg| arg.data(&scalars)),
-            );
-            let lease = lease.insert(lease_from(database).await?);
-            let rows = lease.run(legacy, &arguments, deadline).await?;
-            arguments.clear();
-            for ((query, rows), json) in legacy.iter().zip(rows).zip(&mut self.results) {
-                if let Err(problem) = query.write_json(&rows?, json) {
-                    log(&query.place, &problem);
-                    return Err(Response::error(500));
-                }
-            }
-        }
-
-        let mut resume = 0;
-        let response = loop {
-            let code = (route.handler)(
-                &scalars,
-                &self.results,
-                &mut self.body,
-                &self.arena,
-                &fetched,
-                locals.as_mut_ptr(),
-                &mut arguments,
-                resume,
-            );
-            let Some(number) = code.checked_sub(FETCH) else {
-                break code;
-            };
-            let group = &route.groups[number as usize];
-            let lease = match &mut lease {
-                Some(lease) => lease,
-                None => lease.insert(lease_from(database).await?),
-            };
-            let rows = lease
-                .run(&queries[group.clone()], &arguments, deadline)
-                .await?;
-            arguments.clear();
-            // In source order, so that the first query that cannot go on decides.
-            for (index, rows) in group.clone().zip(rows) {
-                let query = &queries[index];
-                let value = query.read(&rows?, &self.arena).map_err(|problem| {
-                    log(&query.place, &problem);
-                    Response::error(500)
-                })?;
-                if let Some(missing) = &query.missing
-                    && matches!(value, Data::Null | Data::List([]))
-                {
-                    return Ok(missing);
-                }
-                fetched[index] = Some(value);
-            }
-            resume = number as usize + 1;
+        let mut session = Session {
+            pool: database,
+            lease: None,
+            deadline: Instant::now() + HANDLER_TIMEOUT,
         };
-        let response = &app.responses[response as usize];
+        let (body, arena) = (&mut self.body, &self.arena);
+        let mut outcome = run(app, route, &scalars, body, arena, &mut session).await;
+        if let Some(stale) = session.lease.as_mut().filter(|lease| lease.is_stale()) {
+            stale.end(false, &route.name, session.deadline).await?;
+            body.clear();
+            outcome = run(app, route, &scalars, body, arena, &mut session).await;
+        }
+        if let Some(lease) = &mut session.lease {
+            let commit = matches!(outcome, Ok(response) if response.status < 400);
+            lease.end(commit, &route.name, session.deadline).await?;
+        }
+        let response = outcome?;
         if let Some(problem) = &response.problem {
             log(&route.name, problem);
         }
@@ -141,8 +92,7 @@ impl Frame {
     /// Must be called before the next request.
     pub fn clear(&mut self) {
         self.arena.reset();
-        let buffers = [&mut self.query, &mut self.body];
-        for buffer in self.results.iter_mut().chain(buffers) {
+        for buffer in [&mut self.query, &mut self.body] {
             buffer.clear();
             buffer.shrink_to(MAX_KEPT);
         }
@@ -153,9 +103,67 @@ impl Frame {
     }
 }
 
-async fn lease_from(database: Option<&Pool>) -> Result<Lease<'_>, Response> {
-    match database {
-        Some(database) => database.lease().await,
-        None => Err(Response::error(500)),
-    }
+/// The database work of one request.
+struct Session<'p> {
+    pool: Option<&'p Pool>,
+    /// Taken at the first query.
+    lease: Option<Lease<'p>>,
+    deadline: Instant,
+}
+
+/// Runs the handler and the queries it waits for.
+async fn run<'a>(
+    app: &'a App,
+    route: &Route,
+    scalars: &Scalars<'_>,
+    body: &mut Vec<u8>,
+    arena: &Bump,
+    session: &mut Session<'_>,
+) -> Result<&'a Response, Response> {
+    let queries = &app.queries[route.queries.clone()];
+    let mut fetched = [None; MAX_QUERIES];
+    let locals = arena.alloc_slice_fill_copy(route.locals, &Data::Null);
+    let mut arguments = Default::default();
+    let mut resume = 0;
+    let response = loop {
+        let code = (route.handler)(
+            scalars,
+            body,
+            arena,
+            &fetched,
+            locals.as_mut_ptr(),
+            &mut arguments,
+            resume,
+        );
+        let Some(number) = code.checked_sub(FETCH) else {
+            break code;
+        };
+        let group = &route.groups[number as usize];
+        let lease = match (&mut session.lease, session.pool) {
+            (Some(lease), _) => lease,
+            (lease, Some(pool)) => lease.insert(pool.lease().await?),
+            (_, None) => return Err(Response::error(500)),
+        };
+        lease.begin(route.writes);
+        let rows = lease
+            .run(&queries[group.clone()], &arguments, session.deadline)
+            .await?;
+        arguments.clear();
+        // In source order, so that the first query that cannot go on decides.
+        for (index, rows) in group.clone().zip(rows) {
+            let query = &queries[index];
+            let value = query.read(&rows?, arena).map_err(|problem| {
+                log(&query.place, &problem);
+                Response::error(500)
+            })?;
+            if let Some(missing) = &query.missing
+                && matches!(value, Data::Null | Data::List([]))
+            {
+                return Ok(missing);
+            }
+            fetched[index] = Some(value);
+        }
+        resume = number as usize + 1;
+    };
+    Ok(&app.responses[response as usize])
 }

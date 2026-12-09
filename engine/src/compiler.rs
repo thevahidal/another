@@ -6,7 +6,7 @@ use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
 
 use crate::data::{Data, Literal, floor_divide, floor_remainder};
 use crate::inputs::Scalars;
-use crate::ir::{Dataclass, Expression, Fetch, Headers, Route, Statement};
+use crate::ir::{Dataclass, Each, Expression, Fetch, Headers, Route, Statement};
 use crate::json;
 use crate::response::Response;
 
@@ -14,9 +14,8 @@ use crate::response::Response;
 const POINTER: Type = types::I64;
 
 pub const MAX_QUERIES: usize = 16;
-
-/// The JSON of each query's result.
-pub type Results = [Vec<u8>; MAX_QUERIES];
+/// For one `execute` over a list.
+pub const MAX_ITEMS: usize = 10_000;
 
 /// The values of a list or dataclass while it is made.
 type Items<'a> = bumpalo::collections::Vec<'a, Data<'a>>;
@@ -26,7 +25,6 @@ type Items<'a> = bumpalo::collections::Vec<'a, Data<'a>>;
 /// continues after them. Its locals are kept in memory meanwhile.
 pub type Handler = extern "C" fn(
     &Scalars<'_>,
-    &Results,
     &mut Vec<u8>,
     &Bump,
     &Fetched<'_>,
@@ -38,7 +36,19 @@ pub type Handler = extern "C" fn(
 pub const FETCH: u32 = 1 << 31;
 
 /// The arguments of the group of queries that the handler waits for.
-pub type Arguments<'a> = Vec<Data<'a>>;
+#[derive(Default)]
+pub struct Arguments<'a> {
+    pub values: Vec<Data<'a>>,
+    /// The number of items of each `execute` over a list, in order.
+    pub items: Vec<usize>,
+}
+
+impl Arguments<'_> {
+    pub fn clear(&mut self) {
+        self.values.clear();
+        self.items.clear();
+    }
+}
 
 /// The value of each typed query, or `None` when it failed.
 pub type Fetched<'a> = [Option<Data<'a>>; MAX_QUERIES];
@@ -93,7 +103,27 @@ extern "C" fn make_object<'a>(
 }
 
 extern "C" fn add_argument<'a>(arguments: &mut Arguments<'a>, value: &Data<'a>) {
-    arguments.push(*value);
+    arguments.values.push(*value);
+}
+
+/// Returns how many items to compute arguments for, or -1 when `list` is not one.
+extern "C" fn start_batch(arguments: &mut Arguments, list: &Data) -> isize {
+    let Data::List(items) = list else {
+        return -1;
+    };
+    arguments.items.push(items.len());
+    if items.len() > MAX_ITEMS {
+        0
+    } else {
+        items.len() as isize
+    }
+}
+
+extern "C" fn item<'a>(list: &Data<'a>, index: usize) -> &'a Data<'a> {
+    match list {
+        Data::List(items) => &items[index],
+        _ => unreachable!("checked by `start_batch`"),
+    }
 }
 
 extern "C" fn fetched<'a>(fetched: &'a Fetched<'a>, index: usize) -> Option<&'a Data<'a>> {
@@ -104,14 +134,6 @@ extern "C" fn scalar_is_none(scalar: &Data) -> bool {
     *scalar == Data::Null
 }
 
-extern "C" fn result_is_none(result: &Vec<u8>) -> bool {
-    result == b"null"
-}
-
-extern "C" fn write_result(body: &mut Vec<u8>, result: &Vec<u8>) {
-    body.extend_from_slice(result);
-}
-
 /// The functions above, as machine code refers to them.
 #[derive(Clone, Copy, Debug)]
 enum Helper {
@@ -119,8 +141,6 @@ enum Helper {
     WriteLiteral,
     WriteScalar,
     ScalarIsNone,
-    WriteResult,
-    ResultIsNone,
     IsTrue,
     Operate,
     StartItems,
@@ -129,6 +149,8 @@ enum Helper {
     MakeObject,
     Fetched,
     AddArgument,
+    StartBatch,
+    Item,
 }
 
 impl Helper {
@@ -137,8 +159,6 @@ impl Helper {
         Helper::WriteLiteral,
         Helper::WriteScalar,
         Helper::ScalarIsNone,
-        Helper::WriteResult,
-        Helper::ResultIsNone,
         Helper::IsTrue,
         Helper::Operate,
         Helper::StartItems,
@@ -147,6 +167,8 @@ impl Helper {
         Helper::MakeObject,
         Helper::Fetched,
         Helper::AddArgument,
+        Helper::StartBatch,
+        Helper::Item,
     ];
 
     /// The address, the number of arguments and the type returned.
@@ -156,8 +178,6 @@ impl Helper {
             Helper::WriteLiteral => (write_literal as *const u8, 2, None),
             Helper::WriteScalar => (write_scalar as *const u8, 2, None),
             Helper::ScalarIsNone => (scalar_is_none as *const u8, 1, Some(types::I8)),
-            Helper::WriteResult => (write_result as *const u8, 2, None),
-            Helper::ResultIsNone => (result_is_none as *const u8, 1, Some(types::I8)),
             Helper::IsTrue => (is_true as *const u8, 1, Some(types::I8)),
             Helper::Operate => (operate as *const u8, 4, Some(POINTER)),
             Helper::StartItems => (start_items as *const u8, 1, Some(POINTER)),
@@ -166,6 +186,8 @@ impl Helper {
             Helper::MakeObject => (make_object as *const u8, 3, Some(POINTER)),
             Helper::Fetched => (fetched as *const u8, 2, Some(POINTER)),
             Helper::AddArgument => (add_argument as *const u8, 2, None),
+            Helper::StartBatch => (start_batch as *const u8, 2, Some(POINTER)),
+            Helper::Item => (item as *const u8, 2, Some(POINTER)),
         }
     }
 }
@@ -207,13 +229,10 @@ impl Compiler {
         })
     }
 
-    /// Returns the groups of typed queries in the route.
+    /// Returns the groups of queries in the route.
     pub fn add(&mut self, route: &Route, types: &[Dataclass]) -> Result<Vec<Vec<Fetch>>, String> {
-        if route.queries.len() > MAX_QUERIES {
-            return Err(format!("more than {MAX_QUERIES} queries"));
-        }
         let mut context = self.module.make_context();
-        context.func.signature = signature(&self.module, 8, Some(types::I32));
+        context.func.signature = signature(&self.module, 7, Some(types::I32));
         let mut builder_context = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
 
@@ -233,12 +252,11 @@ impl Compiler {
             .collect();
         let mut function = FunctionCompiler {
             scalars: builder.block_params(entry)[0],
-            results: builder.block_params(entry)[1],
-            body: builder.block_params(entry)[2],
-            arena: builder.block_params(entry)[3],
-            fetched: builder.block_params(entry)[4],
-            locals: builder.block_params(entry)[5],
-            arguments: builder.block_params(entry)[6],
+            body: builder.block_params(entry)[1],
+            arena: builder.block_params(entry)[2],
+            fetched: builder.block_params(entry)[3],
+            locals: builder.block_params(entry)[4],
+            arguments: builder.block_params(entry)[5],
             groups: Vec::new(),
             resumes: vec![start],
             helpers,
@@ -298,13 +316,12 @@ fn to_string(error: impl std::fmt::Display) -> String {
 struct FunctionCompiler<'a> {
     builder: FunctionBuilder<'a>,
     scalars: Value,
-    results: Value,
     body: Value,
     arena: Value,
     fetched: Value,
     locals: Value,
     arguments: Value,
-    /// Each group's queries are numbered in order, after the 0.4 ones.
+    /// Each group's queries are numbered in order.
     groups: Vec<Vec<Fetch>>,
     /// Where to continue: at the start, then after each group.
     resumes: Vec<Block>,
@@ -324,7 +341,7 @@ enum Part<'a> {
 impl<'a> FunctionCompiler<'a> {
     fn jump_to_resume(&mut self, entry: Block, dispatch: Block) {
         self.builder.switch_to_block(dispatch);
-        let resume = self.builder.block_params(entry)[7];
+        let resume = self.builder.block_params(entry)[6];
         let pool = &mut self.builder.func.dfg.value_lists;
         let calls: Vec<_> = self
             .resumes
@@ -368,18 +385,6 @@ impl<'a> FunctionCompiler<'a> {
                         return Err(format!("abort with status {status}"));
                     }
                     self.respond(Response::error_message(*status, message));
-                    true
-                }
-                Statement::Respond {
-                    status,
-                    headers,
-                    body,
-                } => {
-                    let mut parts = Vec::new();
-                    for value in body {
-                        self.flatten(value, &mut parts)?;
-                    }
-                    self.write(*status, headers, parts)?;
                     true
                 }
             };
@@ -430,16 +435,10 @@ impl<'a> FunctionCompiler<'a> {
                 let holds = self.condition(condition)?;
                 Ok(self.not(holds))
             }
-            Expression::IsNone(value) => match **value {
-                Expression::Query(index) => {
-                    let result = self.result(index)?;
-                    Ok(self.call(Helper::ResultIsNone, &[result]))
-                }
-                _ => {
-                    let scalar = self.data(value)?;
-                    Ok(self.call(Helper::ScalarIsNone, &[scalar]))
-                }
-            },
+            Expression::IsNone(value) => {
+                let scalar = self.data(value)?;
+                Ok(self.call(Helper::ScalarIsNone, &[scalar]))
+            }
             _ => {
                 let value = self.data(condition)?;
                 Ok(self.call(Helper::IsTrue, &[value]))
@@ -474,7 +473,6 @@ impl<'a> FunctionCompiler<'a> {
     /// Splits a value into the JSON that is known now and the values that are not.
     fn flatten(&self, value: &'a Expression, parts: &mut Vec<Part<'a>>) -> Result<(), String> {
         match value {
-            Expression::Json(text) => add_json(parts, text),
             Expression::Lit(literal) => {
                 let mut text = Vec::new();
                 literal.scalar().write_json(&mut text);
@@ -520,9 +518,6 @@ impl<'a> FunctionCompiler<'a> {
                 Part::Json(text) => {
                     let text: &'static str = text.leak();
                     (Helper::WriteLiteral, self.constant(text))
-                }
-                Part::Value(Expression::Query(index)) => {
-                    (Helper::WriteResult, self.result(*index)?)
                 }
                 Part::Value(value) => (Helper::WriteScalar, self.data(value)?),
             };
@@ -648,7 +643,6 @@ impl<'a> FunctionCompiler<'a> {
                 let index = self.constant(Data::Int(*index as i64));
                 Ok(self.operate("field", value, index, |value, index| value.field(index)))
             }
-            Expression::Query(_) | Expression::Json(_) => Err("unsupported value".to_string()),
         }
     }
 
@@ -693,17 +687,14 @@ impl<'a> FunctionCompiler<'a> {
     /// Gives the arguments, waits for the queries and sets their locals. A failed
     /// query was logged already.
     fn fetch(&mut self, group: &'a [Fetch]) -> Result<(), String> {
-        if self.route.method != "GET" {
-            return Err("queries are only in GET handlers until step 6".to_string());
-        }
-        let first = self.route.queries.len() + self.groups.iter().map(Vec::len).sum::<usize>();
+        let first = self.groups.iter().map(Vec::len).sum::<usize>();
         if first + group.len() > MAX_QUERIES {
             return Err(format!("more than {MAX_QUERIES} queries"));
         }
         for fetch in group {
-            for argument in &fetch.args {
-                let value = self.data(&argument.value)?;
-                self.run(Helper::AddArgument, &[self.arguments, value]);
+            match &fetch.each {
+                Some(each) => self.add_batch(fetch, each)?,
+                None => self.add_arguments(fetch)?,
             }
         }
         let code = self
@@ -722,6 +713,49 @@ impl<'a> FunctionCompiler<'a> {
             self.unless_null(value, Response::error(500));
             self.set_local(fetch.local, value)?;
         }
+        Ok(())
+    }
+
+    fn add_arguments(&mut self, fetch: &Fetch) -> Result<(), String> {
+        for argument in &fetch.args {
+            let value = self.data(&argument.value)?;
+            self.run(Helper::AddArgument, &[self.arguments, value]);
+        }
+        Ok(())
+    }
+
+    /// Adds the arguments of each item, unless there are too many to run.
+    fn add_batch(&mut self, fetch: &Fetch, each: &Each) -> Result<(), String> {
+        let list = self.data(&each.list)?;
+        let count = self.call(Helper::StartBatch, &[self.arguments, list]);
+        let is_list = self.builder.ins().icmp_imm_s(IntCC::NotEqual, count, -1);
+        let mut response = Response::error(500);
+        response.problem = Some("execute over a value that is not a list".to_string());
+        self.unless_null(is_list, response);
+
+        let index = self.builder.declare_var(POINTER);
+        let zero = self.builder.ins().iconst(POINTER, 0);
+        self.builder.def_var(index, zero);
+        let [check, next_item, done] = [(); 3].map(|_| self.builder.create_block());
+        self.builder.ins().jump(check, &[]);
+
+        self.builder.switch_to_block(check);
+        let current = self.builder.use_var(index);
+        let is_left = self
+            .builder
+            .ins()
+            .icmp(IntCC::SignedLessThan, current, count);
+        self.builder.ins().brif(is_left, next_item, &[], done, &[]);
+
+        self.builder.switch_to_block(next_item);
+        let item = self.call(Helper::Item, &[list, current]);
+        self.set_local(each.local, item)?;
+        self.add_arguments(fetch)?;
+        let following = self.builder.ins().iadd_imm_s(current, 1);
+        self.builder.def_var(index, following);
+        self.builder.ins().jump(check, &[]);
+
+        self.builder.switch_to_block(done);
         Ok(())
     }
 
@@ -786,13 +820,6 @@ impl<'a> FunctionCompiler<'a> {
             return Err(format!("unknown local {index}"));
         }
         Ok(self.element::<&Data>(self.locals, index))
-    }
-
-    fn result(&mut self, index: usize) -> Result<Value, String> {
-        if index >= self.route.queries.len() {
-            return Err(format!("unknown query {index}"));
-        }
-        Ok(self.element::<Vec<u8>>(self.results, index))
     }
 
     fn element<T>(&mut self, array: Value, index: usize) -> Value {

@@ -15,6 +15,7 @@ pub enum Connection {
 
 /// The part of a response known at startup.
 pub struct Response {
+    pub status: u16,
     head: Box<[u8]>,
     /// `None` when the handler writes the body for each request.
     pub body: Option<Box<[u8]>>,
@@ -60,6 +61,7 @@ impl Response {
         }
 
         Ok(Response {
+            status,
             head: head.into_bytes().into(),
             body: body.map(|body| body.as_bytes().into()),
             problem: None,

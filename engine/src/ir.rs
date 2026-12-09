@@ -61,9 +61,6 @@ pub struct Route {
     #[serde(default)]
     pub headers: Headers,
     pub inputs: Vec<Input>,
-    /// Only in 0.4 handlers.
-    #[serde(default)]
-    pub queries: Vec<Query>,
     /// How many locals the code uses.
     #[serde(default)]
     pub locals: usize,
@@ -99,26 +96,22 @@ pub enum Source {
     Body,
 }
 
-#[derive(Deserialize)]
-pub struct Query {
-    pub sql: String,
-    pub mode: Mode,
-    pub args: Vec<Argument>,
-}
-
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     /// The row, or null without one.
     Maybe,
     Many,
+    /// The number of changed rows.
+    Execute,
 }
 
 #[derive(Clone, Deserialize)]
 pub struct Fetch {
     pub local: usize,
     pub mode: Mode,
-    pub row: Type,
+    /// Missing for `execute`.
+    pub row: Option<Type>,
     pub sql: String,
     pub args: Vec<TypedArgument>,
     /// The file and line.
@@ -126,6 +119,16 @@ pub struct Fetch {
     /// The answer when `maybe` has no row or `many` an empty list.
     #[serde(default)]
     pub missing: Option<Missing>,
+    /// Runs `execute` once for each item.
+    #[serde(default)]
+    pub each: Option<Each>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Each {
+    pub list: Expression,
+    /// Where each item is kept while its arguments are computed.
+    pub local: usize,
 }
 
 #[derive(Clone, Deserialize)]
@@ -139,13 +142,6 @@ pub struct TypedArgument {
     pub value: Expression,
     #[serde(rename = "type")]
     pub kind: Type,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Argument {
-    Input(usize),
-    Lit(Literal),
 }
 
 #[derive(Deserialize)]
@@ -167,12 +163,6 @@ pub enum Statement {
     Abort {
         status: u16,
         message: String,
-    },
-    /// Only in 0.4 handlers.
-    Respond {
-        status: u16,
-        headers: Headers,
-        body: Vec<Expression>,
     },
 }
 
@@ -221,8 +211,4 @@ pub enum Expression {
     Min(Box<[Expression; 2]>),
     Max(Box<[Expression; 2]>),
     Len(Box<Expression>),
-    /// The result of a query. Only in 0.4 handlers.
-    Query(usize),
-    /// Text that is already JSON. Only in 0.4 handlers.
-    Json(String),
 }
