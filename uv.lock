@@ -4,35 +4,39 @@ requires-python = ">=3.10"
 
 [[package]]
 name = "another"
-version = "0.4.0"
+version = "0.4.1"
 source = { editable = "." }
 
 [package.optional-dependencies]
+granian = [
+    { name = "granian" },
+]
 native = [
     { name = "another-engine" },
+]
+uvicorn = [
+    { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
 dev = [
-    { name = "granian" },
     { name = "pytest" },
-    { name = "uvicorn" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "another-engine", marker = "extra == 'native'", directory = "engine" }]
-provides-extras = ["native"]
+requires-dist = [
+    { name = "another-engine", marker = "extra == 'native'", directory = "engine" },
+    { name = "granian", marker = "extra == 'granian'", specifier = ">=0.2.1" },
+    { name = "uvicorn", marker = "extra == 'uvicorn'", specifier = ">=0.20.0" },
+]
+provides-extras = ["native", "uvicorn", "granian"]
 
 [package.metadata.requires-dev]
-dev = [
-    { name = "granian", specifier = ">=0.2.1" },
-    { name = "pytest", specifier = ">=8.0.0" },
-    { name = "uvicorn", specifier = ">=0.20.0" },
-]
+dev = [{ name = "pytest", specifier = ">=8.0.0" }]
 
 [[package]]
 name = "another-engine"
-version = "0.4.0"
+version = "0.4.1"
 source = { directory = "engine" }
 
 [[package]]

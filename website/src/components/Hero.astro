@@ -1,0 +1,90 @@
+---
+import { Code, LinkButton } from '@astrojs/starlight/components';
+
+const { hero } = Astro.locals.starlightRoute.entry.data;
+
+const app = `from another import Another, HTTPException, Response
+
+app = Another()
+
+@app.get("/menu/{drink}")
+def get_drink(req, drink: str, large: bool = False):
+    if drink != "latte":
+        raise HTTPException(404, "We only serve lattes")
+    if large:
+        return Response({"drink": drink, "price": 5})
+    return Response({"drink": drink, "price": 4})`;
+
+const session = `$ python -m another run main:app
+$ curl "localhost:8000/menu/latte?large=true"
+{"drink": "latte", "price": 5}
+$ curl "localhost:8000/menu/latte?large=very"
+{"error": "query.large: expected bool"}`;
+---
+
+<div class="hero">
+  <div class="copy">
+    <h1 id="_top" data-page-title>
+      <span class="before">We had Django.</span>
+      <span class="before">We had Flask.</span>
+      <span class="before">We had FastAPI.</span>
+      <span>And now, <em>another.</em></span>
+    </h1>
+    <p class="lead">Nobody asked. Here it is anyway.</p>
+    <p>{hero?.tagline}</p>
+    <div class="actions">
+      {hero?.actions.map(({ link, text, variant }) => <LinkButton href={link} variant={variant}>{text}</LinkButton>)}
+    </div>
+    <code class="install">pip install "another[native]"</code>
+  </div>
+  <div class="demo not-content">
+    <p class="python"><b>Python</b> is read once, at startup</p>
+    <Code code={app} lang="python" title="main.py" />
+    <p class="rust"><b>Rust</b> answers every request</p>
+    <Code code={session} lang="text" frame="terminal" title="Terminal" />
+  </div>
+</div>
+
+<style>
+  .hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3rem;
+    align-items: center;
+    padding-block: clamp(2rem, 6vw, 5rem) 1rem;
+  }
+  h1 {
+    color: var(--sl-color-white);
+    font-size: clamp(2rem, 10vw, 3.5rem);
+    font-weight: 780;
+    letter-spacing: -0.045em;
+    line-height: 1.04;
+  }
+  h1 span { display: block; white-space: nowrap; }
+  h1 em { color: var(--brand); font-style: normal; }
+  .before { color: color-mix(in srgb, var(--sl-color-gray-3) 80%, var(--sl-color-bg)); }
+  .copy p {
+    margin-block: 1rem 2rem;
+    color: var(--sl-color-gray-2);
+    font-size: var(--sl-text-lg);
+    line-height: 1.6;
+  }
+  .copy .lead { margin-block: 1.5rem 0; color: var(--sl-color-white); font-size: var(--sl-text-xl); font-weight: 600; }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+  .install {
+    display: inline-block;
+    margin-top: 1.5rem;
+    color: var(--sl-color-gray-3);
+    font-family: var(--__sl-font-mono);
+    font-size: var(--sl-text-sm);
+  }
+  .demo { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.6rem; }
+  .demo p { color: var(--sl-color-gray-3); font-size: var(--sl-text-sm); }
+  .demo p.rust { margin-top: 0.75rem; }
+  .python b { color: var(--python); }
+  .rust b { color: var(--rust); }
+  .demo :global(.expressive-code) { --ec-codeFontSize: 0.76rem; }
+  @media (min-width: 64rem) {
+    .hero { grid-template-columns: minmax(0, 6fr) minmax(0, 7fr); }
+  }
+</style>

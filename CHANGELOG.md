@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.4.1](https://github.com/thevahidal/another/compare/v0.4.0...v0.4.1) (2026-12-09)
+
+
+### Documentation
+
+* add documentation site ([7932f4e](https://github.com/thevahidal/another/commit/7932f4e199bc0c535ed67a5749dc2bcf85edb883))
+* add documentation site and lead with the native engine ([4d30e90](https://github.com/thevahidal/another/commit/4d30e90f1338a7c9884721a848bed06c608b154c))
+* apply the new logo, headline and accent color ([77fa6f1](https://github.com/thevahidal/another/commit/77fa6f1dc39c8b1667a627f3ca43c18007fc5505))
+* drop the badge and say the syntax will change ([eaa5fc6](https://github.com/thevahidal/another/commit/eaa5fc63373dce8c12d759b7b4694a8f25c3af07))
+* fix shell comment, Postgres path and Pages setup ([b2ecb55](https://github.com/thevahidal/another/commit/b2ecb55022bb23f52a87fe36f88824049676ab32))
+* say the handler syntax will change and trim samples ([7f0cb45](https://github.com/thevahidal/another/commit/7f0cb45cf05d4d2c377c029b7785eccae067bd88))
+* shorten the README and lead with the native engine ([b107e46](https://github.com/thevahidal/another/commit/b107e46fb220d816adeba7ed63f89e0466ad17cb))
+* start with a database-free tutorial and move Postgres to connectors ([6939995](https://github.com/thevahidal/another/commit/69399955150ba02fc15e4cbcb7e6a8dcf50c8606))
+* trim the one-time release setup ([fb2d38e](https://github.com/thevahidal/another/commit/fb2d38e7ed8ccf288cd2afc78ed356955c7f8344))
+* use a database-free sample on the landing page ([574c71e](https://github.com/thevahidal/another/commit/574c71e827e5cb604da2760ae78527f8854af11f))
+
 ## [0.4.0](https://github.com/thevahidal/another/compare/v0.3.0...v0.4.0) (2026-12-08)
 
 
