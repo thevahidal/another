@@ -45,5 +45,5 @@ Everything inside the `with` is one transaction that is rolled back at the end, 
 
 - Sequences are not rolled back, so ids differ from run to run. Use the id from a response, never `1`.
 - `now()` is the same for the whole `with`.
-- Deferred constraints are checked at the end of each handler.
+- Deferred constraints are checked at the end of each handler, not at a commit, and stay immediate for the rest of the `with`. So a handler that relies on deferring, like one that swaps two unique values, fails on its second call in the same `with`.
 - Other connections do not see the writes, so deadlocks and races cannot be tested.

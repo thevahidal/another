@@ -116,9 +116,9 @@ class HandlerCompiler(ExpressionCompiler):
                 return None
 
         function = find_global(self.handler, call.func)
-        is_get = self.route.method == "GET"
+        is_get = self.route.method in ("GET", "HEAD")
         if function is execute and is_get:
-            raise self.error(node, "a GET handler only reads, so it cannot `execute`: use another method")
+            raise self.error(node, f"a {self.route.method} handler only reads, so it cannot `execute`: use another method")
         self.query_count += 1
         if self.query_count > MAX_QUERIES:
             raise self.error(node, f"more than {MAX_QUERIES} queries in one handler")
@@ -137,7 +137,7 @@ class HandlerCompiler(ExpressionCompiler):
         else:
             sql, args = self.sql(arguments["query"])
         if is_get and writes(sql):
-            raise self.error(call, "this SQL writes, but a GET handler only reads: use another method")
+            raise self.error(call, f"this SQL writes, but a {self.route.method} handler only reads: use another method")
 
         number = self.new_local()
         local = {"local": number}

@@ -175,3 +175,22 @@ def test_test_client_rolls_back(blog_port, database):
 
     with TestClient(blog.app, database=database.url) as client:
         assert client.get("/posts/1").json()["comments"] == comments
+
+
+def test_deferred_constraints_stay_immediate_in_tests(database):
+    database.sql("""
+        create table tags (id int, name text, unique (id) deferrable initially deferred);
+        insert into tags values (1, 'a');
+    """)
+    import deferred_app
+
+    with TestClient(deferred_app.app, database=database.url) as client:
+        assert client.put("/tags/1", query={"name": "b"}).status_code == 204
+        assert client.put("/tags/1", query={"name": "c"}).status_code == 409
+
+    # In production both pass, because the check waits for each commit.
+    with run_app("deferred_app:app", TESTS, database) as port:
+        for name in "bc":
+            with Client(port) as client:
+                status, _, _ = client.request(f"PUT /tags/1?name={name} HTTP/1.1\r\nHost: a\r\ncontent-length: 0\r\n\r\n".encode())
+            assert status == 204

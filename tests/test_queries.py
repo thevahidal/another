@@ -336,16 +336,25 @@ def test_writes(sql, expected):
     assert writes(sql) == expected
 
 
-def test_writes_in_get():
-    def executes(id: int) -> int:
-        return execute(t"delete from users where id = {id}")
+@pytest.mark.parametrize("method", ["get", "head"])
+def test_writes_in_get(method):
+    def executes(id: int) -> None:
+        execute(t"delete from users where id = {id}")
 
     def inserts(id: int) -> int:
         return one(int, t"insert into users (id) values ({id}) returning id")
 
-    for handler, reason in [(executes, "cannot `execute`"), (inserts, "this SQL writes")]:
+    for handler, reason in [(executes, f"a {method.upper()} handler only reads, so it cannot `execute`"), (inserts, "this SQL writes")]:
         with pytest.raises(CompileError, match=reason):
-            compile_one(handler)
+            compile_one(handler, method)
+
+
+def test_groups_in_head():
+    def handler(id: int) -> None:
+        user = one(User, t"select * from users where id = {id}")
+        names = many(str, t"select name from users")
+
+    assert len(compile_one(handler, "head")["code"][0]["fetch"]) == 2
 
 
 def test_execute():

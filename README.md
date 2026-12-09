@@ -52,6 +52,13 @@ The [tutorial](https://thevahidal.github.io/another/tutorial/menu/) builds a sma
 ## With Postgres
 
 ```python
+# main.py
+from dataclasses import dataclass
+
+from another import Another, abort, execute, many, one
+
+app = Another()
+
 @dataclass
 class Writer:
     id: int
