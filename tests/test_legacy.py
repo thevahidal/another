@@ -295,6 +295,12 @@ def rejected_handlers():
         user = db.one("select 1")
         return Response(user or None)
 
+    def infinite(req):
+        return Response({"a": 1e999})
+
+    def negative_infinite(req):
+        return Response([-1e999])
+
     def f_string(req):
         return Response(f"{1}")
 
@@ -541,6 +547,8 @@ def rejected_handlers():
         (result_length, "query result can only be"),
         (result_choice, "query result can only be"),
         (result_or, "query result can only be"),
+        (infinite, "too large for a float"),
+        (negative_infinite, "too large for a float"),
         (f_string, "f-strings are not supported yet"),
         (empty_set_call, "`set` cannot be called here"),
         (local_response, "direct call"),

@@ -223,6 +223,23 @@ def rejected_handlers():
         def __getattribute__(self, name):
             return "changed"
 
+    class Upper(type):
+        def __call__(cls, title):
+            return super().__call__(title.upper())
+
+    @dataclass
+    class CustomMetaclass(metaclass=Upper):
+        title: str
+
+    class PropertyField(NewPost):
+        @property
+        def title(self):
+            return "changed"
+
+        @title.setter
+        def title(self, value):
+            pass
+
     @dataclass
     class Extra:
         title: str
@@ -296,6 +313,12 @@ def rejected_handlers():
     def custom_getattribute(req, body: CustomGetattribute):
         return Response(body.title)
 
+    def custom_metaclass(req, body: CustomMetaclass):
+        return Response(body.title)
+
+    def property_field(req, body: PropertyField):
+        return Response(body.title)
+
     def extra(req, body: Extra):
         return Response({})
 
@@ -325,6 +348,8 @@ def rejected_handlers():
         (inherited_init, "plain dataclass"),
         (custom_setattr, "plain dataclass"),
         (custom_getattribute, "plain dataclass"),
+        (custom_metaclass, "plain dataclass"),
+        (property_field, "plain dataclass"),
         (extra, "plain dataclass"),
         (many_fields, "more than 32"),
     ]
@@ -437,3 +462,20 @@ def test_generated_dataclass_methods_are_allowed():
         return Response(body.title)
 
     assert len(compile_one(handler)["inputs"]) == 1
+
+
+def test_keyword_only_fields_keep_their_order():
+    @dataclass
+    class Post:
+        id: int
+        tag: str = field(kw_only=True)
+        title: str
+
+    app = Another()
+
+    @app.post("/")
+    def handler(post: Post) -> Post:
+        return post
+
+    response = TestClient(app).post("/", json_body={"title": "b", "tag": "a", "id": 1})
+    assert response.body == b'{"id":1,"tag":"a","title":"b"}'

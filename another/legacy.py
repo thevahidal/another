@@ -2,6 +2,7 @@
 
 import ast
 import json
+import math
 
 from . import db
 from .exceptions import HTTPException
@@ -152,6 +153,8 @@ class LegacyCompiler(HandlerCompiler):
             case ast.List(elts=items) | ast.Tuple(elts=items):
                 return self.wrap("[", [self.json(item) for item in items], "]")
             case ast.Constant(value=float(number)) | ast.UnaryOp(op=ast.USub(), operand=ast.Constant(value=float(number))):
+                if not math.isfinite(number):
+                    raise self.error(node, "number is too large for a float")
                 return [{"json": self.dump(node, ast.literal_eval(node))}]
         return [self.infer(node).ir]
 
