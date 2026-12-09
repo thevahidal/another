@@ -1,7 +1,9 @@
+mod app;
 mod clock;
 mod compiler;
 mod connection;
 mod database;
+mod frame;
 mod http;
 mod inputs;
 mod ir;
@@ -10,6 +12,7 @@ mod response;
 mod router;
 mod scalar;
 mod server;
+mod worker;
 
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -20,13 +23,15 @@ use pyo3::prelude::*;
 #[pyfunction]
 #[pyo3(signature = (ir, host, port, workers = 0))]
 fn serve(py: Python<'_>, ir: &str, host: &str, port: u16, workers: usize) -> PyResult<()> {
-    let mut router = router::Router::from_ir(ir).map_err(PyValueError::new_err)?;
-    let database = py
-        .detach(|| server::check_database(&mut router))
-        .map_err(PyValueError::new_err)?;
+    let app = load(py, ir)?;
     with_signals(py, |signals| {
-        py.detach(|| server::run(router, database, host, port, workers, signals))
+        py.detach(|| server::run(app, host, port, workers, signals))
     })
+}
+
+fn load(py: Python<'_>, ir: &str) -> PyResult<app::App> {
+    py.detach(|| app::App::load(ir))
+        .map_err(PyValueError::new_err)
 }
 
 /// Python writes each signal's number to the stream given to `run`. Tokio's own

@@ -57,21 +57,50 @@ extern "C" fn write_result_or_empty(body: &mut Vec<u8>, result: &Vec<u8>) {
 }
 
 /// The functions above, as machine code refers to them.
-struct Helpers<T> {
-    equal: T,
-    write_literal: T,
-    write_scalar: T,
-    write_scalar_or_empty: T,
-    scalar_is_none: T,
-    write_result: T,
-    write_result_or_empty: T,
-    result_is_none: T,
+#[derive(Clone, Copy, Debug)]
+enum Helper {
+    Equal,
+    WriteLiteral,
+    WriteScalar,
+    WriteScalarOrEmpty,
+    ScalarIsNone,
+    WriteResult,
+    WriteResultOrEmpty,
+    ResultIsNone,
+}
+
+impl Helper {
+    const ALL: [Helper; 8] = [
+        Helper::Equal,
+        Helper::WriteLiteral,
+        Helper::WriteScalar,
+        Helper::WriteScalarOrEmpty,
+        Helper::ScalarIsNone,
+        Helper::WriteResult,
+        Helper::WriteResultOrEmpty,
+        Helper::ResultIsNone,
+    ];
+
+    /// The address, the number of arguments and the type returned.
+    fn describe(self) -> (*const u8, usize, Option<Type>) {
+        match self {
+            Helper::Equal => (equal as *const u8, 2, Some(types::I8)),
+            Helper::WriteLiteral => (write_literal as *const u8, 2, None),
+            Helper::WriteScalar => (write_scalar as *const u8, 2, None),
+            Helper::WriteScalarOrEmpty => (write_scalar_or_empty as *const u8, 2, None),
+            Helper::ScalarIsNone => (scalar_is_none as *const u8, 1, Some(types::I8)),
+            Helper::WriteResult => (write_result as *const u8, 2, None),
+            Helper::WriteResultOrEmpty => (write_result_or_empty as *const u8, 2, None),
+            Helper::ResultIsNone => (result_is_none as *const u8, 1, Some(types::I8)),
+        }
+    }
 }
 
 /// Compiles handlers to machine code, collecting the responses they can return.
 pub struct Compiler {
     module: JITModule,
-    helpers: Helpers<FuncId>,
+    /// By `Helper`.
+    helpers: Vec<FuncId>,
     handlers: Vec<FuncId>,
     responses: Vec<Response>,
 }
@@ -81,32 +110,21 @@ impl Compiler {
         let flags = [("opt_level", "speed")];
         let mut builder =
             JITBuilder::with_flags(&flags, default_libcall_names()).map_err(to_string)?;
-        builder.symbol("equal", equal as *const u8);
-        builder.symbol("write_literal", write_literal as *const u8);
-        builder.symbol("write_scalar", write_scalar as *const u8);
-        builder.symbol("write_scalar_or_empty", write_scalar_or_empty as *const u8);
-        builder.symbol("scalar_is_none", scalar_is_none as *const u8);
-        builder.symbol("write_result", write_result as *const u8);
-        builder.symbol("write_result_or_empty", write_result_or_empty as *const u8);
-        builder.symbol("result_is_none", result_is_none as *const u8);
+        for helper in Helper::ALL {
+            builder.symbol(format!("{helper:?}"), helper.describe().0);
+        }
 
         let mut module = JITModule::new(builder);
-        let mut import = |name, pointers, returns: Option<Type>| {
-            let signature = signature(&module, pointers, returns);
-            module
-                .declare_function(name, Linkage::Import, &signature)
-                .map_err(to_string)
-        };
-        let helpers = Helpers {
-            equal: import("equal", 2, Some(types::I8))?,
-            write_literal: import("write_literal", 2, None)?,
-            write_scalar: import("write_scalar", 2, None)?,
-            write_scalar_or_empty: import("write_scalar_or_empty", 2, None)?,
-            scalar_is_none: import("scalar_is_none", 1, Some(types::I8))?,
-            write_result: import("write_result", 2, None)?,
-            write_result_or_empty: import("write_result_or_empty", 2, None)?,
-            result_is_none: import("result_is_none", 1, Some(types::I8))?,
-        };
+        let helpers = Helper::ALL
+            .into_iter()
+            .map(|helper| {
+                let (_, pointers, returns) = helper.describe();
+                let signature = signature(&module, pointers, returns);
+                module
+                    .declare_function(&format!("{helper:?}"), Linkage::Import, &signature)
+                    .map_err(to_string)
+            })
+            .collect::<Result<_, _>>()?;
         Ok(Compiler {
             module,
             helpers,
@@ -134,17 +152,11 @@ impl Compiler {
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
 
-        let mut import = |id| self.module.declare_func_in_func(id, builder.func);
-        let helpers = Helpers {
-            equal: import(self.helpers.equal),
-            write_literal: import(self.helpers.write_literal),
-            write_scalar: import(self.helpers.write_scalar),
-            write_scalar_or_empty: import(self.helpers.write_scalar_or_empty),
-            scalar_is_none: import(self.helpers.scalar_is_none),
-            write_result: import(self.helpers.write_result),
-            write_result_or_empty: import(self.helpers.write_result_or_empty),
-            result_is_none: import(self.helpers.result_is_none),
-        };
+        let helpers = self
+            .helpers
+            .iter()
+            .map(|&id| self.module.declare_func_in_func(id, builder.func))
+            .collect();
         let mut function = FunctionCompiler {
             scalars: builder.block_params(entry)[0],
             results: builder.block_params(entry)[1],
@@ -209,7 +221,8 @@ struct FunctionCompiler<'a> {
     results: Value,
     body: Value,
     pointer: Type,
-    helpers: Helpers<FuncRef>,
+    /// By `Helper`.
+    helpers: Vec<FuncRef>,
     param_names: &'a [&'a str],
     input_count: usize,
     queries: &'a [Query],
@@ -239,11 +252,11 @@ impl FunctionCompiler<'_> {
     }
 
     fn branch(&mut self, condition: &Condition, then: &[Statement]) -> Result<(), String> {
-        let (call, negate) = match condition {
+        let (holds, negate) = match condition {
             Condition::Compare { left, op, right } => {
                 let args = [self.operand(left)?, self.operand(right)?];
-                let call = self.builder.ins().call(self.helpers.equal, &args);
-                (call, *op == Operator::NotEqual)
+                let equal = self.call(Helper::Equal, &args);
+                (equal, *op == Operator::NotEqual)
             }
             Condition::IsNone { is_none, negate } => {
                 if let Nullable::Query(index) = is_none
@@ -255,13 +268,13 @@ impl FunctionCompiler<'_> {
                     return Err(format!("query {index} is a list and never None"));
                 }
                 let (is_none, value) = match is_none {
-                    Nullable::Input(index) => (self.helpers.scalar_is_none, self.input(*index)?),
-                    Nullable::Query(index) => (self.helpers.result_is_none, self.result(*index)?),
+                    Nullable::Input(index) => (Helper::ScalarIsNone, self.input(*index)?),
+                    Nullable::Query(index) => (Helper::ResultIsNone, self.result(*index)?),
                 };
-                (self.builder.ins().call(is_none, &[value]), *negate)
+                (self.call(is_none, &[value]), *negate)
             }
         };
-        let holds = self.builder.inst_results(call)[0];
+        let holds = holds.expect("conditions return a value");
 
         let then_block = self.builder.create_block();
         let next_block = self.builder.create_block();
@@ -300,20 +313,20 @@ impl FunctionCompiler<'_> {
             let (write, value) = match part {
                 Part::Lit(text) => {
                     let text: &'static str = text.clone().leak();
-                    (self.helpers.write_literal, self.constant(text))
+                    (Helper::WriteLiteral, self.constant(text))
                 }
-                Part::Param(name) => (self.helpers.write_scalar, self.param(name)?),
+                Part::Param(name) => (Helper::WriteScalar, self.param(name)?),
                 Part::Input(index) if is_whole_body => {
-                    (self.helpers.write_scalar_or_empty, self.input(*index)?)
+                    (Helper::WriteScalarOrEmpty, self.input(*index)?)
                 }
-                Part::Input(index) => (self.helpers.write_scalar, self.input(*index)?),
+                Part::Input(index) => (Helper::WriteScalar, self.input(*index)?),
                 Part::Query(index) if is_whole_body => {
-                    (self.helpers.write_result_or_empty, self.result(*index)?)
+                    (Helper::WriteResultOrEmpty, self.result(*index)?)
                 }
-                Part::Query(index) => (self.helpers.write_result, self.result(*index)?),
+                Part::Query(index) => (Helper::WriteResult, self.result(*index)?),
             };
             if response.body.is_none() {
-                self.builder.ins().call(write, &[self.body, value]);
+                self.call(write, &[self.body, value]);
             }
         }
 
@@ -322,6 +335,11 @@ impl FunctionCompiler<'_> {
         let index = self.builder.ins().iconst(types::I32, index);
         self.builder.ins().return_(&[index]);
         Ok(())
+    }
+
+    fn call(&mut self, helper: Helper, args: &[Value]) -> Option<Value> {
+        let call = self.builder.ins().call(self.helpers[helper as usize], args);
+        self.builder.inst_results(call).first().copied()
     }
 
     // These return addresses, as the helpers take them.

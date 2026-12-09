@@ -1,0 +1,82 @@
+use crate::app::App;
+use crate::compiler::Results;
+use crate::database::Pool;
+use crate::http::{self, Request};
+use crate::inputs;
+use crate::response::Response;
+use crate::router::Match;
+use crate::scalar::Scalar;
+
+/// Larger buffers are given back after a request.
+const MAX_KEPT: usize = 64 * 1024;
+
+/// What a request needs while it is handled. The client's next request reuses it.
+#[derive(Default)]
+pub struct Frame {
+    path: String,
+    query: Vec<u8>,
+    /// The decoded text of the inputs.
+    text: String,
+    scratch: Vec<u8>,
+    results: Results,
+    /// The response body, unless the response has its own.
+    pub body: Vec<u8>,
+}
+
+impl Frame {
+    /// Keeps what is needed from the request and finds its route.
+    pub fn start(&mut self, app: &App, request: &Request) -> Match {
+        http::unquote(request.path, false, &mut self.scratch, &mut self.path);
+        self.query.extend_from_slice(request.query);
+        app.router.find(request.method, &self.path)
+    }
+
+    /// Checks the inputs, runs the queries and then the handler.
+    /// `json` is the request body, or `None` when it counts as `{}`.
+    pub async fn respond<'a>(
+        &mut self,
+        app: &'a App,
+        found: Match,
+        json: Option<&[u8]>,
+        database: Option<&Pool>,
+    ) -> Result<&'a Response, Response> {
+        let index = match found {
+            Match::Route(index) => index,
+            Match::NotFound => return Ok(&app.not_found),
+            Match::MethodNotAllowed => return Ok(&app.method_not_allowed),
+        };
+        let mut scalars = [Scalar::Null; _];
+        app.router.capture(index, &self.path, &mut scalars);
+
+        let route = &app.routes[index];
+        inputs::read(
+            &route.inputs,
+            &self.query,
+            json,
+            &mut self.scratch,
+            &mut self.text,
+            &mut scalars,
+        )?;
+        if let Some(database) = database
+            && !route.queries.is_empty()
+        {
+            let queries = &app.queries[route.queries.clone()];
+            database.run(queries, &scalars, &mut self.results).await?;
+        }
+        let response = (route.handler)(&scalars, &self.results, &mut self.body);
+        Ok(&app.responses[response as usize])
+    }
+
+    /// Must be called before the next request.
+    pub fn clear(&mut self) {
+        let buffers = [&mut self.query, &mut self.body];
+        for buffer in self.results.iter_mut().chain(buffers) {
+            buffer.clear();
+            buffer.shrink_to(MAX_KEPT);
+        }
+        for text in [&mut self.path, &mut self.text] {
+            text.clear();
+            text.shrink_to(MAX_KEPT);
+        }
+    }
+}

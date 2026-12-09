@@ -19,6 +19,7 @@ use crate::ir::Mode;
 use crate::json;
 use crate::response::Response;
 use crate::scalar::{Kind, Literal, Scalar, is_supported};
+use crate::worker::local_runtime;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(1);
@@ -83,7 +84,12 @@ impl Settings {
 }
 
 /// Connects once to check every query and learn its argument types.
-pub async fn check(queries: &mut [Query]) -> Result<Settings, String> {
+pub fn check(queries: &mut [Query]) -> Result<Settings, String> {
+    let runtime = local_runtime().map_err(|error| error.to_string())?;
+    runtime.block_on(check_all(queries))
+}
+
+async fn check_all(queries: &mut [Query]) -> Result<Settings, String> {
     let settings = Settings::from_env()?;
     let connect = Connection::open(&settings.config, queries.len());
     let connection = timeout(STARTUP_TIMEOUT, connect)

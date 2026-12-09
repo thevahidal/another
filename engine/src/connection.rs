@@ -1,62 +1,20 @@
-use std::cell::Cell;
 use std::io;
-use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::Notify;
 use tokio::time::{Instant, timeout, timeout_at};
 
-use crate::clock::{Clock, Date};
-use crate::compiler::Results;
-use crate::database::Pool;
+use crate::clock::Date;
+use crate::frame::Frame;
 use crate::http::{self, MAX_HEAD, Method};
-use crate::inputs::{self, Input};
 use crate::response::{Connection as ConnectionHeader, Response};
-use crate::router::Router;
-use crate::scalar::Scalar;
+use crate::worker::Context;
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_DELAY: Duration = Duration::from_millis(100);
 const LINGER_TIMEOUT: Duration = Duration::from_secs(2);
 const OUTPUT_SIZE: usize = 16 * 1024;
-/// Larger buffers are given back after a request.
-const MAX_KEPT: usize = 64 * 1024;
-
-/// What all connections of one worker share.
-pub struct Context {
-    router: Arc<Router>,
-    clock: Clock,
-    /// Present when some route has queries.
-    database: Option<Pool>,
-    stopping: Cell<bool>,
-    stop: Notify,
-}
-
-impl Context {
-    pub fn new(router: Arc<Router>, database: Option<Pool>) -> Self {
-        Context {
-            router,
-            clock: Clock::new(),
-            database,
-            stopping: Cell::new(false),
-            stop: Notify::new(),
-        }
-    }
-
-    /// Makes every connection close after its current request.
-    pub fn stop(&self) {
-        self.stopping.set(true);
-        self.stop.notify_waiters();
-    }
-
-    async fn stopped(&self) {
-        if !self.stopping.get() {
-            self.stop.notified().await;
-        }
-    }
-}
 
 /// Serves requests until the client leaves, misbehaves or times out.
 pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(stream: S, context: &Context) {
@@ -78,14 +36,8 @@ struct Connection<S> {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     async fn run(&mut self, context: &Context) -> io::Result<()> {
-        let mut scratch = Vec::new();
-        let mut path = String::new();
-        let mut query = Vec::new();
-        let mut late_body = Vec::new();
-        let mut text = String::new();
-        let mut results = Results::default();
-        let mut body = Vec::new();
-
+        let app = &context.app;
+        let mut frame = Frame::default();
         loop {
             if self.input.is_empty() {
                 self.wait_for_request(context).await?;
@@ -94,94 +46,70 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 self.read().await?;
             }
 
-            let mut date = context.clock.date();
             let mut used = 0;
             loop {
                 let request = match http::parse(&self.input[used..]) {
                     Ok(Some(request)) => request,
                     Ok(None) => break,
                     Err(status) => {
+                        let date = context.clock.date();
                         let response = Response::error(status);
                         self.send(&response, &[], &date, ConnectionHeader::Close, false)
                             .await?;
                         return self.close().await;
                     }
                 };
-
-                path.clear();
-                http::unquote(request.path, false, &mut scratch, &mut path);
-                query.clear();
-                query.extend_from_slice(request.query);
-                let method = request.method;
+                let found = frame.start(app, &request);
+                let is_head = request.method == Method::Head;
                 let (keep_alive, http10) = (request.keep_alive, request.http10);
                 let (body_len, is_json) = (request.body_len, request.is_json);
                 let expect_continue = request.expect_continue;
 
                 used += request.head_len;
-                let router = &context.router;
-                let mut scalars = [Scalar::Null; _];
-                let found = router.find(method, &path, &mut scalars);
-
-                let request_body = if body_len <= self.input.len() - used {
+                let route = app.route(found);
+                let mut late_body = Vec::new();
+                let has_arrived = body_len <= self.input.len() - used;
+                if has_arrived {
                     used += body_len;
-                    &self.input[used - body_len..used]
                 } else {
-                    let is_read =
-                        found.is_ok_and(|route| route.inputs.iter().any(Input::reads_body));
+                    let is_read = route.is_some_and(|route| route.reads_body);
                     let kept = is_read.then_some(&mut late_body);
                     used = self
                         .receive_body(used, body_len, expect_continue, kept)
                         .await?;
-                    date = context.clock.date();
-                    &late_body[..]
-                };
+                }
 
-                let failure;
-                let response = match found {
-                    Err(response) => response,
-                    Ok(route) => {
-                        let json = (is_json && body_len > 0).then_some(request_body);
-                        let mut outcome = inputs::read(
-                            &route.inputs,
-                            &query,
-                            json,
-                            &mut scratch,
-                            &mut text,
-                            &mut scalars,
-                        );
-                        if outcome.is_ok()
-                            && let Some(database) = &context.database
-                            && let queries @ [_, ..] = router.queries(route)
-                        {
-                            // Earlier responses should not wait for the database.
-                            self.flush().await?;
-                            outcome = database.run(queries, &scalars, &mut results).await;
-                            date = context.clock.date();
-                            self.deadline = Instant::now() + REQUEST_TIMEOUT;
-                        }
-                        match outcome {
-                            Ok(()) => router.run(route, &scalars, &results, &mut body),
-                            Err(response) => {
-                                failure = response;
-                                &failure
-                            }
-                        }
-                    }
+                let has_queries = route.is_some_and(|route| !route.queries.is_empty());
+                if has_queries {
+                    // Earlier responses should not wait for the database.
+                    self.flush().await?;
+                }
+                let body = if has_arrived {
+                    &self.input[used - body_len..used]
+                } else {
+                    &late_body
                 };
+                let json = (is_json && body_len > 0).then_some(body);
+                let outcome = frame
+                    .respond(app, found, json, context.database.as_ref())
+                    .await;
+                if has_queries {
+                    self.deadline = Instant::now() + REQUEST_TIMEOUT;
+                }
 
-                let header = match (keep_alive && !context.stopping.get(), http10) {
+                let response = match &outcome {
+                    Ok(response) => response,
+                    Err(failure) => failure,
+                };
+                let header = match (keep_alive && !context.is_stopping(), http10) {
                     (false, _) => ConnectionHeader::Close,
                     (true, true) => ConnectionHeader::KeepAlive,
                     (true, false) => ConnectionHeader::Default,
                 };
-                self.send(response, &body, &date, header, method == Method::Head)
+                let date = context.clock.date();
+                self.send(response, &frame.body, &date, header, is_head)
                     .await?;
-                for buffer in results.iter_mut().chain([&mut body, &mut late_body]) {
-                    buffer.clear();
-                    buffer.shrink_to(MAX_KEPT);
-                }
-                text.clear();
-                text.shrink_to(MAX_KEPT);
+                frame.clear();
                 if header == ConnectionHeader::Close {
                     return self.close().await;
                 }
@@ -294,6 +222,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::App;
+    use std::sync::Arc;
     use tokio::io::{DuplexStream, duplex};
     use tokio::task::LocalSet;
 
@@ -303,7 +233,7 @@ mod tests {
     async fn with_client<F: Future>(client: impl FnOnce(DuplexStream) -> F) -> F::Output {
         let ir = r#"{"version": 4, "routes": [{"method": "GET", "path": "/x", "inputs": [], "queries": [], "code": [
             {"return": {"status": 200, "headers": [], "body": [{"lit": "hi"}]}}]}]}"#;
-        let context = Context::new(Arc::new(Router::from_ir(ir).unwrap()), None);
+        let context = Context::new(Arc::new(App::from_ir(ir).unwrap()));
         let (near, far) = duplex(64 * 1024);
         LocalSet::new()
             .run_until(async move {

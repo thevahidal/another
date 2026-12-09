@@ -17,7 +17,7 @@ pub type Scalars<'a> = [Scalar<'a>; MAX_PARAMS + MAX_INPUTS];
 pub struct Input {
     source: Source,
     name: String,
-    kind: Kind,
+    pub kind: Kind,
     nullable: bool,
     required: bool,
     default: Option<Literal>,
