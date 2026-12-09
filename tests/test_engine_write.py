@@ -19,6 +19,8 @@ CREATE TABLE notes (
 CREATE TABLE numbers (n int4 NOT NULL);
 CREATE TABLE stale (id int NOT NULL);
 INSERT INTO stale VALUES (1);
+CREATE TABLE other (id int NOT NULL);
+INSERT INTO other VALUES (2);
 """
 
 ERROR = '{"error":"Internal Server Error"}'
@@ -77,6 +79,12 @@ ROUTES = [
         "/stale/{name}",
         query(0, "SELECT * FROM stale", mode="maybe", row={"type": 0}),
         insert(1), give(local(0)),
+    ),
+    writer(
+        "/two/{name}",
+        query(0, "SELECT * FROM stale", mode="maybe", row={"type": 0}),
+        query(1, "SELECT * FROM other", mode="maybe", row={"type": 0}),
+        insert(2), give(local(1)),
     ),
     writer("/delete/{name}", query(0, "DELETE FROM accounts WHERE name = $1", value(0), missing=(404, "No such account")),
            give(local(0))),
@@ -288,3 +296,74 @@ def test_execute_over_a_list_from_the_body(engine, database):  # noqa: F811
     engine.submit((head + body).encode(), future.set_result)
     assert future.result(10).endswith(b"\r\n\r\n2")
     assert names(database) == ["a", "b"]
+
+
+def test_tables_that_change_again_are_a_500(engine, database, capfd):  # noqa: F811
+    database.sql("TRUNCATE accounts RESTART IDENTITY CASCADE")
+    assert ask(engine, "/two/a") == (200, '{"id":2}')
+    database.sql("ALTER TABLE stale ALTER COLUMN id TYPE int2; ALTER TABLE other ALTER COLUMN id TYPE int2")
+    assert ask(engine, "/two/b") == (500, ERROR)
+    assert names(database) == ["a"]
+    assert "POST /two/{name}: tables changed again during the request" in capfd.readouterr().err
+    assert ask(engine, "/two/c") == (200, '{"id":2}')
+    assert names(database) == ["a", "c"]
+
+
+def test_deferred_constraints_stay_deferred_in_rollback_mode(url, database):  # noqa: F811
+    database.sql("TRUNCATE accounts RESTART IDENTITY CASCADE")
+    engine = another_engine.Engine(json.dumps(make_ir(*ROUTES, types=TYPES)), database=url, rollback=True)
+    try:
+        assert ask(engine, "/note/x?n=1") == (409, '{"error":"Conflict"}')
+        assert ask(engine, "/accounts/a") == (200, "1")
+        # Still deferred: the handler's own check passes, as in production.
+        assert ask(engine, "/note/x?n=-999") == (200, "1")
+        assert ask(engine, "/note/x?n=1") == (409, '{"error":"Conflict"}')
+    finally:
+        engine.close()
+
+
+def test_a_write_takes_two_round_trips(url, database, monkeypatch):  # noqa: F811
+    """BEGIN goes with the first query, and COMMIT follows. Postgres answers late here."""
+    import queue
+    import socket
+    import threading
+    from contextlib import suppress
+    host, port = url.split("@")[1].split("/")[0].split(":")
+    delay = 0.1
+
+    def forward(source, target, late):
+        # Each chunk is sent `delay` after it arrived, like a slow network.
+        chunks = queue.Queue()
+
+        def send():
+            while (chunk := chunks.get()) is not None:
+                time.sleep(max(0, chunk[0] - time.monotonic()))
+                with suppress(OSError):
+                    target.sendall(chunk[1])
+
+        threading.Thread(target=send, daemon=True).start()
+        with suppress(OSError):
+            while data := source.recv(65536):
+                chunks.put((time.monotonic() + (delay if late else 0), data))
+        chunks.put(None)
+
+    def accept():
+        while True:
+            near, _ = proxy.accept()
+            far = socket.create_connection((host, int(port)))
+            threading.Thread(target=forward, args=(near, far, False), daemon=True).start()
+            threading.Thread(target=forward, args=(far, near, True), daemon=True).start()
+
+    proxy = socket.create_server(("127.0.0.1", 0))
+    threading.Thread(target=accept, daemon=True).start()
+    monkeypatch.setenv("DATABASE_URL", url.replace(port, str(proxy.getsockname()[1])))
+    monkeypatch.setenv("DATABASE_POOL", "1")
+    engine = another_engine.Engine(json.dumps(make_ir(*ROUTES, types=TYPES)))
+    try:
+        database.sql("TRUNCATE accounts RESTART IDENTITY CASCADE")
+        assert ask(engine, "/accounts/warm")[0] == 200
+        start = time.monotonic()
+        assert ask(engine, "/accounts/a") == (200, "1")
+        assert 2 * delay <= time.monotonic() - start < 2.8 * delay
+    finally:
+        engine.close()
