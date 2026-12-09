@@ -104,3 +104,24 @@ def test_unsupported_inputs_stop_the_server(input, message):
     route = handler("POST", "/x", give(value(0)), inputs=[input])
     with pytest.raises(ValueError, match=message):
         another_engine.Engine(json.dumps(make_ir(route, types=[itself])))
+
+
+def test_missing_fields_take_their_defaults():
+    item = {"name": "Item", "fields": [["name", "str"], ["count", "int", 1], ["tag", {"optional": "str"}, None]]}
+    route = handler("POST", "/orders", give(value(0)), inputs=[typed("body", "items", {"list": {"type": 0}})])
+    engine = another_engine.Engine(json.dumps(make_ir(route, types=[item])))
+    try:
+        assert ask(engine, {"items": [{"name": "a"}, {"name": "b", "count": 3, "tag": "x"}]}) == (
+            200, [{"name": "a", "count": 1, "tag": None}, {"name": "b", "count": 3, "tag": "x"}],
+        )
+        assert ask(engine, {"items": [{"count": 2}]}) == (422, {"error": "body.items[0].name: required"})
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("default", ["1", None])
+def test_a_default_must_fit(default):
+    item = {"name": "Item", "fields": [["count", "int", default]]}
+    route = handler("POST", "/x", give(value(0)), inputs=[typed("body", "item", {"type": 0})])
+    with pytest.raises(ValueError, match="the default of Item.count does not fit"):
+        another_engine.Engine(json.dumps(make_ir(route, types=[item])))
