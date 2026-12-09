@@ -80,7 +80,7 @@ The route sets the rest:
 | New objects and lists | `Item("tea")`, `Item(product="tea")`, `[item]` |
 | Arithmetic on `int` | `n * 2`, `(page - 1) * size`, `-n`, with `+`, `-`, `*`, `//` and `%` |
 | Arithmetic on `float` | `price * 2`, `-price`, with `+`, `-` and `*`. `float(n)` turns an `int` into a `float` |
-| Comparisons | `==` and `!=` for any two values of one type. `<`, `>` and the rest also for `int`, `str`, `float`, `Decimal`, `date` and `datetime` |
+| Comparisons | `==` and `!=` for any two values of one type. `<`, `>` and the rest also for `int`, `str`, `float`, `date` and `datetime` |
 | `min`, `max` | Two or more values of one of those types |
 | `len` | A `str` or a list |
 | A choice | `size or 20`, `"big" if n > 9 else "small"`, where both sides have the same type or one is `None` |
@@ -88,7 +88,7 @@ The route sets the rest:
 
 They give what Python gives, with one exception: an `int` has 64 bits. A result that doesn't fit is logged and answered with `500`, and so is a division by zero.
 
-An `int` and a `float` only meet when the `int` is a literal, as in `price > 0`: Python compares a large `int` with a `float` exactly, which the engine does not. Write `float(n)` instead. `Decimal`, `date`, `datetime` and `UUID` have no arithmetic, and can't be used as a condition by themselves: write `is None` or a comparison.
+An `int` and a `float` only meet when the `int` is a literal, as in `price > 0`: Python compares a large `int` with a `float` exactly, which the engine does not. Write `float(n)` instead. `Decimal`, `date`, `datetime` and `UUID` have no arithmetic, and a `Decimal` has no `<` or `>` yet: compare in SQL. A `date`, `datetime` or `UUID` can't be a condition by itself: write `is None` or a comparison.
 
 ## Names
 

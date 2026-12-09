@@ -102,8 +102,11 @@ def refused():
     def int_for_float(id: int) -> float:
         return 1
 
-    def decimal_truth(id: int, price: Decimal) -> bool:
-        return not price
+    def date_truth(id: int, made: date) -> bool:
+        return not made
+
+    def decimal_order(id: int, price: Decimal, other: Decimal) -> Decimal:
+        return max(price, other)
 
     def date_arithmetic(id: int, made: date) -> date:
         return made + made
@@ -131,7 +134,8 @@ def refused():
         (big_int_and_float, "does not work with float and int"),
         (float_floor_division, "`//` with a float"),
         (int_for_float, "expected float, got int"),
-        (decimal_truth, "say what you mean about this Decimal"),
+        (date_truth, "say what you mean about this date"),
+        (decimal_order, "does not work with Decimal and Decimal"),
         (date_arithmetic, "does not work with date and date"),
         (uuid_order, "does not work with UUID and UUID"),
         (other_member, "expected Literal\\['draft', 'published'\\], got str"),

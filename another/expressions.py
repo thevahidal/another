@@ -19,7 +19,7 @@ from .types import (
 ARITHMETIC = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.FloorDiv: "//", ast.Mod: "%"}
 EQUALITY = {ast.Eq: "==", ast.NotEq: "!="}
 ORDER = {ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
-ORDERED = (int, str, float, Decimal, date, datetime)
+ORDERED = (int, str, float, date, datetime)
 # Larger ints would not compare with a float as Python compares them.
 EXACT_FLOAT = 2**53
 NOTHING = frozenset()
@@ -140,7 +140,7 @@ class ExpressionCompiler:
     def check_truth(self, node, value: Value) -> None:
         if is_dataclass(value.type):
             raise self.error(node, f"{type_name(value.type)} is always true here")
-        if without_none(value.type) in (Decimal, date, datetime, UUID):
+        if without_none(value.type) in (date, datetime, UUID):
             raise self.error(node, f"say what you mean about this {type_name(without_none(value.type))}, like `is None` or `== ...`")
 
     def infer(self, node) -> Value:
