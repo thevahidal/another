@@ -1,3 +1,4 @@
+use std::process;
 use std::sync::{Arc, Mutex};
 
 use pyo3::exceptions::PyRuntimeError;
@@ -14,6 +15,23 @@ const STREAM_SIZE: usize = 64 * 1024;
 #[pyclass(frozen)]
 pub struct Engine {
     worker: Mutex<Option<Worker>>,
+    process: u32,
+}
+
+impl Engine {
+    /// A forked child inherits the engine, but not its thread.
+    fn is_inherited(&self) -> bool {
+        self.process != process::id()
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // Dropping the worker would wake a thread that does not exist here.
+        if self.is_inherited() {
+            std::mem::forget(std::mem::take(&mut self.worker));
+        }
+    }
 }
 
 #[pymethods]
@@ -23,12 +41,17 @@ impl Engine {
         let worker = Worker::start(Arc::new(crate::load(py, ir)?))?;
         Ok(Engine {
             worker: Some(worker).into(),
+            process: process::id(),
         })
     }
 
     /// Calls `done` with the response, in the engine's thread. The response is empty when
     /// the request was incomplete or the engine closed before answering.
     fn submit(&self, request: &[u8], done: Py<PyAny>) -> PyResult<()> {
+        if self.is_inherited() {
+            let message = "the engine belongs to another process";
+            return Err(PyRuntimeError::new_err(message));
+        }
         let worker = self.worker.lock().expect("no thread panics with the lock");
         let worker = worker
             .as_ref()
@@ -42,6 +65,9 @@ impl Engine {
 
     /// Waits for running requests, except in the engine's own thread, which answers them.
     fn close(&self, py: Python<'_>) {
+        if self.is_inherited() {
+            return;
+        }
         let worker = self
             .worker
             .lock()

@@ -167,3 +167,32 @@ def test_python_can_exit_without_close():
     for _ in range(5):
         result = subprocess.run([sys.executable, "-c", code], input=json.dumps(APP), text=True, capture_output=True, timeout=20)
         assert (result.returncode, result.stderr) == (0, "")
+
+
+@pytest.mark.parametrize("action", ["del engine", "engine.close()", "refused()"])
+def test_forked_child_leaves_the_engine_alone(action):
+    code = f"""
+import os, sys, time, another_engine
+
+def refused():
+    try:
+        engine.submit(request, print)
+    except RuntimeError as error:
+        assert "another process" in str(error)
+    else:
+        raise AssertionError("not refused")
+
+request = b"GET /hello HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n"
+engine = another_engine.Engine(sys.stdin.read())
+# The fork only goes wrong once the engine's thread is waiting.
+time.sleep(0.1)
+if os.fork() == 0:
+    {action}
+    sys.exit()
+assert os.wait()[1] == 0
+engine.submit(request, lambda response: print(response[-7:].decode()))
+engine.close()
+"""
+    command = [sys.executable, "-W", "ignore", "-c", code]
+    result = subprocess.run(command, input=json.dumps(APP), text=True, capture_output=True, timeout=20)
+    assert (result.returncode, result.stdout, result.stderr) == (0, '{"a":1}\n', "")
