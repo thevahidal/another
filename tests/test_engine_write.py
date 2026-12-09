@@ -4,7 +4,7 @@ from concurrent.futures import Future
 
 import pytest
 
-from test_engine import abort, give, handler, lit, make_ir, typed, value, when
+from test_engine import abort, give, handler, lit, make_ir, typed, value
 from test_engine_database import Database, database  # noqa: F401
 
 import another_engine
@@ -78,8 +78,8 @@ ROUTES = [
         query(0, "SELECT * FROM stale", mode="maybe", row={"type": 0}),
         insert(1), give(local(0)),
     ),
-    writer("/delete/{name}", query(0, "DELETE FROM accounts WHERE name = $1", value(0)),
-           when({"==": [local(0), lit(0)]}, abort(404, "No such account")), give(local(0))),
+    writer("/delete/{name}", query(0, "DELETE FROM accounts WHERE name = $1", value(0), missing=(404, "No such account")),
+           give(local(0))),
     writer(
         "/slow/{name}", insert(),
         *[query(n, "SELECT 1 AS x FROM pg_sleep(4)", mode="maybe", row="int") for n in (1, 2, 3)],

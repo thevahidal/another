@@ -157,7 +157,7 @@ async fn run<'a>(
                 Response::error(500)
             })?;
             if let Some(missing) = &query.missing
-                && matches!(value, Data::Null | Data::List([]))
+                && matches!(value, Data::Null | Data::List([]) | Data::Int(0))
             {
                 return Ok(missing);
             }
