@@ -128,6 +128,8 @@ class HandlerCompiler(ExpressionCompiler):
         hint = list[row] if function is many else row
         before = self.scope
         if fallback:
+            if function is one:
+                raise self.error(node, "`one` answers 404 by itself, so `or` never applies: write `maybe(...) or abort(...)`")
             if function is maybe and row in SCALARS:
                 raise self.error(node, f"a {row.__name__} that is stored as {row()!r} would be false: check `is None` instead")
             missing = self.abort(fallback)

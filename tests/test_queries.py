@@ -112,7 +112,11 @@ def test_maybe_narrows_after_a_check():
     ("where name = '", "[^']*'"),
     ("-- a comment\n", None),
     ("-- a comment", r".*?\n"),
-    ("/* a */ x /* b", r".*?\*/"),
+    ("/* a */ x /* b", "/*"),
+    ("/* a /* b */ c", "/*"),
+    ("/* a /* b */ c */ d", None),
+    ("/* a /* b", "/*/*"),
+    ("a$1 and b$c$ = x", None),
     ('"quoted ""name"""', None),
     ("e'\\'' and E'", r"(?:\\.|[^\\'])*'"),
     ("type'x'", None),
@@ -122,7 +126,7 @@ def test_quotes_and_comments(text, rest):
     assert skip_quoted(text, None) == rest
 
 
-@pytest.mark.parametrize("text", ["where id = $1", "where id=$2"])
+@pytest.mark.parametrize("text", ["where id = $1", "where id=$2", "($1)", "/* a */ $1"])
 def test_numbered_parameters_are_refused(text):
     with pytest.raises(ValueError, match="instead of `\\$1`"):
         skip_quoted(text, None)
@@ -179,6 +183,18 @@ def rejected():
     def statement(id: int) -> None:
         one(int, t"select 1")
 
+    def one_int_or_abort(id: int) -> int:
+        return one(int, t"select 0") or abort(410)
+
+    def one_str_or_abort(id: int) -> str:
+        return one(str, t"select ''") or abort(410)
+
+    def one_row_or_abort(id: int) -> User:
+        return one(User, t"select * from users") or abort(410)
+
+    def in_nested_comment(id: int) -> User:
+        return one(User, t"select * from users /* a /* b */ where id = {id} */")
+
     def maybe_int_or_abort(id: int) -> int:
         return maybe(int, t"select count(*) from users") or abort(404)
 
@@ -213,6 +229,10 @@ def rejected():
         (nested, "must stand alone"),
         (in_condition, "must stand alone"),
         (statement, "handler may only contain"),
+        (one_int_or_abort, "`one` answers 404 by itself"),
+        (one_str_or_abort, "`one` answers 404 by itself"),
+        (one_row_or_abort, "`one` answers 404 by itself"),
+        (in_nested_comment, "inside quotes or a comment"),
         (maybe_int_or_abort, "stored as 0 would be false"),
         (optional_row, "row type must be"),
         (list_row, "row type must be"),
