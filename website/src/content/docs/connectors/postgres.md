@@ -3,7 +3,7 @@ title: Postgres
 description: Connect an app to Postgres and query it with db.one and db.all.
 ---
 
-Postgres is a connector: an app works without it, and uses it through `db`. It comes with `another[native]`, and it is the only connector so far. Set `DATABASE_URL` before starting the server.
+Postgres is a connector: an app works without it, and uses it through `db`. It is built in, and it is the only connector so far. Set `DATABASE_URL` before starting the server.
 
 ```python title="main.py"
 from another import Another, HTTPException, Response, db

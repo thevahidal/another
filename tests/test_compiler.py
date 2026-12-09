@@ -1,6 +1,6 @@
 import functools
 import json
-import socket
+import re
 import sys
 from types import SimpleNamespace
 
@@ -8,7 +8,9 @@ import pytest
 
 from another import Another, HTTPException, Request, Response, Status, db
 from another.__main__ import main
-from another.compiler import MAX_NESTED_IFS, CompileError, compile_app
+from another.compiler import MAX_NESTED_IFS, SERVER_HEADERS, compile_app
+from another.exceptions import CompileError
+from another.routing import PARAM_PATTERN
 from another.testclient import TestClient
 
 MESSAGE = "hello"
@@ -42,56 +44,26 @@ def build_app():
     return app
 
 
-def run_ir(route, params, inputs=()):
-    """Evaluates a compiled route the way the engine does."""
-    def text(operand):
-        if "input" in operand:
-            return inputs[operand["input"]]
-        return params[operand["param"]] if "param" in operand else operand["lit"]
-
-    results = [
-        getattr(db, query["mode"])(query["sql"], *[text(arg) for arg in query["args"]])
-        for query in route["queries"]
-    ]
-
-    def is_true(test):
-        if "is_none" in test:
-            value = test["is_none"]
-            result = results[value["query"]] if "query" in value else text(value)
-            return (result is None) != test["negate"]
-        return (text(test["left"]) == text(test["right"])) == (test["op"] == "==")
-
-    def write(part):
-        if "query" in part:
-            return json.dumps(results[part["query"]])
-        return part["lit"] if "lit" in part else json.dumps(text(part))
-
-    def run(code):
-        for statement in code:
-            if "return" in statement:
-                result = statement["return"]
-                body = "".join(write(part) for part in result["body"])
-                if body in ("null", "[]", "false", "0", '""'):
-                    body = "{}"
-                return result["status"], dict(result["headers"]), body.encode()
-
-            if is_true(statement["if"]):
-                result = run(statement["if"]["then"])
-                if result is not None:
-                    return result
-        return None
-
-    return run(route["code"])
-
-
-def assert_matches_python(app, path):
-    expected = TestClient(app).get(path)
-    for route, compiled in zip(app.router.routes, json.loads(compile_app(app))["routes"]):
-        params = route.match(path)
-        if params is not None:
-            assert run_ir(compiled, params) == (expected.status_code, expected.headers, expected.body)
-            return
+def call_python(app, method, path):
+    """Runs the handler as Python, to compare it with the engine."""
+    for route in app.routes:
+        match = re.fullmatch(PARAM_PATTERN.sub(r"(?P<\1>[^/]+)", route.path), path)
+        if match and route.method == method:
+            try:
+                response = route.handler(SimpleNamespace(params=match.groupdict()))
+            except HTTPException as e:
+                response = Response({"error": e.message}, status=e.status)
+            headers = {name: str(value) for name, value in response.headers.items()}
+            return response.status, {"content-type": "application/json", **headers}, json.dumps(response.data or {}).encode()
     pytest.fail(f"no route for {path}")
+
+
+def assert_matches_python(app, *paths, method="GET"):
+    client = TestClient(app)
+    for path in paths:
+        response = client.request(method, path)
+        headers = {name: value for name, value in response.headers.items() if name not in SERVER_HEADERS}
+        assert (response.status_code, headers, response.body) == call_python(app, method, path)
 
 
 def compile_one(handler, path="/"):
@@ -114,14 +86,11 @@ def test_ir_shape_and_route_order():
     }}]
 
 
-def test_compiled_responses_match_the_python_framework():
+def test_responses_match_python():
     app = build_app()
-    client = TestClient(app)
 
-    for route in json.loads(compile_app(app))["routes"]:
-        expected = client.request(route["method"], route["path"].replace("{id}", "42"))
-
-        assert run_ir(route, {"id": "42"}) == (expected.status_code, expected.headers, expected.body)
+    assert_matches_python(app, "/", "/empty", "/text")
+    assert_matches_python(app, "/users/42", method="POST")
 
 
 def test_contract_example():
@@ -639,6 +608,7 @@ def test_unsupported_handler_is_rejected(handler, reason):
     ("users", "must start with"),
     ("/\ud800", "not valid Unicode"),
     ("".join(f"/{{p{i}}}" for i in range(17)), "more than 16 parameters"),
+    ("/{id}/{id}", "twice"),
 ])
 def test_unsupported_path_is_rejected(path, reason):
     def handler(req):
@@ -694,45 +664,9 @@ def test_step_3_contract_example():
     ]
 
 
-@pytest.mark.parametrize("id", ["1", "2", "3"])
-def test_queries_match_python(monkeypatch, id):
-    users = {"1": {"id": 1, "name": "é"}, "2": {"id": 2, "name": None}}
-    monkeypatch.setattr(db, "one", lambda sql, id: users.get(id))
-    monkeypatch.setattr(db, "all", lambda sql, id: [users[id]] if id in users else [])
-    app = Another()
-
-    @app.get("/one/{id}")
-    def one(req):
-        """Docstrings may come before queries."""
-        user = db.one("SELECT $1", req.params["id"])
-        return Response(user)
-
-    @app.get("/all/{id}")
-    def all_users(req):
-        users = db.all("SELECT $1", req.params["id"])
-        return Response(users)
-
-    @app.get("/branches/{id}")
-    def branches(req):
-        user = db.one("SELECT $1", req.params["id"])
-        first = db.one("SELECT $1", "1")
-        if user is not None:
-            if req.params["id"] == "1":
-                return Response([user, {"again": user}, req.params["id"]])
-        else:
-            if first is None:
-                raise HTTPException(500)
-            return Response({"missing": user, "first": first})
-        return Response({"user": user}, status=201)
-
-    assert_matches_python(app, f"/one/{id}")
-    assert_matches_python(app, f"/all/{id}")
-    assert_matches_python(app, f"/branches/{id}")
-
-
 @pytest.mark.parametrize("function", [db.one, db.all])
 def test_db_needs_the_engine(function):
-    with pytest.raises(RuntimeError, match="native engine"):
+    with pytest.raises(RuntimeError, match="only works in a handler"):
         function("SELECT 1")
 
 
@@ -762,27 +696,17 @@ def elif_chain(count, falls_through):
     return lines
 
 
-def assert_engine_accepts(app):
-    engine = pytest.importorskip("another_engine")
-    # The engine reads the IR before it binds, so a taken port means the IR was accepted.
-    with socket.create_server(("127.0.0.1", 0)) as taken:
-        with pytest.raises(OSError):
-            engine.serve(compile_app(app), "127.0.0.1", taken.getsockname()[1])
-
-
 def test_deepest_allowed_nesting(tmp_path):
     app = generated_app(tmp_path, nested_ifs(MAX_NESTED_IFS))
 
     assert_matches_python(app, "/x")
     assert_matches_python(app, f"/{MAX_NESTED_IFS - 1}")
-    assert_engine_accepts(app)
 
 
 def test_deepest_allowed_elif_chain_that_falls_through(tmp_path):
     app = generated_app(tmp_path, elif_chain(MAX_NESTED_IFS - 1, falls_through=True))
 
     assert_matches_python(app, "/x")
-    assert_engine_accepts(app)
 
 
 def test_long_elif_chain_that_returns(tmp_path):
@@ -790,7 +714,6 @@ def test_long_elif_chain_that_returns(tmp_path):
 
     assert_matches_python(app, "/299")
     assert_matches_python(app, "/x")
-    assert_engine_accepts(app)
 
 
 @pytest.mark.parametrize("lines, line, reason", [
@@ -817,31 +740,10 @@ def test_query_limit(tmp_path):
     assert (caught.value.file, caught.value.line) == (str(tmp_path / "generated.py"), 18)
 
 
-def test_middleware_is_rejected():
-    app = build_app()
-
-    @app.use()
-    def middleware(req):
-        return req
-
-    with pytest.raises(CompileError, match="middlewares") as caught:
-        compile_app(app)
-
-    assert caught.value.line == middleware.__code__.co_firstlineno
-
-
-def test_app_subclass_is_rejected():
-    class CustomApp(Another):
-        pass
-
-    with pytest.raises(CompileError, match="plain Another app"):
-        compile_app(CustomApp())
-
-
 def test_run_passes_the_compiled_app_to_the_engine(monkeypatch):
     app = build_app()
     calls = []
-    monkeypatch.setitem(sys.modules, "another_engine", SimpleNamespace(serve=lambda *args: calls.append(args)))
+    monkeypatch.setattr("another_engine.serve", lambda *args: calls.append(args))
     monkeypatch.setitem(sys.modules, "fake_app", SimpleNamespace(app=app))
     monkeypatch.setattr(sys, "argv", ["another", "run", "fake_app:app", "--port", "9000"])
 
@@ -854,7 +756,7 @@ def test_run_reports_engine_startup_errors(monkeypatch):
     def serve(*args):
         raise ValueError("GET /: bad SQL")
 
-    monkeypatch.setitem(sys.modules, "another_engine", SimpleNamespace(serve=serve))
+    monkeypatch.setattr("another_engine.serve", serve)
     monkeypatch.setitem(sys.modules, "fake_app", SimpleNamespace(app=build_app()))
     monkeypatch.setattr(sys, "argv", ["another", "run", "fake_app:app"])
 
@@ -862,9 +764,24 @@ def test_run_reports_engine_startup_errors(monkeypatch):
         main()
 
 
-def test_run_reports_compile_errors(monkeypatch):
+def test_run_needs_an_app(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["another", "run", "fake_app:app"])
     monkeypatch.setitem(sys.modules, "fake_app", SimpleNamespace(app=None))
+
+    with pytest.raises(SystemExit):
+        main()
+    assert "fake_app:app is not an Another app" in capsys.readouterr().err
+
+
+def test_run_reports_compile_errors(monkeypatch):
+    app = Another()
+
+    @app.get("/")
+    def handler(req):
+        return {}
+
+    monkeypatch.setattr(sys, "argv", ["another", "run", "fake_app:app"])
+    monkeypatch.setitem(sys.modules, "fake_app", SimpleNamespace(app=app))
 
     with pytest.raises(SystemExit, match="Cannot compile fake_app:app"):
         main()

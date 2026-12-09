@@ -7,7 +7,10 @@ from pathlib import Path
 
 import pytest
 
-# Importing these skips this file too when the engine or Postgres is missing.
+import database_app
+from another.testclient import TestClient
+
+# Importing these skips this file too when Postgres is missing.
 from test_engine_database import CLEAN_ENV, USERS, database, get
 from test_engine import Client, free_port
 
@@ -61,12 +64,22 @@ def blog_port(database):
     ("/one/9", 200, {}),
     ("/all/1", 200, [{"id": 1}]),
     ("/all/9", 200, {}),
+    ("/branches/1", 200, [{"id": 1}, {"again": {"id": 1}}, "1"]),
+    ("/branches/2", 201, {"user": {"id": 2}}),
+    ("/branches/9", 200, {"missing": None, "first": {"id": 1}}),
 ])
 def test_handlers_with_queries(port, path, status, data):
     with Client(port) as client:
         response = client.request(get(path))
 
     assert (response[0], response[2]) == (status, json.dumps(data))
+
+
+def test_client_with_queries(monkeypatch, database):
+    monkeypatch.setenv("DATABASE_URL", database.url)
+    client = TestClient(database_app.app)
+
+    assert client.get("/one/1").json() == {"id": 1}
 
 
 POSTS = [

@@ -22,3 +22,18 @@ def one(req):
 def all_users(req):
     users = db.all("SELECT id FROM users WHERE id = $1", req.params["id"])
     return Response(users)
+
+
+@app.get("/branches/{id}")
+def branches(req):
+    """Docstrings may come before queries."""
+    user = db.one("SELECT id FROM users WHERE id = $1", req.params["id"])
+    first = db.one("SELECT id FROM users WHERE id = $1", "1")
+    if user is not None:
+        if req.params["id"] == "1":
+            return Response([user, {"again": user}, req.params["id"]])
+    else:
+        if first is None:
+            raise HTTPException(500)
+        return Response({"missing": user, "first": first})
+    return Response({"user": user}, status=201)

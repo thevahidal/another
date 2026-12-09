@@ -64,8 +64,10 @@ Rows are written as JSON straight from what Postgres sent. Nothing becomes a Pyt
 
 A fallback to Python would accept more code, but one small edit could make a route much slower without anyone noticing. Here a route that starts is a route that is compiled.
 
-## The same answers as Python
+## One implementation
 
-The framework also [runs as Python](/another/guides/asgi/), and the engine has to behave the same: same routing, same checks, the same bytes as `json.dumps`. The tests compare the two.
+`TestClient` and [ASGI servers](/another/guides/asgi/) use the same engine, inside the Python process. They hand it an HTTP request and get the response back, so a route behaves the same everywhere.
+
+Handlers are still valid Python. The framework's own tests call some of them as Python and check that the engine gives the same bytes as `json.dumps`.
 
 The full description of the format between the two halves is in [docs/engine-contract.md](https://github.com/thevahidal/another/blob/main/docs/engine-contract.md).

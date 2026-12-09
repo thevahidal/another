@@ -2,7 +2,11 @@ import argparse
 import importlib
 import sys
 
-from .compiler import CompileError, compile_app
+import another_engine
+
+from .app import Another
+from .compiler import compile_app
+from .exceptions import CompileError
 
 
 def main() -> None:
@@ -24,11 +28,12 @@ def main() -> None:
         module = importlib.import_module(module_name)
         if not hasattr(module, app_name):
             parser.error(f"module {module_name!r} has no attribute {app_name!r}")
-        ir = compile_app(getattr(module, app_name))
+        app = getattr(module, app_name)
+        if not isinstance(app, Another):
+            parser.error(f"{args.app} is not an Another app")
+        ir = compile_app(app)
     except CompileError as e:
         sys.exit(f"Cannot compile {args.app}\n{e}")
-
-    import another_engine
 
     try:
         another_engine.serve(ir, args.host, args.port, args.workers)

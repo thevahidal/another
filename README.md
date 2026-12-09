@@ -9,10 +9,10 @@
 ## Install
 
 ```bash
-pip install "another[native]"
+pip install another
 ```
 
-You need Python 3.10 or later, on Linux or macOS.
+You need Python 3.14 or later, on Linux or macOS.
 
 ## Example
 
@@ -48,7 +48,7 @@ This is an early version, and the way handlers are written will change in 0.5. O
 
 ## Other servers
 
-If your handlers need ordinary Python, run the app on an ASGI server instead. Nothing is compiled there, and `db` is not available.
+The app is also an ASGI app, for example if you need TLS or already deploy that way. The engine still runs your handlers, in the same process.
 
 ```bash
 pip install another uvicorn
@@ -59,4 +59,4 @@ uvicorn main:app
 
 ## Contributing
 
-`uv run pytest` runs the Python tests. [Contributing](https://thevahidal.github.io/another/project/contributing/) covers the engine, the docs and releases.
+`uv run pytest` builds the engine and runs the tests. [Contributing](https://thevahidal.github.io/another/project/contributing/) covers the setup, the docs and releases.
