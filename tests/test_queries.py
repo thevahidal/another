@@ -364,6 +364,41 @@ def test_execute():
     ]
 
 
+def test_execute_each():
+    def handler(id: int) -> int:
+        users = many(User, t"select * from users")
+        return execute(t"insert into seen values ({id}, {user.id})" for user in users)
+
+    [_, fetch, _] = compile_one(handler, "post")["code"]
+    assert fetch["fetch"][0]["each"] == {"list": {"local": 0}, "local": 1}
+    assert fetch["fetch"][0]["args"] == [
+        {"value": {"input": 0}, "type": "int"}, {"value": {"field": [{"local": 1}, 0]}, "type": "int"},
+    ]
+
+
+def test_execute_each_refusals():
+    def not_list(id: int) -> int:
+        return execute(t"delete from users where id = {i}" for i in id)
+
+    def filtered(id: int) -> int:
+        users = many(User, t"select * from users")
+        return execute(t"delete from users where id = {u.id}" for u in users if u.id == id)
+
+    def name_taken(id: int) -> int:
+        users = many(User, t"select * from users")
+        return execute(t"delete from users where id = {id}" for id in users)
+
+    def used_after(id: int) -> int:
+        users = many(User, t"select * from users")
+        execute(t"delete from users where id = {u.id}" for u in users)
+        return u.id
+
+    for handler, reason in [(not_list, "must be a list"), (filtered, "no `if`"), (name_taken, "'id' already has a value"),
+                            (used_after, "'u'")]:
+        with pytest.raises(CompileError, match=reason):
+            compile_one(handler, "post")
+
+
 def test_no_groups_outside_get():
     def handler(id: int) -> list[str]:
         user = one(User, t"select * from users where id = {id}")

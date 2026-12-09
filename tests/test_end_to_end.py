@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import subprocess
 import sys
@@ -153,3 +154,20 @@ def test_blog_writes(blog_port):
     assert ask("POST", "/posts/3/comments", {"name": "Edsger", "content": ""}) == (422, {"error": "Invalid input"})
     assert ask("DELETE", f"/comments/{comment['id']}") == (204, None)
     assert ask("DELETE", f"/comments/{comment['id']}") == (404, {"error": "Comment not found"})
+
+
+def test_test_client_rolls_back(blog_port, database):
+    spec = importlib.util.spec_from_file_location("blog_app", BLOG / "app.py")
+    blog = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(blog)
+    with TestClient(blog.app, database=database.url) as client:
+        comments = client.get("/posts/1").json()["comments"]
+
+    with TestClient(blog.app, database=database.url) as client:
+        response = client.post("/posts/1/comments", json_body={"name": "Edsger", "content": "Hi"})
+        assert response.status_code == 201
+        assert client.post("/posts/1/comments", json_body={"name": "Edsger", "content": ""}).status_code == 422
+        assert client.get("/posts/1").json()["comments"] == [*comments, response.json()]
+
+    with TestClient(blog.app, database=database.url) as client:
+        assert client.get("/posts/1").json()["comments"] == comments

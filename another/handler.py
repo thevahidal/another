@@ -2,6 +2,7 @@ import ast
 from dataclasses import is_dataclass, replace
 from http import HTTPStatus
 from types import NoneType
+from typing import get_args, get_origin
 
 from .expressions import ARITHMETIC, ExpressionCompiler, Scope, Types, Value, can_join
 from .language import abort, execute, many, maybe, one
@@ -130,7 +131,11 @@ class HandlerCompiler(ExpressionCompiler):
             check_type(row)
         except SignatureError as e:
             raise self.error(call, str(e)) from None
-        sql, args = self.sql(arguments["query"])
+        each = None
+        if function is execute and isinstance(arguments["query"], ast.GeneratorExp):
+            each, sql, args = self.each(arguments["query"])
+        else:
+            sql, args = self.sql(arguments["query"])
         if is_get and writes(sql):
             raise self.error(call, "this SQL writes, but a GET handler only reads: use another method")
 
@@ -142,6 +147,8 @@ class HandlerCompiler(ExpressionCompiler):
         }
         if function is not execute:
             fetch["row"] = self.types.type(row)
+        if each:
+            fetch["each"] = each
 
         hint = list[row] if function is many else row
         before = self.scope
@@ -168,6 +175,23 @@ class HandlerCompiler(ExpressionCompiler):
             code = [group]
         self.group = group
         return code, Value(local, hint)
+
+    def each(self, node) -> tuple:
+        """Compiles `t"..." for item in items`, which runs the statement once for each item."""
+        match node.generators:
+            case [ast.comprehension(target=ast.Name(id=name), ifs=[], is_async=0, iter=items)]:
+                pass
+            case _:
+                raise self.error(node, "write `execute(t\"...\" for item in items)`, with one `for` and no `if`")
+        items = self.infer(items)
+        if get_origin(items.type) is not list:
+            raise self.error(node, f"`{ast.unparse(node.generators[0].iter)}` must be a list")
+        number = self.new_local()
+        before = self.scope
+        self.name_value(node, name, Value({"local": number}, get_args(items.type)[0]))
+        sql, args = self.sql(node.elt)
+        self.scope = before
+        return {"list": items.ir, "local": number}, sql, args
 
     def sql(self, node) -> tuple:
         """Turns a t-string into SQL with numbered parameters, and their values."""

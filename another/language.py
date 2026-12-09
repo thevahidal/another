@@ -1,5 +1,6 @@
 """What a handler can call. The compiler replaces these, so they never run."""
 
+from collections.abc import Iterable
 from string.templatelib import Template
 from typing import NoReturn
 
@@ -24,6 +25,6 @@ def many[T](row: type[T], query: Template) -> list[T]:
     raise RuntimeError(f"many {NOT_IN_PYTHON}")
 
 
-def execute(query: Template) -> int:
-    """Returns the number of rows the statement changed."""
+def execute(query: Template | Iterable[Template]) -> int:
+    """Returns the number of rows the statement changed, for each item of a generator together."""
     raise RuntimeError(f"execute {NOT_IN_PYTHON}")

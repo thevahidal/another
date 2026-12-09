@@ -19,8 +19,18 @@ class TestResponse:
 class TestClient:
     __test__ = False
 
-    def __init__(self, app) -> None:
-        self.engine = InProcessEngine(app)
+    def __init__(self, app, database: str | None = None) -> None:
+        """With `database`, everything until `close()` is one transaction that is rolled back."""
+        self.engine = InProcessEngine(app, database)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exception) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self.engine.close()
 
     def request(self, method: str, path: str, query: dict = None, json_body=None, headers: dict = None) -> TestResponse:
         headers = {name.lower(): str(value) for name, value in (headers or {}).items()}

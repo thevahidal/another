@@ -30,10 +30,20 @@ A breakpoint in a handler is never hit, because the handler never runs as Python
 
 ## Routes with queries
 
-Set `DATABASE_URL` to a test database before creating the `TestClient`. It connects and checks every query, and raises `ValueError` if one is wrong.
+Give `TestClient` a test database. It connects, checks every query, and raises `ValueError` if one is wrong:
 
-```bash
-DATABASE_URL=postgres://localhost/blog_test pytest
+```python
+import os
+
+def test_comment():
+    with TestClient(app, database=os.environ["TEST_DATABASE_URL"]) as client:
+        comment = client.post("/posts/1/comments", json_body={"name": "Ada", "content": "Hi"}).json()
+        assert comment in client.get("/posts/1").json()["comments"]
 ```
 
-Writes are not rolled back, so use a database you can throw away.
+Everything inside the `with` is one transaction that is rolled back at the end, so a test sees its own writes and needs no cleanup. That makes a few things differ from production:
+
+- Sequences are not rolled back, so ids differ from run to run. Use the id from a response, never `1`.
+- `now()` is the same for the whole `with`.
+- Deferred constraints are checked at the end of each handler.
+- Other connections do not see the writes, so deadlocks and races cannot be tested.

@@ -12,8 +12,8 @@ CONNECTION_HEADERS = {b"connection", b"content-length", b"expect", b"host", b"tr
 
 
 class InProcessEngine:
-    def __init__(self, app) -> None:
-        self.engine = another_engine.Engine(compile_app(app))
+    def __init__(self, app, database: str | None = None) -> None:
+        self.engine = another_engine.Engine(compile_app(app), database=database, rollback=database is not None)
         # Also closes it when it is garbage collected and before Python exits.
         self.close = weakref.finalize(self, self.engine.close)
 
