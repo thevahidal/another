@@ -129,7 +129,7 @@ impl Builder {
                 check_argument(argument, kind, &inputs)
             });
             let args = args.collect::<Result<_, _>>()?;
-            self.add_query(name, &query.sql, query.mode, Row::Json, args);
+            self.add_query(name, &query.sql, query.mode, Row::Json, args, None);
         }
         let legacy = 0..self.queries.len() - first;
         let mut group_ranges = Vec::new();
@@ -137,6 +137,15 @@ impl Builder {
             let start = self.queries.len() - first;
             for fetch in group {
                 let checked = Row::new(&fetch.row, types).and_then(|row| {
+                    let missing = match &fetch.missing {
+                        Some(missing) if !(400..600).contains(&missing.status) => {
+                            return Err(format!("missing with status {}", missing.status));
+                        }
+                        Some(missing) => {
+                            Some(Response::error_message(missing.status, &missing.message))
+                        }
+                        None => None,
+                    };
                     let args = fetch.args.iter().map(|argument| {
                         let (kind, _) = argument
                             .kind
@@ -144,10 +153,11 @@ impl Builder {
                             .ok_or("an argument must be str, int or bool")?;
                         Ok(Argument { value: None, kind })
                     });
-                    Ok((row, args.collect::<Result<_, String>>()?))
+                    Ok((row, args.collect::<Result<_, String>>()?, missing))
                 });
-                let (row, args) = checked.map_err(|error| format!("{}: {error}", fetch.at))?;
-                self.add_query(&fetch.at, &fetch.sql, fetch.mode, row, args);
+                let (row, args, missing) =
+                    checked.map_err(|error| format!("{}: {error}", fetch.at))?;
+                self.add_query(&fetch.at, &fetch.sql, fetch.mode, row, args, missing);
             }
             group_ranges.push(start..self.queries.len() - first);
         }
@@ -163,7 +173,15 @@ impl Builder {
         Ok(())
     }
 
-    fn add_query(&mut self, place: &str, sql: &str, mode: ir::Mode, row: Row, args: Vec<Argument>) {
+    fn add_query(
+        &mut self,
+        place: &str,
+        sql: &str,
+        mode: ir::Mode,
+        row: Row,
+        args: Vec<Argument>,
+        missing: Option<Response>,
+    ) {
         self.queries.push(Query {
             id: self.queries.len(),
             place: place.to_string(),
@@ -171,6 +189,7 @@ impl Builder {
             mode,
             row,
             args,
+            missing,
             types: Vec::new(),
         });
     }

@@ -42,6 +42,8 @@ pub struct Query {
     pub mode: Mode,
     pub row: Row,
     pub args: Vec<Argument>,
+    /// The answer when there is no row, or an empty list.
+    pub missing: Option<Response>,
     /// What Postgres expects for each argument, filled in at startup.
     pub types: Vec<Type>,
 }
@@ -143,8 +145,8 @@ impl Query {
                 json.push(b']');
             }
             (Mode::Maybe, 0) => json.extend_from_slice(b"null"),
-            (Mode::Maybe, 1) => write_rows(json)?,
-            (Mode::Maybe, _) => return Err("more than one row".to_string()),
+            // A 0.4 handler may have written already, so it keeps the first row.
+            (Mode::Maybe, _) => rows.prepared.write_row(&rows.rows[0], json)?,
         }
         Ok(())
     }
@@ -385,14 +387,14 @@ pub struct Lease<'a> {
 }
 
 impl Lease<'_> {
-    /// Sends the queries together, each with its own `args` in order. `None` is a query
-    /// that failed, which is logged.
+    /// Sends the queries together, each with its own `args` in order. The error of a
+    /// query is its response, logged already. The error of all is for the whole group.
     pub async fn run(
         &mut self,
         queries: &[Query],
         args: &[Data<'_>],
         deadline: Instant,
-    ) -> Result<Vec<Option<Rows>>, Response> {
+    ) -> Result<Vec<Result<Rows, Response>>, Response> {
         let mut rest = args;
         let args: Vec<_> = queries
             .iter()
@@ -402,20 +404,30 @@ impl Lease<'_> {
                 own
             })
             .collect();
-        let is_valid = queries.iter().zip(&args).all(|(query, args)| {
-            let mut args = args.iter().zip(&query.types);
-            args.all(|(argument, expected)| argument.converts_to(expected))
-        });
-        if !is_valid {
-            return Err(Response::error_message(422, "Invalid parameter"));
-        }
+        let is_valid: Vec<bool> = queries
+            .iter()
+            .zip(&args)
+            .map(|(query, args)| {
+                let mut args = args.iter().zip(&query.types);
+                args.all(|(argument, expected)| argument.converts_to(expected))
+            })
+            .collect();
 
         // Taken while the queries run, so that it is dropped if the request is.
         let mut connection = self.connection.take().ok_or_else(|| Response::error(500))?;
-        match timeout_at(deadline, execute(&mut connection, queries, &args)).await {
+        let work = execute(&mut connection, queries, &args, &is_valid);
+        match timeout_at(deadline, work).await {
             Ok(Ok(rows)) => {
                 self.connection = Some(connection);
-                Ok(rows)
+                let outcomes = rows
+                    .into_iter()
+                    .zip(is_valid)
+                    .map(|(rows, is_valid)| match rows {
+                        Some(rows) => Ok(rows),
+                        None if !is_valid => Err(Response::error_message(422, "Invalid parameter")),
+                        None => Err(Response::error(500)),
+                    });
+                Ok(outcomes.collect())
             }
             _ => {
                 log(&queries[0].place, "Postgres did not answer in time");
@@ -433,20 +445,23 @@ impl Drop for Lease<'_> {
     }
 }
 
-/// Sends all queries before waiting, or returns `Elapsed` when Postgres stopped answering.
+/// Sends the valid queries before waiting, or returns `Elapsed` when Postgres stopped
+/// answering. `None` is a query that was not sent or failed.
 async fn execute(
     connection: &mut Connection,
     queries: &[Query],
     args: &[&[Data<'_>]],
+    is_valid: &[bool],
 ) -> Result<Vec<Option<Rows>>, Elapsed> {
     let mut rows: Vec<_> = queries.iter().map(|_| None).collect();
     let mut is_prepared = Vec::new();
-    for query in queries {
-        let prepared = timeout(ANSWER_TIMEOUT, connection.prepare(query)).await?;
-        if let Err(error) = &prepared {
-            log(&query.place, error);
+    for (query, &is_valid) in queries.iter().zip(is_valid) {
+        let mut is_ready = is_valid;
+        if is_valid && let Err(error) = timeout(ANSWER_TIMEOUT, connection.prepare(query)).await? {
+            log(&query.place, &error);
+            is_ready = false;
         }
-        is_prepared.push(prepared.is_ok());
+        is_prepared.push(is_ready);
     }
 
     let shared = &*connection;

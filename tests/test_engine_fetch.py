@@ -198,10 +198,13 @@ def local(number):
     return {"local": number}
 
 
-def query(number, sql, *args, mode="maybe", row=None):
+def query(number, sql, *args, mode="maybe", row=None, missing=None):
     arguments = [{"value": argument, "type": kind} for argument, kind in args]
     row = row or {"type": 0}
-    return {"local": number, "mode": mode, "row": row, "sql": sql, "args": arguments, "at": f"/app.py:{number}"}
+    fetch = {"local": number, "mode": mode, "row": row, "sql": sql, "args": arguments, "at": f"/app.py:{number}"}
+    if missing:
+        fetch["missing"] = {"status": missing[0], "message": missing[1]}
+    return fetch
 
 
 def one(number, what):
@@ -256,6 +259,31 @@ DEPENDENT_ROUTES = [
         inputs=[ID],
     ),
     reader(
+        "/order/{a}/{b}",
+        {"fetch": [
+            query(0, PERSON_BY_ID, (value(0), "int"), missing=(404, "A not found")),
+            query(1, "SELECT 1 / $1::int4 AS x", (value(1), "int"), row="int"),
+        ]},
+        give(local(1)),
+        inputs=[typed("path", "a", "int"), typed("path", "b", "int")], locals=2,
+    ),
+    reader(
+        "/order-many/{b}",
+        {"fetch": [
+            query(0, "SELECT * FROM people WHERE id < 0", mode="many", missing=(410, "Gone")),
+            query(1, "SELECT 1 / $1::int4 AS x", (value(0), "int"), row="int"),
+        ]},
+        give(local(1)),
+        inputs=[typed("path", "b", "int")], locals=2,
+    ),
+    reader(
+        "/limit",
+        when({">": [value(0), lit(100)]}, abort(400, "n: at most 100")),
+        {"fetch": [query(0, "SELECT $1::int4 AS x", (value(0), "int"), row="int")]},
+        give(local(0)),
+        inputs=[typed("query", "n", "int")],
+    ),
+    reader(
         "/slow",
         *[{"fetch": [query(n, "SELECT 1 AS x FROM pg_sleep(4)", row="int")]} for n in range(3)],
         give(local(2)),
@@ -297,6 +325,34 @@ def test_queries_use_earlier_results(dependent_url, monkeypatch, path, status, b
         assert ask(engine, path) == (status, body)
     finally:
         engine.close()
+
+
+BIG = 2**40
+
+
+@pytest.mark.parametrize("path, status, body", [
+    ("/order/1/1", 200, "1"),
+    ("/order/1/0", 500, ERROR),
+    ("/order/9/0", 404, '{"error":"A not found"}'),
+    (f"/order/9/{BIG}", 404, '{"error":"A not found"}'),
+    (f"/order/1/{BIG}", 422, '{"error":"Invalid parameter"}'),
+    ("/order-many/0", 410, '{"error":"Gone"}'),
+    ("/limit?n=5", 200, "5"),
+    (f"/limit?n={BIG}", 400, '{"error":"n: at most 100"}'),
+])
+def test_a_group_answers_in_source_order(dependent_url, monkeypatch, path, status, body):
+    engine = dependent_engine(dependent_url, monkeypatch)
+    try:
+        assert ask(engine, path) == (status, body)
+    finally:
+        engine.close()
+
+
+def test_missing_needs_an_error_status(dependent_url, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", dependent_url)
+    code = [{"fetch": [query(0, PERSON_BY_ID, (lit(1), "int"), missing=(200, "fine"))]}, give(local(0))]
+    with pytest.raises(ValueError, match="/app.py:0: missing with status 200"):
+        another_engine.Engine(json.dumps(make_ir(reader("/x", *code), types=[PERSON])))
 
 
 def test_a_query_runs_only_when_reached(dependent_url, monkeypatch):

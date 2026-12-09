@@ -84,10 +84,7 @@ impl Frame {
             let rows = lease.run(legacy, &arguments, deadline).await?;
             arguments.clear();
             for ((query, rows), json) in legacy.iter().zip(rows).zip(&mut self.results) {
-                let Some(rows) = rows else {
-                    return Err(Response::error(500));
-                };
-                if let Err(problem) = query.write_json(&rows, json) {
+                if let Err(problem) = query.write_json(&rows?, json) {
                     log(&query.place, &problem);
                     return Err(Response::error(500));
                 }
@@ -118,17 +115,19 @@ impl Frame {
                 .run(&queries[group.clone()], &arguments, deadline)
                 .await?;
             arguments.clear();
+            // In source order, so that the first query that cannot go on decides.
             for (index, rows) in group.clone().zip(rows) {
                 let query = &queries[index];
-                let value = rows.map(|rows| query.read(&rows, &self.arena));
-                fetched[index] = match value {
-                    Some(Ok(value)) => Some(value),
-                    Some(Err(problem)) => {
-                        log(&query.place, &problem);
-                        None
-                    }
-                    None => None,
-                };
+                let value = query.read(&rows?, &self.arena).map_err(|problem| {
+                    log(&query.place, &problem);
+                    Response::error(500)
+                })?;
+                if let Some(missing) = &query.missing
+                    && matches!(value, Data::Null | Data::List([]))
+                {
+                    return Ok(missing);
+                }
+                fetched[index] = Some(value);
             }
             resume = number as usize + 1;
         };

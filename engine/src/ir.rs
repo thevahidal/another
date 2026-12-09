@@ -123,6 +123,15 @@ pub struct Fetch {
     pub args: Vec<TypedArgument>,
     /// The file and line.
     pub at: String,
+    /// The answer when `maybe` has no row or `many` an empty list.
+    #[serde(default)]
+    pub missing: Option<Missing>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Missing {
+    pub status: u16,
+    pub message: String,
 }
 
 #[derive(Clone, Deserialize)]
