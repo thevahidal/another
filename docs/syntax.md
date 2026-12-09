@@ -38,7 +38,7 @@ numbered SQL parameters. An unknown user is a 404 without writing anything.
 
 ## Decisions
 
-1. **The engine runs every handler; uvicorn and granian stay as optional servers in front of it.**
+1. **The engine runs every handler; uvicorn and granian stay as optional servers in front of it.** Approved.
    Pending: the user decides. See [Servers](#servers).
 2. **`one` answers 404 when there is no row**, and `maybe` returns `None` instead. Approved.
 3. **A handler that is not GET is one transaction**, and `abort` rolls it back. GET is read-only. Approved.
@@ -394,12 +394,12 @@ So `where author = {user.id}` costs a second round trip, and `where author = {id
 Each can be merged by itself, with tests and the blog example updated.
 
 1. **One implementation.** Python 3.14 only, the engine as a normal dependency, `TestClient` on the engine, and the ASGI
-   app as an adapter. Waits for decision 1. This removes `@app.use()`, `async` and handlers that run as Python.
+   app as an adapter. This removes `@app.use()`, `async` and handlers that run as Python.
 2. **Typed output.** No `req` and `Response`: return types, nested dataclasses, `status=` and `abort`, with the
    conditions that 0.4 has. IR version 5.
-3. **Read.** `one`, `maybe` and `many` with t-strings, independent queries only, checked against dataclasses at startup.
+3. **Expressions.** Comparisons, `and`/`or`/`not`, arithmetic, names, constants, `min`, `max` and `len`.
+4. **Read.** `one`, `maybe` and `many` with t-strings, independent queries only, checked against dataclasses at startup.
    They are refused outside GET until step 6. The 0.4 syntax is removed for GET handlers.
-4. **Expressions.** Comparisons, `and`/`or`/`not`, arithmetic, names, constants, `min`, `max` and `len`.
 5. **Dependent queries.** Resumable handlers, the frame and grouping. The largest engine step. Measure here, against
    0.4 and the same app on another stack, before building on it.
 6. **Write.** `execute`, transactions and constraint errors. Rollback in `TestClient`, with the one-connection pool mode
