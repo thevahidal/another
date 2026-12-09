@@ -60,7 +60,7 @@ jobs:
           target: ${{ matrix.target }}
           manylinux: auto
           working-directory: engine
-          args: --release --locked --out dist
+          args: --release --locked --out dist -i python3.14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-${{ matrix.target }}
@@ -100,7 +100,7 @@ jobs:
           merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
-  # The engine goes first, so another[native] can be installed as soon as it is published.
+  # The engine goes first, so another can be installed as soon as it is published.
   publish-another:
     needs: publish-engine
     runs-on: ubuntu-24.04

@@ -10,8 +10,8 @@ This is an early version. Know these before you use the engine.
 - **Security.** No TLS, neither for clients nor for Postgres. No authentication, rate limiting or CORS.
 - **Operations.** No access log, metrics, built-in health check or auto-reload.
 - **HTTP.** Only HTTP/1.1 and 1.0. Chunked request bodies are refused. No WebSockets, streaming, static files or responses other than JSON.
-- **Database.** Only Postgres, with [six column types](/another/connectors/postgres/#types). No transactions over several queries.
-- **Stability.** The way handlers are written will change in 0.5, so pin the version you use.
+- **Database.** Only Postgres, with [these column types](/another/connectors/postgres/#types).
+- **Stability.** Until 1.0, a release can change the way handlers are written, so pin the version you use.
 - **Python.** Only [a small subset](/another/reference/python/) compiles, without a fallback.
 - **Platforms.** Linux and macOS. Not Windows.
 
@@ -26,7 +26,11 @@ The [roadmap](/another/project/roadmap/) says which of these are planned.
 | Parameters in one path | 16 |
 | Queries in one handler | 16 |
 | Inputs of one handler | 32 |
-| Nested `if`s | 32 |
+| Levels of lists and dataclasses in a body | 32 |
+| Items in one list of a body | 10,000 |
+| Nested `if`s | About 39 |
+
+A body over 1 MiB is answered with `413` before its items are counted, so 10,000 items only fit when each is about 100 bytes or less.
 
 ## Timeouts
 

@@ -1,16 +1,22 @@
+mod app;
 mod clock;
 mod compiler;
 mod connection;
+mod data;
 mod database;
+mod formats;
+mod frame;
 mod http;
+mod inprocess;
 mod inputs;
 mod ir;
 mod json;
 mod response;
 mod router;
-mod scalar;
 mod server;
+mod worker;
 
+use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 
@@ -20,13 +26,29 @@ use pyo3::prelude::*;
 #[pyfunction]
 #[pyo3(signature = (ir, host, port, workers = 0))]
 fn serve(py: Python<'_>, ir: &str, host: &str, port: u16, workers: usize) -> PyResult<()> {
-    let mut router = router::Router::from_ir(ir).map_err(PyValueError::new_err)?;
-    let database = py
-        .detach(|| server::check_database(&mut router))
-        .map_err(PyValueError::new_err)?;
+    let app = load(py, ir, None, false)?;
     with_signals(py, |signals| {
-        py.detach(|| server::run(router, database, host, port, workers, signals))
+        py.detach(|| server::run(app, host, port, workers, signals))
     })
+}
+
+fn load(py: Python<'_>, ir: &str, url: Option<&str>, rollback: bool) -> PyResult<app::App> {
+    py.detach(|| app::App::load(ir, url, rollback))
+        .map_err(PyValueError::new_err)
+}
+
+/// Control characters are escaped, because a problem can quote a request's values.
+fn log(subject: &str, problem: &str) {
+    let mut line = format!("{subject}: ");
+    for character in problem.chars() {
+        if character.is_control() {
+            line.extend(character.escape_debug());
+        } else {
+            line.push(character);
+        }
+    }
+    // `eprintln` would panic when stderr is closed.
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 /// Python writes each signal's number to the stream given to `run`. Tokio's own
@@ -65,5 +87,6 @@ fn with_signals(
 
 #[pymodule]
 fn another_engine(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<inprocess::Engine>()?;
     module.add_function(wrap_pyfunction!(serve, module)?)
 }

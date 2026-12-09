@@ -9,24 +9,31 @@
 ## Install
 
 ```bash
-pip install "another[native]"
+pip install another
 ```
 
-You need Python 3.10 or later, on Linux or macOS.
+You need Python 3.14 or later, on Linux or macOS.
 
 ## Example
 
 ```python
 # main.py
-from another import Another, HTTPException, Response
+from dataclasses import dataclass
+
+from another import Another, abort
 
 app = Another()
 
+@dataclass
+class Room:
+    id: int
+    guest: str | None
+
 @app.get("/rooms/{id}")
-def get_room(req, id: int, guest: str | None = None):
+def get_room(id: int, guest: str | None = None) -> Room:
     if id == 13:
-        raise HTTPException(404, "There is no room 13")
-    return Response({"room": id, "guest": guest})
+        abort(404, "There is no room 13")
+    return Room(id, guest)
 ```
 
 ```bash
@@ -35,20 +42,59 @@ python -m another run main:app
 
 ```console
 $ curl "localhost:8000/rooms/7?guest=Mads"
-{"room": 7, "guest": "Mads"}
+{"id":7,"guest":"Mads"}
 $ curl localhost:8000/rooms/seven
-{"error": "path.id: expected int"}
+{"error":"path.id: expected int"}
 ```
 
-The [tutorial](https://thevahidal.github.io/another/tutorial/menu/) builds a small café API and needs nothing but this install. To use a database, add the [Postgres connector](https://thevahidal.github.io/another/connectors/postgres/).
+The [tutorial](https://thevahidal.github.io/another/tutorial/menu/) builds a small café API and needs nothing but this install.
+
+## With Postgres
+
+```python
+# main.py
+from dataclasses import dataclass
+
+from another import Another, abort, execute, many, one
+
+app = Another()
+
+@dataclass
+class Writer:
+    id: int
+    name: str
+
+@dataclass
+class Post:
+    id: int
+    title: str
+
+@dataclass
+class Author:
+    id: int
+    name: str
+    posts: list[Post]
+
+@app.get("/authors/{id}")
+def get_author(id: int) -> Author:
+    author = one(Writer, t"select id, name from authors where id = {id}")
+    posts = many(Post, t"select id, title from posts where author_id = {author.id}")
+    return Author(author.id, author.name, posts)
+
+@app.delete("/posts/{id}")
+def delete_post(id: int) -> None:
+    execute(t"delete from posts where id = {id}") or abort(404, "No such post")
+```
+
+Queries are [t-strings](https://docs.python.org/3.14/library/string.templatelib.html), so `{id}` is always a parameter and never text in the SQL. At startup each query is prepared and its columns are checked against the dataclass. A missing author is a 404, and a handler that writes is one transaction. See the [Postgres connector](https://thevahidal.github.io/another/connectors/postgres/).
 
 ## Before you use it
 
-This is an early version, and the way handlers are written will change in 0.5. Only a small subset of Python compiles, and there are no transactions, authentication or TLS yet. See the [limits](https://thevahidal.github.io/another/reference/limits/).
+This is an early version. Only a small subset of Python compiles, there is no authentication or TLS yet, and the way handlers are written can still change before 1.0. See the [limits](https://thevahidal.github.io/another/reference/limits/).
 
 ## Other servers
 
-If your handlers need ordinary Python, run the app on an ASGI server instead. Nothing is compiled there, and `db` is not available.
+The app is also an ASGI app, for example if you need TLS or already deploy that way. The engine still runs your handlers, in the same process.
 
 ```bash
 pip install another uvicorn
@@ -59,4 +105,4 @@ uvicorn main:app
 
 ## Contributing
 
-`uv run pytest` runs the Python tests. [Contributing](https://thevahidal.github.io/another/project/contributing/) covers the engine, the docs and releases.
+`uv run pytest` builds the engine and runs the tests. [Contributing](https://thevahidal.github.io/another/project/contributing/) covers the setup, the docs and releases.

@@ -9,7 +9,7 @@ description: How versions are chosen and published to PyPI.
 2. [release-please](https://github.com/googleapis/release-please) opens a release pull request and keeps it up to date. It contains the new version and the changelog.
 3. Merge that pull request when you want to release. `.github/workflows/release.yml` then creates the tag and the GitHub release, builds both packages and publishes them to PyPI, engine first.
 
-Never edit versions by hand. The release pull request updates both `pyproject.toml` files, `engine/Cargo.toml`, both lock files and the engine version that `another[native]` installs.
+Never edit versions by hand. The release pull request updates both `pyproject.toml` files, `engine/Cargo.toml`, both lock files and the engine version that `another` installs.
 
 ## Commit messages
 

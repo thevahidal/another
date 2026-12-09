@@ -1,50 +1,152 @@
-from another import Another, HTTPException, Response, db
+from dataclasses import dataclass
+from datetime import date
 
+from another import Another, abort, execute, many, maybe, one
 
 app = Another()
 
+MAX_LIMIT = 100
+
+
+@dataclass
+class Summary:
+    id: int
+    author_id: int
+    title: str
+    published_on: date
+
+
+@dataclass
+class Posts:
+    posts: list[Summary]
+    limit: int
+    offset: int
+
+
+@dataclass
+class Post:
+    id: int
+    title: str
+    content: str
+    published_on: date
+    author_id: int
+    author_name: str
+
+
+@dataclass
+class Comment:
+    id: int
+    name: str
+    content: str
+
+
+@dataclass
+class NewComment:
+    content: str
+    name: str = "Anonymous"
+
+
+@dataclass
+class NewPost:
+    author_id: int
+    title: str
+    content: str
+    comments: list[NewComment]
+
+
+@dataclass
+class Created:
+    id: int
+    comments: int
+
+
+@dataclass
+class PostPage:
+    post: Post
+    comments: list[Comment]
+
+
+@dataclass
+class Author:
+    id: int
+    name: str
+    bio: str | None
+
+
+@dataclass
+class AuthorPage:
+    author: Author
+    posts: list[Summary]
+
 
 @app.get("/health")
-def health(req):
-    return Response({"status": "ok"})
+def health() -> str:
+    return "ok"
 
 
 @app.get("/posts")
-def list_posts(req, author: int | None = None, search: str | None = None, limit: int = 20, offset: int = 0):
-    posts = db.all(
-        """
-        SELECT id, author_id, title, published_on::text
-        FROM posts
-        WHERE published_on IS NOT NULL
-          AND ($1::int8 IS NULL OR author_id = $1)
-          AND ($2::text IS NULL OR strpos(lower(title), lower($2)) > 0)
-        ORDER BY published_on DESC, id DESC
-        LIMIT least(greatest($3::int8, 0), 100) OFFSET greatest($4::int8, 0)
-        """,
-        author, search, limit, offset,
-    )
-    return Response({"posts": posts, "limit": limit, "offset": offset})
+def list_posts(
+    author: int | None = None, search: str | None = None, since: date | None = None, limit: int = 20, offset: int = 0,
+) -> Posts:
+    posts = many(Summary, t"""
+        select id, author_id, title, published_on
+        from posts
+        where published_on is not null
+          and ({author} is null or author_id = {author})
+          and ({search} is null or strpos(lower(title), lower({search})) > 0)
+          and ({since} is null or published_on >= {since})
+        order by published_on desc, id desc
+        limit least(greatest({limit}, 0), {MAX_LIMIT}) offset greatest({offset}, 0)
+        """)
+    return Posts(posts, limit, offset)
 
 
 @app.get("/posts/{id}")
-def get_post(req, id: int):
-    post = db.one(
-        """
-        SELECT posts.id, title, content, published_on::text, author_id, authors.name AS author_name
-        FROM posts JOIN authors ON authors.id = author_id
-        WHERE posts.id = $1 AND published_on IS NOT NULL
-        """,
-        id,
-    )
-    comments = db.all("SELECT id, name, content FROM comments WHERE post_id = $1 ORDER BY id", id)
-    if post is None:
-        raise HTTPException(404, "Post not found")
-    return Response({"post": post, "comments": comments})
+def get_post(id: int) -> PostPage:
+    post = maybe(Post, t"""
+        select posts.id, title, content, published_on, author_id, authors.name as author_name
+        from posts join authors on authors.id = author_id
+        where posts.id = {id} and published_on is not null
+        """) or abort(404, "Post not found")
+    comments = many(Comment, t"select id, name, content from comments where post_id = {id} order by id")
+    return PostPage(post, comments)
 
 
 @app.get("/authors/{id}")
-def get_author(req, id: int):
-    author = db.one("SELECT id, name, bio FROM authors WHERE id = $1", id)
-    if author is None:
-        raise HTTPException(404, "Author not found")
-    return Response(author)
+def get_author(id: int) -> AuthorPage:
+    author = one(Author, t"select id, name, bio from authors where id = {id}")
+    posts = many(Summary, t"""
+        select id, author_id, title, published_on
+        from posts
+        where author_id = {author.id} and published_on is not null
+        order by published_on desc, id desc
+        """)
+    return AuthorPage(author, posts)
+
+
+@app.post("/posts", status=201)
+def create_post(post: NewPost) -> Created:
+    id = one(int, t"""
+        insert into posts (author_id, title, content, published_on)
+        values ({post.author_id}, {post.title}, {post.content}, current_date)
+        returning id
+        """)
+    comments = execute(
+        t"insert into comments (post_id, name, content) values ({id}, {comment.name}, {comment.content})"
+        for comment in post.comments
+    )
+    return Created(id, comments)
+
+
+@app.post("/posts/{id}/comments", status=201)
+def add_comment(id: int, comment: NewComment) -> Comment:
+    return maybe(Comment, t"""
+        insert into comments (post_id, name, content)
+        select id, {comment.name}, {comment.content} from posts where id = {id} and published_on is not null
+        returning id, name, content
+        """) or abort(404, "Post not found")
+
+
+@app.delete("/comments/{id}")
+def delete_comment(id: int) -> None:
+    execute(t"delete from comments where id = {id}") or abort(404, "Comment not found")

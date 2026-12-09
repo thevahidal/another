@@ -12,6 +12,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 name = "another-engine"
 version = "0.4.2"
 dependencies = [
+ "bumpalo",
  "bytes",
  "cranelift",
  "cranelift-jit",
@@ -23,6 +24,7 @@ dependencies = [
  "memchr",
  "pyo3",
  "rustc-hash",
+ "ryu",
  "serde",
  "serde_json",
  "tokio",
@@ -867,6 +869,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "ryu"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "scopeguard"

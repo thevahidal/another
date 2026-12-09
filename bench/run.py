@@ -15,16 +15,15 @@ from postgres import throwaway_postgres
 ROOT = Path(__file__).resolve().parent.parent
 HOST = "127.0.0.1"
 PATHS = ["/hello", "/users/42"]
-# oha expands this into a random id from 1000 to 9999 for every request
-DB_PATHS = ["/users/[1-9][0-9]{3}"]
+NATIVE_APPS = {None: "bench.app:app", "users": "bench.db_app:app", "profiles": "bench.db_dependent_app:app"}
 
 
 def server_command(side, port, workers, db):
     if side == "baseline":
-        app = "bench.db_baseline:app" if db else "bench.app:app"
-        command = ["uvicorn", app, "--no-access-log", "--log-level", "warning"]
+        app = "bench.baseline:app" if db is None else "bench.db_baseline:app"
+        command = ["uvicorn", app, "--no-access-log", "--log-level", "warning", "--lifespan", "on"]
     else:
-        command = ["another", "run", "bench.db_app:app" if db else "bench.app:app"]
+        command = ["another", "run", NATIVE_APPS[db]]
     return [sys.executable, "-m", *command, "--host", HOST, "--port", str(port), "--workers", str(workers)]
 
 
@@ -119,10 +118,11 @@ def bench(side, args, database):
     try:
         wait_until_ready(server, args.port)
         peak_rss = 0
-        for path in DB_PATHS if args.db else PATHS:
+        # in the database scenario oha expands the digits into a random id from 1000 to 9999 for every request
+        for path in [f"/{args.db}/[1-9][0-9]{{3}}"] if args.db else PATHS:
             url = f"http://{HOST}:{args.port}{path}"
             load(server, database, url, args.warmup, args.connections)
-            label = "/users/{id}" if args.db else path
+            label = f"/{args.db}/{{id}}" if args.db else path
             for mode, rate in [("max", None), ("fixed", args.rate)]:
                 result, cpu, database_cpu, rss = load(
                     server, database, url, args.duration, args.connections, rate)
@@ -136,7 +136,8 @@ def bench(side, args, database):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--only", choices=["baseline", "native"])
-    parser.add_argument("--db", action="store_true", help="run the database scenario")
+    parser.add_argument("--db", nargs="?", const="users", choices=["users", "profiles"],
+                        help="run a database scenario: users (independent queries, the default) or profiles (dependent)")
     parser.add_argument("--pool", type=int, default=2, help="database connections per worker")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--connections", type=int, default=64)

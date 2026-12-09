@@ -1,10 +1,10 @@
 ---
-// From pull request #1: one run on a busy laptop.
+// Medians of 5 runs of `bench/run.py --db`.
 const rows = [
-  ['App CPU per request', 298, 100, 'µs'],
-  ['Peak memory', 194, 29, 'MB'],
-  ['p99 latency', 1.54, 3.14, 'ms'],
-  ['Postgres CPU per request', 91, 112, 'µs'],
+  ['App CPU per request', 308, 99, 'µs'],
+  ['Peak memory', 222, 33, 'MB'],
+  ['p99 latency', 3.54, 2.49, 'ms'],
+  ['Postgres CPU per request', 96, 103, 'µs'],
 ] as const;
 ---
 
@@ -22,7 +22,7 @@ const rows = [
     </section>
   ))}
 </div>
-<p class="note">Lower is better. One database route at a fixed 2,000 requests per second.</p>
+<p class="note">Lower is better. One database route at a fixed 2,000 requests per second (peak memory: over the whole run).</p>
 
 <style>
   .measurements {

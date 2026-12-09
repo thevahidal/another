@@ -18,30 +18,35 @@ Then [`another/compiler.py`](https://github.com/thevahidal/another/blob/main/ano
 The result is a small JSON description of the app. A handler like this:
 
 ```python title="main.py"
-from another import Another, HTTPException, Response
+from dataclasses import dataclass
+
+from another import Another, abort
 
 app = Another()
 
+@dataclass
+class User:
+    id: int
+
 @app.get("/users/{id}")
-def get_user(req, id: int):
+def get_user(id: int) -> User:
     if id == 0:
-        raise HTTPException(404, "User not found")
-    return Response({"id": id})
+        abort(404, "User not found")
+    return User(id)
 ```
 
 becomes this list of steps:
 
 ```json
 [
-  {"if": {"left": {"input": 0}, "right": {"lit": 0}, "op": "==", "then": [
-    {"return": {"status": 404, "headers": [["content-type", "application/json"]],
-                "body": [{"lit": "{\"error\": \"User not found\"}"}]}}]}},
-  {"return": {"status": 200, "headers": [["content-type", "application/json"]],
-              "body": [{"lit": "{\"id\": "}, {"input": 0}, {"lit": "}"}]}}
+  {"if": {"condition": {"==": [{"input": 0}, {"lit": 0}]},
+          "then": [{"abort": {"status": 404, "message": "User not found"}}],
+          "else": []}},
+  {"return": {"new": {"type": 0, "values": [{"input": 0}]}}}
 ]
 ```
 
-The JSON around your values is already written. At request time only the holes are filled in.
+`"type": 0` is the first dataclass in the app's list of types. The compiler has checked every type, so the engine knows the shape of each response before the first request.
 
 ## 2. Rust compiles it
 
@@ -64,8 +69,10 @@ Rows are written as JSON straight from what Postgres sent. Nothing becomes a Pyt
 
 A fallback to Python would accept more code, but one small edit could make a route much slower without anyone noticing. Here a route that starts is a route that is compiled.
 
-## The same answers as Python
+## One implementation
 
-The framework also [runs as Python](/another/guides/asgi/), and the engine has to behave the same: same routing, same checks, the same bytes as `json.dumps`. The tests compare the two.
+`TestClient` and [ASGI servers](/another/guides/asgi/) use the same engine, inside the Python process. They hand it an HTTP request and get the response back, so a route behaves the same everywhere.
+
+Handlers are still valid Python. The framework's own tests call some of them as Python and check that the engine gives the same JSON.
 
 The full description of the format between the two halves is in [docs/engine-contract.md](https://github.com/thevahidal/another/blob/main/docs/engine-contract.md).

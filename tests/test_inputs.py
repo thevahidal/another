@@ -1,15 +1,14 @@
-import asyncio
 import json
 from dataclasses import InitVar, dataclass, field
-from functools import partial
 from typing import Optional
+from urllib.parse import urlencode
 
 import pytest
 
-from another import Another, HTTPException, Request, Response, db
-from another.compiler import CompileError, compile_app
+from another import Another, CompileError, abort, execute
+from another.compiler import compile_app
+from another.engine import InProcessEngine
 from another.testclient import TestClient
-from test_compiler import run_ir
 
 
 @dataclass
@@ -28,90 +27,85 @@ class Settings:
 app = Another()
 
 
-@app.post("/users/{id}/posts")
-def create_post(req, id: int, body: NewPost, draft: bool = False):
-    if draft:
-        return Response({"draft": body.title})
-    if body.note is not None:
-        if body.note == "":
-            raise HTTPException(409, "Empty note")
-    elif not body.pinned:
-        return Response({"id": id, "text": req.params["id"], "views": [body.views]}, status=201)
-    return Response({"note": body.note, "pinned": body.pinned, "views": body.views})
+@dataclass
+class Echo:
+    id: int
+    title: str
+    views: int
+    pinned: bool
+    note: str | None
+    draft: bool
+
+
+@dataclass
+class Search:
+    kind: str
+    q: str
+    page: int
+    tag: str | None
+    exact: bool | None
+
+
+@app.post("/users/{id}/posts", status=201)
+def create_post(id: int, body: NewPost, draft: bool = False) -> Echo:
+    if body.note == "":
+        abort(409, "Empty note")
+    return Echo(id, body.title, body.views, body.pinned, body.note, draft)
 
 
 @app.get("/search/{kind}")
-def search(req: "Missing", kind: str, q: str, page: int = 1, tag: Optional[str] = None, exact: "bool | None" = None):
-    if page == -1:
-        return Response(q)
-    if page != 1:
-        return Response(page)
-    if tag is None:
-        return Response({"q": q, "kind": kind, "exact": exact})
-    if exact == True:
-        return Response(exact)
-    if q == tag:
-        return Response(tag)
-    return Response({"tag": tag, "page": page})
+def search(kind: str, q: str, page: int = 1, tag: Optional[str] = None, exact: "bool | None" = None) -> Search:
+    return Search(kind, q, page, tag, exact)
 
 
 @app.put("/settings")
-def save_settings(req, *, settings: Settings):
-    return Response(settings.theme)
+def save_settings(*, settings: Settings) -> str:
+    return settings.theme
 
 
-def send(method, path, body=b"", query="", content_type="application/json"):
-    """Returns the status and body, checking that the compiled route gives the same response."""
-    messages = []
+@pytest.fixture(scope="module")
+def send():
+    engine = InProcessEngine(app)
 
-    async def receive():
-        return {"type": "http.request", "body": body, "more_body": False}
+    def send(method, path, body=b"", query="", content_type="application/json"):
+        headers = [(b"content-type", content_type.encode())]
+        status, _, data = engine.send(method, path, query.encode(), headers, body).result()
+        return status, json.loads(data)
 
-    async def collect(message):
-        messages.append(message)
+    yield send
+    engine.close()
 
-    scope = {
-        "type": "http", "method": method, "path": path, "query_string": query.encode(),
-        "headers": [[b"content-type", content_type.encode()]],
-    }
-    asyncio.run(app(scope, receive, collect))
-    status, text = messages[0]["status"], messages[1]["body"]
 
-    if status not in (400, 422):
-        route, params = app.router.match(method, path)
-        compiled = json.loads(compile_app(app))["routes"][app.router.routes.index(route)]
-        request = Request(scope, {"body": body})
-        sources = {"path": params, "query": request.query, "body": request.body}
-        inputs = [item.read(sources[item.source]) for item in route.inputs.items]
-        assert run_ir(compiled, params, inputs)[::2] == (status, text)
-
-    return status, json.loads(text)
+def echo(title="a", views=0, pinned=False, note=None, draft=False):
+    return {"id": 7, "title": title, "views": views, "pinned": pinned, "note": note, "draft": draft}
 
 
 @pytest.mark.parametrize("body, query, status, data", [
-    ({"title": "a"}, "", 201, {"id": 7, "text": "007", "views": [0]}),
-    ({"title": "a", "views": -5, "unknown": [1]}, "", 201, {"id": 7, "text": "007", "views": [-5]}),
-    ({"title": "é"}, "draft=true", 200, {"draft": "é"}),
-    ({"title": "a", "pinned": True}, "draft=false", 200, {"note": None, "pinned": True, "views": 0}),
-    ({"title": "a", "note": "n", "views": 2**63 - 1}, "", 200, {"note": "n", "pinned": False, "views": 2**63 - 1}),
+    ({"title": "a"}, "", 201, echo()),
+    ({"title": "a", "views": -5, "unknown": [1]}, "", 201, echo(views=-5)),
+    ({"title": "é"}, "draft=true", 201, echo("é", draft=True)),
+    ({"title": "a", "pinned": True}, "draft=false", 201, echo(pinned=True)),
+    ({"title": "a", "note": "n", "views": 2**63 - 1}, "", 201, echo(note="n", views=2**63 - 1)),
     ({"title": "a", "note": ""}, "", 409, {"error": "Empty note"}),
 ])
-def test_body(body, query, status, data):
+def test_body(send, body, query, status, data):
     assert send("POST", "/users/007/posts", json.dumps(body).encode(), query) == (status, data)
 
 
+def found(q, page=1, tag=None, exact=None):
+    return {"kind": "x", "q": q, "page": page, "tag": tag, "exact": exact}
+
+
 @pytest.mark.parametrize("query, data", [
-    ("q=a+b%21", {"q": "a b!", "kind": "x", "exact": None}),
-    ("q=first&q=last&exact=false", {"q": "last", "kind": "x", "exact": False}),
-    ("q=", {"q": "", "kind": "x", "exact": None}),
-    ("q=a&tag=", {"tag": "", "page": 1}),
-    ("q=a&tag=a", "a"),
-    ("q=a&tag=b&exact=true", True),
-    ("q=a&page=-9223372036854775808", -2**63),
-    ("q=a&page=0", {}),
-    ("q=&page=-1", {}),
+    ("q=a+b%21", found("a b!")),
+    ("q=first&q=last&exact=false", found("last", exact=False)),
+    ("q=", found("")),
+    ("q=a&tag=", found("a", tag="")),
+    ("q=a&tag=b&exact=true", found("a", tag="b", exact=True)),
+    ("q=a&page=-9223372036854775808", found("a", page=-2**63)),
+    ("q=&page=-1", found("", page=-1)),
 ])
-def test_query(query, data):
+def test_query(send, query, data):
     assert send("GET", "/search/x", query=query) == (200, data)
 
 
@@ -137,86 +131,111 @@ def test_query(query, data):
     (b'{"title": "a", "pinned": 1}', "", "1", 422, "body.pinned: expected bool"),
     (b'{"title": "a", "note": 1}', "", "1", 422, "body.note: expected str"),
 ])
-def test_invalid_body_and_path(body, query, path_id, status, error):
+def test_invalid_body_and_path(send, body, query, path_id, status, error):
     assert send("POST", f"/users/{path_id}/posts", body, query) == (status, {"error": error})
 
 
 @pytest.mark.parametrize("value", ["", "1.0", "+1", "1_0", " 1", "١", "0x1", "9223372036854775808", "9" * 5000])
-def test_invalid_int_text(value):
-    assert TestClient(app).get("/search/x", query={"q": "a", "page": value}).json() == {"error": "query.page: expected int"}
+def test_invalid_int_text(send, value):
+    assert send("GET", "/search/x", query=urlencode({"q": "a", "page": value})) == (422, {"error": "query.page: expected int"})
 
 
 @pytest.mark.parametrize("value", ["", "True", "1", "null"])
-def test_invalid_bool_text(value):
-    assert TestClient(app).get("/search/x", query={"q": "a", "exact": value}).json() == {"error": "query.exact: expected bool"}
+def test_invalid_bool_text(send, value):
+    assert send("GET", "/search/x", query=urlencode({"q": "a", "exact": value})) == (422, {"error": "query.exact: expected bool"})
 
 
-def test_missing_query():
+def test_missing_query(send):
     assert send("GET", "/search/x") == (422, {"error": "query.q: required"})
 
 
-def test_body_that_is_not_json_counts_as_empty():
+def test_body_that_is_not_json_counts_as_empty(send):
     assert send("PUT", "/settings", b'{"theme": "dark"}') == (200, "dark")
     assert send("PUT", "/settings", b'{"theme": "dark"}', content_type="text/plain") == (200, "light")
     assert send("PUT", "/settings", b"") == (200, "light")
-
-
-def test_middleware_runs_before_inputs_are_read():
-    app = Another()
-
-    @app.use()
-    def add_page(req):
-        req.query["page"] = "5"
-        return req
-
-    @app.get("/")
-    async def handler(req, page: int):
-        return Response(page)
-
-    assert TestClient(app).get("/").json() == 5
-
-
-def test_untyped_handlers_still_accept_nan():
-    app = Another()
-
-    @app.post("/")
-    def handler(req):
-        return Response({"keys": list(req.body)})
-
-    assert TestClient(app).post("/", json_body={"a": float("nan")}).json() == {"keys": ["a"]}
 
 
 def test_inputs_ir():
     route = json.loads(compile_app(app))["routes"][0]
 
     assert route["inputs"] == [
-        {"in": "path", "name": "id", "type": "int", "nullable": False, "required": True},
-        {"in": "query", "name": "draft", "type": "bool", "nullable": False, "required": False, "default": False},
-        {"in": "body", "name": "title", "type": "str", "nullable": False, "required": True},
-        {"in": "body", "name": "views", "type": "int", "nullable": False, "required": False, "default": 0},
-        {"in": "body", "name": "pinned", "type": "bool", "nullable": False, "required": False, "default": False},
-        {"in": "body", "name": "note", "type": "str", "nullable": True, "required": False, "default": None},
+        {"in": "path", "name": "id", "type": "int"},
+        {"in": "query", "name": "draft", "type": "bool", "default": False},
+        {"in": "body", "name": "title", "type": "str"},
+        {"in": "body", "name": "views", "type": "int", "default": 0},
+        {"in": "body", "name": "pinned", "type": "bool", "default": False},
+        {"in": "body", "name": "note", "type": {"optional": "str"}, "default": None},
     ]
-    assert route["code"][0]["if"]["left"] == {"input": 1}
-    assert route["code"][0]["if"]["right"] == {"lit": True}
+    assert route["code"][0]["if"]["condition"] == {"==": [{"input": 5}, {"lit": ""}]}
 
 
 def test_inputs_as_query_arguments():
-    def handler(req, id: int, body: NewPost):
-        post = db.one("INSERT ... VALUES ($1, $2, $3)", id, body.title, "x")
-        return Response({"post": post, "title": body.title})
+    def handler(id: int, body: NewPost) -> int:
+        return execute(t"insert into posts values ({id}, {body.title}, {'x'})")
 
-    route = compile_one(handler)
-    assert route["queries"][0]["args"] == [{"input": 0}, {"input": 1}, {"lit": "x"}]
-    assert route["code"][0]["return"]["body"] == [
-        {"lit": '{"post": '}, {"query": 0}, {"lit": ', "title": '}, {"input": 1}, {"lit": "}"},
-    ]
+    [query] = compile_one(handler)["code"][0]["fetch"]
+    assert [arg["value"] for arg in query["args"]] == [{"input": 0}, {"input": 1}, {"lit": "x"}]
 
 
 def compile_one(handler):
     app = Another()
     app.post("/{id}")(handler)
     return json.loads(compile_app(app))["routes"][0]
+
+
+@dataclass
+class Line:
+    product: int
+    quantity: int = 1
+    note: str | None = None
+
+
+@dataclass
+class Order:
+    customer: str
+    lines: list[Line]
+    tags: list[str] | None = None
+
+
+@dataclass
+class Wrapper:
+    price: complex
+
+
+def test_nested_input_ir():
+    def handler(order: Order) -> int:
+        return execute(t"insert into lines values ({order.customer}, {line.product}, {line.quantity})" for line in order.lines)
+
+    ir = json.loads(compile_app(app_with(handler)))
+    [route] = ir["routes"]
+    assert route["inputs"] == [
+        {"in": "body", "name": "customer", "type": "str"},
+        {"in": "body", "name": "lines", "type": {"list": {"type": 0}}},
+        {"in": "body", "name": "tags", "type": {"optional": {"list": "str"}}, "default": None},
+    ]
+    assert ir["types"][0] == {
+        "name": "Line", "fields": [["product", "int"], ["quantity", "int", 1], ["note", {"optional": "str"}, None]],
+    }
+    assert route["code"][0]["fetch"][0]["each"] == {"list": {"input": 1}, "local": 0}
+
+
+def test_nested_input_as_values():
+    def handler(order: Order) -> list[Line]:
+        if len(order.lines) > 2 or order.tags is None:
+            abort(422, "Too many lines")
+        return order.lines
+
+    [route] = json.loads(compile_app(app_with(handler)))["routes"]
+    assert route["code"][0]["if"]["condition"] == {
+        "or": [{">": [{"len": {"input": 1}}, {"lit": 2}]}, {"is_none": {"input": 2}}],
+    }
+    assert route["code"][-1] == {"return": {"input": 1}}
+
+
+def app_with(handler):
+    app = Another()
+    app.post("/orders")(handler)
+    return app
 
 
 def rejected_handlers():
@@ -226,7 +245,7 @@ def rejected_handlers():
 
     @dataclass
     class Nested:
-        post: NewPost
+        post: "Nested | None"
 
     @dataclass
     class Factory:
@@ -264,6 +283,23 @@ def rejected_handlers():
         def __getattribute__(self, name):
             return "changed"
 
+    class Upper(type):
+        def __call__(cls, title):
+            return super().__call__(title.upper())
+
+    @dataclass
+    class CustomMetaclass(metaclass=Upper):
+        title: str
+
+    class PropertyField(NewPost):
+        @property
+        def title(self):
+            return "changed"
+
+        @title.setter
+        def title(self, value):
+            pass
+
     @dataclass
     class Extra:
         title: str
@@ -271,84 +307,93 @@ def rejected_handlers():
 
     ManyFields = dataclass(type("ManyFields", (), {"__annotations__": {f"f{i}": int for i in range(33)}}))
 
-    def no_hint(req, page):
-        return Response({})
+    def no_hint(page) -> None:
+        return
 
-    def unknown_hint(req, page: "Nope"):
-        return Response({})
+    def unknown_hint(page: "Nope") -> None:
+        return
 
-    def float_input(req, page: float):
-        return Response({})
+    def complex_input(page: complex) -> None:
+        return
 
-    def list_input(req, page: list[int]):
-        return Response({})
+    def list_input(page: list[int]) -> None:
+        return
 
-    def union(req, page: int | str):
-        return Response({})
+    def union(page: int | str) -> None:
+        return
 
-    def wrong_default(req, page: int = "1"):
-        return Response({})
+    def wrong_default(page: int = "1") -> None:
+        return
 
-    def none_default(req, page: int = None):
-        return Response({})
+    def none_default(page: int = None) -> None:
+        return
 
-    def big_default(req, page: int = 2**63):
-        return Response({})
+    def big_default(page: int = 2**63) -> None:
+        return
 
-    def required_none(req, page: int | None):
-        return Response({})
+    def required_none(page: int | None) -> None:
+        return
 
-    def path_default(req, id: int = 1):
-        return Response({})
+    def path_default(id: int = 1) -> None:
+        return
 
-    def path_none(req, id: int | None):
-        return Response({})
+    def path_none(id: int | None) -> None:
+        return
 
-    def two_bodies(req, a: NewPost, b: Settings):
-        return Response({})
+    def two_bodies(a: NewPost, b: Settings) -> None:
+        return
 
-    def body_default(req, a: Settings = Settings()):
-        return Response({})
+    def body_default(a: Settings = Settings()) -> None:
+        return
 
-    def positional_only(req, page: int, /):
-        return Response({})
+    def positional_only(page: int, /) -> None:
+        return
 
-    def empty(req, body: Empty):
-        return Response({})
+    def empty(body: Empty) -> None:
+        return
 
-    def nested(req, body: Nested):
-        return Response({})
+    def nested(body: Nested) -> None:
+        return
 
-    def factory(req, body: Factory):
-        return Response({})
+    def nested_complex(body: Wrapper) -> None:
+        return
 
-    def post_init(req, body: PostInit):
-        return Response({})
+    def factory(body: Factory) -> None:
+        return
 
-    def custom_init(req, body: CustomInit):
-        return Response(body.title)
+    def post_init(body: PostInit) -> None:
+        return
 
-    def inherited_init(req, body: InheritedInit):
-        return Response(body.title)
+    def custom_init(body: CustomInit) -> str:
+        return body.title
 
-    def custom_setattr(req, body: CustomSetattr):
-        return Response(body.title)
+    def inherited_init(body: InheritedInit) -> str:
+        return body.title
 
-    def custom_getattribute(req, body: CustomGetattribute):
-        return Response(body.title)
+    def custom_setattr(body: CustomSetattr) -> str:
+        return body.title
 
-    def extra(req, body: Extra):
-        return Response({})
+    def custom_getattribute(body: CustomGetattribute) -> str:
+        return body.title
 
-    def many_fields(req, body: ManyFields):
-        return Response({})
+    def custom_metaclass(body: CustomMetaclass) -> str:
+        return body.title
+
+    def property_field(body: PropertyField) -> str:
+        return body.title
+
+    def extra(body: Extra) -> None:
+        return
+
+    def many_fields(body: ManyFields) -> None:
+        return
 
     signature_errors = [
         (no_hint, "type hint"),
         (unknown_hint, "type hint"),
-        (float_input, "str, int or bool"),
-        (list_input, "str, int or bool"),
-        (union, "str, int or bool"),
+        (complex_input, "must be one value"),
+        (list_input, "must be one value"),
+        (union, "must be one value"),
         (wrong_default, "does not match"),
         (none_default, "does not match"),
         (big_default, "does not match"),
@@ -359,93 +404,68 @@ def rejected_handlers():
         (body_default, "no default"),
         (positional_only, "positional-only"),
         (empty, "plain dataclass"),
-        (nested, "str, int or bool"),
+        (nested, "cannot read the type hints|cannot contain itself"),
+        (nested_complex, "complex is not supported"),
         (factory, "default_factory"),
         (post_init, "plain dataclass"),
         (custom_init, "plain dataclass"),
         (inherited_init, "plain dataclass"),
         (custom_setattr, "plain dataclass"),
         (custom_getattribute, "plain dataclass"),
+        (custom_metaclass, "plain dataclass"),
+        (property_field, "plain dataclass"),
         (extra, "plain dataclass"),
         (many_fields, "more than 32"),
     ]
 
-    def whole_body(req, body: NewPost):
-        return Response(body)
+    def unknown_field(body: NewPost) -> str:
+        return body.nope
 
-    def unknown_field(req, body: NewPost):
-        return Response(body.nope)
+    def field_without_body(body: NewPost) -> str:
+        return title
 
-    def field_without_body(req, body: NewPost):
-        return Response(title)
-
-    def truthy_int(req, page: int):
-        if page:
-            return Response({})
-        return Response({})
-
-    def mixed_types(req, page: int):
+    def mixed_types(page: int) -> None:
         if page == "1":
-            return Response({})
-        return Response({})
+            return
+        return
 
-    def bool_and_int(req, page: int):
+    def bool_and_int(page: int) -> None:
         if page == True:
-            return Response({})
-        return Response({})
+            return
+        return
 
-    def big_literal(req, page: int):
+    def big_literal(page: int) -> None:
         if page == 9223372036854775808:
-            return Response({})
-        return Response({})
+            return
+        return
 
-    def never_none(req, page: int):
+    def never_none(page: int) -> None:
         if page is None:
-            return Response({})
-        return Response({})
+            return
+        return
 
-    def equals_none(req, note: str | None = None):
+    def equals_none(note: str | None = None) -> None:
         if note == None:
-            return Response({})
-        return Response({})
+            return
+        return
 
-    def replaced_input(req, page: int):
-        page = db.one("SELECT 1")
-        return Response(page)
+    def replaced_input(page: int) -> int:
+        page = 1
+        return page
 
-    def input_arithmetic(req, page: int):
-        return Response(page + 1)
-
-    def negative_input(req, page: int):
-        return Response({"page": -page})
-
-    def arithmetic_in_condition(req, page: int):
-        if page * 2 == 4:
-            return Response({})
-        return Response({})
-
-    def negative_literal(req, page: int):
-        return Response({"offset": -1, "page": str(page)})
-
-    def input_in_header(req, page: str):
-        return Response({}, headers={"x-page": page})
+    def converted(page: int) -> str:
+        return str(page)
 
     return signature_errors, [
-        (whole_body, "literal"),
-        (unknown_field, "literal"),
-        (field_without_body, "literal"),
-        (truthy_int, "condition must be"),
+        (unknown_field, "NewPost has no field 'nope'"),
+        (field_without_body, "'title' is not an input"),
         (mixed_types, "cannot compare int with str"),
         (bool_and_int, "cannot compare int with bool"),
         (big_literal, "64 bits"),
         (never_none, "never None"),
-        (equals_none, "expected an input"),
-        (replaced_input, "already used"),
-        (input_arithmetic, "`page \\+ 1` is valid Python, but arithmetic is not supported yet"),
-        (negative_input, "`-page` is valid Python"),
-        (arithmetic_in_condition, "`page \\* 2` is valid Python"),
-        (negative_literal, "response data can only contain"),
-        (input_in_header, "literal"),
+        (equals_none, "using `is None`"),
+        (replaced_input, "'page' already has a value"),
+        (converted, "`str` cannot be called here"),
     ]
 
 
@@ -471,42 +491,14 @@ def test_unsupported_signature_fails_at_registration(handler, reason):
     assert caught.value.line == handler.__code__.co_firstlineno
 
 
-def test_extra_arguments_without_a_hint_are_ignored():
-    app = Another()
-
-    @app.get("/default")
-    def default(req: "Missing", limit=10):
-        return Response({"limit": limit})
-
-    def typed(req, limit: int, service: object):
-        return Response({"limit": limit})
-
-    app.get("/partial")(partial(typed, limit=10, service=object()))
-
-    for path in ("/default", "/partial"):
-        assert TestClient(app).get(path, query={"limit": "99"}).json() == {"limit": 10}
-
-
-def test_ignored_argument_compiles_unless_it_is_used():
-    def unused(req, limit=10):
-        return Response({})
-
-    def used(req, limit=10):
-        return Response(limit)
-
-    assert compile_one(unused)["inputs"] == []
-    with pytest.raises(CompileError, match="response data"):
-        compile_one(used)
-
-
 def test_input_named_callback():
     app = Another()
 
-    @app.get("/")
-    def handler(req, callback: str):
-        return Response({"callback": callback})
+    @app.post("/")
+    def handler(callback: str) -> str:
+        return callback
 
-    assert TestClient(app).get("/", query={"callback": "x"}).json() == {"callback": "x"}
+    assert TestClient(app).post("/", query={"callback": "x"}).json() == "x"
 
 
 def test_generated_dataclass_methods_are_allowed():
@@ -514,7 +506,58 @@ def test_generated_dataclass_methods_are_allowed():
     class Frozen:
         title: str = "x"
 
-    def handler(req, body: Frozen):
-        return Response(body.title)
+    def handler(body: Frozen) -> str:
+        return body.title
 
     assert len(compile_one(handler)["inputs"]) == 1
+
+
+def test_keyword_only_fields_keep_their_order():
+    @dataclass
+    class Post:
+        id: int
+        tag: str = field(kw_only=True)
+        title: str
+
+    app = Another()
+
+    @app.post("/")
+    def handler(post: Post) -> Post:
+        return post
+
+    response = TestClient(app).post("/", json_body={"title": "b", "tag": "a", "id": 1})
+    assert response.body == b'{"id":1,"tag":"a","title":"b"}'
+
+
+@pytest.mark.parametrize("levels, allowed", [(32, True), (33, False)])
+def test_nesting_limit(levels, allowed):
+    hint = str | None
+    for _ in range(levels):
+        hint = list[hint] | None
+
+    @dataclass
+    class Deep:
+        items: hint
+
+    def handler(body: Deep) -> None:
+        return
+
+    if allowed:
+        compile_one(handler)
+    else:
+        with pytest.raises(CompileError, match="nested more than 32 levels deep") as caught:
+            compile_one(handler)
+        assert caught.value.file == __file__
+
+
+def test_body_size_comes_before_item_count():
+    def handler(order: Order) -> int:
+        return len(order.lines)
+
+    client = TestClient(app_with(handler))
+    line = {"product": 1, "note": "x" * 100}
+    assert len(json.dumps(line)) > 110
+    assert client.post("/orders", json_body={"customer": "a", "lines": [line] * 10_000}).status_code == 413
+    assert client.post("/orders", json_body={"customer": "a", "lines": [{"product": 1}] * 10_001}).json() == {
+        "error": "body.lines: at most 10000 items",
+    }

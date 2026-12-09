@@ -3,100 +3,145 @@ title: What compiles
 description: The exact subset of Python the native engine accepts in a handler, and what it refuses.
 ---
 
-This page is about the [native engine](/another/project/how-it-works/). On an [ASGI server](/another/guides/asgi/) a handler can be any Python.
+The [engine](/another/project/how-it-works/) runs every handler, also in tests and on [ASGI servers](/another/guides/asgi/), so these rules always apply.
 
-:::caution[This will change]
-This page describes 0.4. The way handlers are written is being redesigned for 0.5, so expect to change your code.
-:::
-
-Only handlers are compiled. The rest of your module runs as normal Python, once, when the app is imported. But a handler can't use values from it, not even constants.
+Only handlers are compiled. The rest of your module runs as normal Python, once, when the app is imported. A handler can use its dataclasses and simple constants, but not its functions or other objects.
 
 ## The shape of a handler
 
-A handler is a plain `def` whose first argument is the request. Its body has these parts, in this order:
-
-1. A docstring, if you want one.
-2. Queries, as `name = db.one(...)` or `name = db.all(...)`.
-3. `if`, `elif` and `else`, with `return` and `raise`. Every path must end in one of these two.
-
-This handler uses nearly everything there is:
+A handler is a plain `def` whose arguments are [typed inputs](/another/guides/inputs/) and whose return type says what it answers. Its body is an optional docstring, then `name = value`, `if`, `elif` and `else`, with `return` and `abort`.
 
 ```python title="main.py"
 from dataclasses import dataclass
 
-from another import Another, HTTPException, Response, Status, db
+from another import Another, abort
 
 app = Another()
 
 @dataclass
-class Search:
-    text: str
-    author: int | None = None
+class Item:
+    product: str
+    quantity: int = 1
 
-@app.post("/search/{kind}")
-def search(req, kind: str, body: Search, titles: bool = False):
-    """Find posts."""
-    author = db.one("SELECT id, name FROM authors WHERE id = $1", body.author)
-    posts = db.all("SELECT id, title FROM posts WHERE strpos(title, $1) > 0 ORDER BY id", body.text)
+@dataclass
+class Basket:
+    customer: int
+    items: list[Item]
+    note: str | None = None
 
-    if kind != "posts":
-        raise HTTPException(Status.HTTP_404_NOT_FOUND, "Only posts can be searched")
-    if titles:
-        return Response(posts)
-    elif body.author is None:
-        return Response({"posts": posts, "filters": [body.text, None]})
-    else:
-        return Response(
-            {"posts": posts, "author": author, "kind": req.params["kind"]},
-            status=Status.HTTP_200_OK,
-            headers={"cache-control": "no-store"},
-        )
+@app.post("/customers/{id}/baskets", status=201, headers={"cache-control": "no-store"})
+def create_basket(id: int, item: Item, gift: bool = False, note: str | None = None) -> Basket:
+    """Start a basket with one item."""
+    if item.quantity < 1:
+        abort(422, "Take at least one")
+    if gift:
+        return Basket(id, [item, Item("wrapping paper")], note)
+    elif note is not None:
+        abort(422, "Only gifts have a note")
+    return Basket(id, [item])
 ```
 
 ```console
-$ curl "localhost:8000/search/posts" -H "content-type: application/json" -d '{"text": "Hello"}'
-{"posts": [{"id": 1, "title": "Hello, engine"}], "filters": ["Hello", null]}
-$ curl "localhost:8000/search/pages" -H "content-type: application/json" -d '{"text": "Hello"}'
-{"error": "Only posts can be searched"}
+$ curl "localhost:8000/customers/7/baskets?gift=true" -H "content-type: application/json" -d '{"product": "tea"}'
+{"customer":7,"items":[{"product":"tea","quantity":1},{"product":"wrapping paper","quantity":1}],"note":null}
+$ curl "localhost:8000/customers/7/baskets?note=Hi" -H "content-type: application/json" -d '{"product": "tea"}'
+{"error":"Only gifts have a note"}
 ```
+
+Every path must end in `return` or `abort`. Only a handler with `-> None` may just end.
+
+## Output
+
+| Return type | Response body |
+|---|---|
+| A dataclass | An object, with the fields in order |
+| `list[T]` | An array |
+| `str`, `int`, `bool`, `float` | That value |
+| `Decimal`, `date`, `datetime`, `UUID`, `Literal[...]` | A string, as in the [Postgres types](/another/connectors/postgres/#types) |
+| `T \| None` | The value or `null` |
+| `None` | None, with status 204 |
+
+`T` and the fields of a dataclass can be any of these types except `None`. A dataclass must be plain, as for [inputs](/another/guides/inputs/#types), and can't contain itself.
+
+Types are checked at startup. Returning a `str | None` as a `str` is an error, unless an `if` has ruled out `None` before.
+
+The route sets the rest:
+
+- **`status=`** is a number from 200 to 399. The default is 200, or 204 for `-> None`.
+- **`headers=`** is a dict. The engine sets `connection`, `content-length`, `date` and `transfer-encoding` itself, so you can't. `abort` does not send these headers.
+
+## Values
+
+| Value | Examples |
+|---|---|
+| Inputs and their fields | `id`, `item`, `item.product` |
+| Literals | `"tea"`, `5`, `True`, `None` |
+| Constants from the top level of a module | `MAX_PAGE`, if it is a `str`, `int`, `bool` or `float`. It is read once, at startup |
+| New objects and lists | `Item("tea")`, `Item(product="tea")`, `[item]` |
+| Arithmetic on `int` | `n * 2`, `(page - 1) * size`, `-n`, with `+`, `-`, `*`, `//` and `%` |
+| Arithmetic on `float` | `price * 2`, `-price`, with `+`, `-` and `*`. `float(n)` turns an `int` into a `float` |
+| Comparisons | `==` and `!=` for any two values of one type. `<`, `>` and the rest also for `int`, `str`, `float`, `date` and `datetime` |
+| `min`, `max` | Two or more values of one of those types |
+| `len` | A `str` or a list |
+| A choice | `size or 20`, `"big" if n > 9 else "small"`, where both sides have the same type or one is `None` |
+| A condition | `n > 9` is a `bool` |
+
+They give what Python gives, with one exception: an `int` has 64 bits. A result that doesn't fit is logged and answered with `500`, and so is a division by zero.
+
+An `int` and a `float` only meet when the `int` is a literal, as in `price > 0`: Python compares a large `int` with a `float` exactly, which the engine does not. Write `float(n)` instead. `Decimal`, `date`, `datetime` and `UUID` have no arithmetic, and a `Decimal` has no `<` or `>` yet: compare in SQL. A `date`, `datetime` or `UUID` can't be a condition by itself: write `is None` or a comparison.
+
+## Names
+
+```python title="main.py"
+from dataclasses import dataclass
+
+from another import Another, abort
+
+app = Another()
+
+MAX_SIZE = 100
+
+@dataclass
+class Page:
+    size: int
+    offset: int
+
+@app.get("/page")
+def page(number: int = 1, size: int | None = None) -> Page:
+    if size is not None and not 1 <= size <= MAX_SIZE:
+        abort(422, "size: from 1 to 100")
+    limit = size or 20
+    return Page(limit, (max(number, 1) - 1) * limit)
+```
+
+```console
+$ curl "localhost:8000/page?number=3"
+{"size":20,"offset":40}
+$ curl "localhost:8000/page?size=500"
+{"error":"size: from 1 to 100"}
+```
+
+A name gets a value once, as `name = value`. Both branches of an `if` may set the same name, with the same type.
 
 ## Conditions
 
-A condition is exactly one of these:
-
 | Condition | Works on |
 |---|---|
-| `a == b`, `a != b` | Inputs, `req.params["name"]` and `str`, `int` or `bool` literals. Both sides have the same type |
-| `flag`, `not flag` | A `bool` input |
-| `x is None`, `x is not None` | A `T \| None` input or a `db.one` result |
+| `a == b`, `a != b` | Two values of type `str`, `int` or `bool`, both of the same type |
+| `<`, `<=`, `>`, `>=`, also as `1 <= n <= 9` | Two `int` or two `str` that can't be `None` |
+| `x is None`, `x is not None` | A value that can be `None` |
+| `and`, `or`, `not` | Any conditions |
+| `x` | `None`, `0`, `""`, `False` and an empty list are false, as in Python |
 
-To combine conditions, nest `if`s. At most 32 levels.
-
-## Responses
-
-`return Response(data, status=..., headers=...)`, with `data` as the only positional argument.
-
-- **`data`** is made of JSON literals, inputs, `req.params["name"]` and whole query results. Dict keys are literals.
-- **`status`** is a number from 200 to 599 or a name such as `Status.HTTP_201_CREATED`. The default is 200.
-- **`headers`** is a literal dict. The engine sets `connection`, `content-length`, `date` and `transfer-encoding` itself, so you can't.
-
-`raise HTTPException(status, message)` takes a constant status and message. The message is optional.
-
-:::note
-If the whole of `data` is empty or false, such as `None`, `[]` or `0`, the body is `{}`. Wrap it in a dict to keep it: `{"posts": posts}`.
-:::
-
-## Queries
-
-`db.one("SQL", ...)` and `db.all("SQL", ...)`, where the SQL is a literal string and each argument is an input, `req.params["name"]` or a string literal. [Postgres](/another/connectors/postgres/) has the details.
-
-## Inputs
-
-`str`, `int` and `bool`, sometimes with `| None`, and one dataclass for the body. [Typed inputs](/another/guides/inputs/) has the rules.
+A value that can be `None` must be checked before you calculate with it or order it: `size is not None and size > 9`.
 
 ## Routes
 
 `app.get`, `post`, `put`, `patch`, `delete`, `options` and `head`. A path starts with `/`, and a parameter is a whole segment, like `/users/{id}`. Routes are tried in the order they were added, and the first match wins. A `GET` route does not answer `HEAD`.
+
+## Queries
+
+`name = one(T, t"...")`, `maybe` and `many`, or the same after `return`. `execute(t"...")`, or `execute(t"..." for item in items)` over a list, may also stand alone, outside GET handlers. `or abort(...)` may follow `maybe`, `many` and `execute`. Each `{...}` is a `str`, `int` or `bool`, and may use an earlier row, as in `{user.id}`. [Postgres](/another/connectors/postgres/) has the details.
 
 ## What is refused
 
@@ -104,38 +149,37 @@ Everything else. These are the things people reach for first, with what to do to
 
 | Not supported | Instead |
 |---|---|
-| `req.query`, `req.body`, `req.headers` | [Typed inputs](/another/guides/inputs/) for the first two. Headers can't be read |
-| Middleware, `async def` | Nothing yet. The engine is never blocked by a query |
-| `<`, `>`, `<=`, `>=`, `in` | Compare in SQL |
-| `and`, `or` | Nested `if`s |
-| Arithmetic, f-strings, function and method calls | Do it in SQL, or in the client |
-| Variables, constants from the module | Write the literal in the handler |
-| `for`, `while`, `try`, `with`, comprehensions, `a if b else c` | `if` statements, and lists from `db.all` |
-| `row["column"]` | Select only the columns you need and return the row |
-| A query after an `if`, or one that uses another's result | A join or subquery |
-| `float`, `list`, `dict` and `datetime` inputs | `str` and a cast in SQL, such as `($1::text)::date`. Text that does not convert is answered with `500` |
-| A bare `return {...}` | `return Response({...})` |
-| Subclasses of `Another`, lambdas and callable objects as handlers | A plain app and plain functions |
+| Reading headers or cookies | Nothing yet |
+| Middleware | Your proxy, or [ASGI middleware](/another/guides/asgi/#middleware) around the app |
+| `async def` | `def`. The engine is never blocked by a query |
+| f-strings, joining strings, `in` | Do it in SQL, or in the client |
+| Your own functions, methods such as `name.upper()`, and libraries | Do it in SQL, or in the client |
+| `/`, and `//` or `%` with a `float` | `//` on whole numbers, such as cents, or `*` with a `float` |
+| Changing a name, as in `n += 1` | A new name |
+| `for`, `while`, `try`, `with`, comprehensions | `if` statements, and lists from `many` |
+| A dict as output | A dataclass |
+| Lists in the path or query, and `dict` inputs | A body with a list or a dataclass |
+| Lambdas and callable objects as handlers | Plain functions |
 
-Comparisons, arithmetic, lists and nested data are [planned for 0.5](/another/project/roadmap/).
+Body fields can be dataclasses, lists and `T | None` of these. See [Typed inputs](/another/guides/inputs/#nested-data).
 
 ## Reading the error
 
 The server exits before it listens, and says where and why:
 
 ```python title="main.py" {7}
-from another import Another, Response
+from another import Another
 
 app = Another()
 
-@app.get("/posts")
-def list_posts(req):
-    return Response({"page": req.query["page"]})
+@app.get("/pages/{page}")
+def next_page(page: int) -> str:
+    return page
 ```
 
 ```text
 Cannot compile main:app
-/app/main.py:7: req.query cannot be compiled: add a typed argument to the handler, like `page: int = 1`
+/app/main.py:7: expected str, got int
 ```
 
 It reports one problem at a time.

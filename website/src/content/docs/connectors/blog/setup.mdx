@@ -29,16 +29,18 @@ The engine reads `DATABASE_URL` too, so keep it set in the terminal where you ru
 ## Add a first route
 
 ```python title="app.py"
-from another import Another, HTTPException, Response, db
+from dataclasses import dataclass
+
+from another import Another, abort, many, maybe, one
 
 app = Another()
 
 @app.get("/health")
-def health(req):
-    return Response({"status": "ok"})
+def health() -> str:
+    return "ok"
 ```
 
-`HTTPException` and `db` are for the next steps.
+`dataclass`, `abort`, `many`, `maybe` and `one` are for the next steps.
 
 ```bash
 python -m another run app:app
@@ -46,7 +48,7 @@ python -m another run app:app
 
 ```console
 $ curl localhost:8000/health
-{"status": "ok"}
+"ok"
 ```
 
 Next: [list the posts](/another/connectors/blog/list-posts/).

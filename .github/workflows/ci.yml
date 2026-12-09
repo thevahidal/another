@@ -9,20 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  python:
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          python-version: ${{ matrix.python-version }}
-      - run: uv run --locked pytest
-
-  engine:
+  test:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,11 +20,15 @@ jobs:
         with:
           workspaces: engine
       # cargo test links against libpython.
-      - run: sudo apt-get update && sudo apt-get install -y python3-dev
+      - run: |
+          uv python install 3.14
+          python=$(uv python find --system 3.14)
+          echo "PYO3_PYTHON=$python" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$("$python" -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')" >> "$GITHUB_ENV"
       - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: engine
       - run: cargo test --locked
         working-directory: engine
-      - run: uv run --locked --extra native pytest -rs
+      - run: uv run --locked pytest -rs
         env:
           PG_BIN: /usr/lib/postgresql/16/bin

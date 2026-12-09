@@ -1,27 +1,27 @@
 use crate::inputs::Found;
 
-/// Writes `text` exactly as Python's `json.dumps` does.
+/// Only escapes what JSON requires, like `json.dumps(text, ensure_ascii=False)`.
 pub fn write_string(output: &mut Vec<u8>, text: &str) {
     output.push(b'"');
     let mut copied = 0;
-    for (index, character) in text.char_indices() {
-        if matches!(character, ' '..='~') && !matches!(character, '"' | '\\') {
+    for (index, byte) in text.bytes().enumerate() {
+        if !matches!(byte, b'"' | b'\\' | ..b' ') {
             continue;
         }
         output.extend_from_slice(&text.as_bytes()[copied..index]);
-        copied = index + character.len_utf8();
-        match character {
-            '"' => output.extend_from_slice(b"\\\""),
-            '\\' => output.extend_from_slice(b"\\\\"),
-            '\n' => output.extend_from_slice(b"\\n"),
-            '\r' => output.extend_from_slice(b"\\r"),
-            '\t' => output.extend_from_slice(b"\\t"),
-            '\x08' => output.extend_from_slice(b"\\b"),
-            '\x0c' => output.extend_from_slice(b"\\f"),
+        copied = index + 1;
+        match byte {
+            b'"' => output.extend_from_slice(b"\\\""),
+            b'\\' => output.extend_from_slice(b"\\\\"),
+            b'\n' => output.extend_from_slice(b"\\n"),
+            b'\r' => output.extend_from_slice(b"\\r"),
+            b'\t' => output.extend_from_slice(b"\\t"),
+            0x08 => output.extend_from_slice(b"\\b"),
+            0x0c => output.extend_from_slice(b"\\f"),
             _ => {
-                for unit in character.encode_utf16(&mut [0; 2]) {
-                    write_unicode_escape(output, *unit);
-                }
+                let digit = |value: u8| b"0123456789abcdef"[value as usize];
+                output.extend_from_slice(b"\\u00");
+                output.extend_from_slice(&[digit(byte >> 4), digit(byte & 15)]);
             }
         }
     }
@@ -29,9 +29,54 @@ pub fn write_string(output: &mut Vec<u8>, text: &str) {
     output.push(b'"');
 }
 
-fn write_unicode_escape(output: &mut Vec<u8>, unit: u16) {
-    let digit = |shift: u16| b"0123456789abcdef"[(unit >> shift & 15) as usize];
-    output.extend_from_slice(&[b'\\', b'u', digit(12), digit(8), digit(4), digit(0)]);
+/// Writes a finite float as Python's `repr`: the shortest digits that read back the
+/// same, in plain notation from 1e-4 to below 1e16, like `1.0`, `1e+16` and `1e-05`.
+pub fn write_float(output: &mut Vec<u8>, value: f64) {
+    if value == 0.0 {
+        let zero: &[u8] = if value.is_sign_negative() {
+            b"-0.0"
+        } else {
+            b"0.0"
+        };
+        return output.extend_from_slice(zero);
+    }
+    // Ryu picks the same digits as Python: Rust's `{:e}` rounds a tie up, not to even.
+    let mut buffer = ryu::Buffer::new();
+    let text = buffer.format_finite(value);
+    let (sign, text) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text),
+    };
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((text, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let all = format!("{whole}{fraction}");
+    let significant = all.trim_start_matches('0');
+    let digits = significant.trim_end_matches('0');
+    // The power of ten of the first digit.
+    let exponent = exponent
+        .parse::<i32>()
+        .expect("ryu writes an integer exponent")
+        + whole.len() as i32
+        - 1
+        - (all.len() - significant.len()) as i32;
+    output.extend_from_slice(sign.as_bytes());
+    let text = if (-4..16).contains(&exponent) {
+        let point = exponent + 1;
+        if point <= 0 {
+            format!("0.{}{digits}", "0".repeat(-point as usize))
+        } else if point as usize >= digits.len() {
+            format!("{digits}{}.0", "0".repeat(point as usize - digits.len()))
+        } else {
+            let (whole, fraction) = digits.split_at(point as usize);
+            format!("{whole}.{fraction}")
+        }
+    } else {
+        let (first, rest) = digits.split_at(1);
+        let point = if rest.is_empty() { "" } else { "." };
+        let exponent_sign = if exponent < 0 { '-' } else { '+' };
+        format!("{first}{point}{rest}e{exponent_sign}{:02}", exponent.abs())
+    };
+    output.extend_from_slice(text.as_bytes());
 }
 
 /// Python refuses to read longer integers.
@@ -54,6 +99,32 @@ impl<'a> Parser<'a> {
 
     pub fn starts_object(&self) -> bool {
         self.peek() == Some(b'{')
+    }
+
+    pub fn starts_list(&self) -> bool {
+        self.peek() == Some(b'[')
+    }
+
+    pub fn starts_null(&self) -> bool {
+        self.peek() == Some(b'n')
+    }
+
+    /// Enters a list. Returns whether there is an item to read.
+    pub fn first_item(&mut self) -> Option<bool> {
+        self.expect(b'[')?;
+        self.skip_whitespace();
+        Some(!self.take(b']'))
+    }
+
+    /// Continues after an item. Returns whether there is another one.
+    pub fn next_item(&mut self) -> Option<bool> {
+        self.skip_whitespace();
+        if self.take(b']') {
+            return Some(false);
+        }
+        self.expect(b',')?;
+        self.skip_whitespace();
+        Some(true)
     }
 
     /// Enters an object. Returns whether there is a key to read.
@@ -252,7 +323,13 @@ impl<'a> Parser<'a> {
             }
         }
         if !is_integer {
-            return Some(Found::Other);
+            let number: f64 = self.text[start..self.position].parse().ok()?;
+            // Python reads 1e999 as infinity, which no handler can use.
+            return Some(if number.is_finite() {
+                Found::Float(number)
+            } else {
+                Found::Other
+            });
         }
         if digits > MAX_INT_DIGITS {
             return None;
@@ -301,15 +378,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn escapes_like_json_dumps() {
+    fn escapes_only_what_json_requires() {
         let cases = [
             ("", r#""""#),
             ("plain ~", r#""plain ~""#),
             ("a\"b\\c/", r#""a\"b\\c/""#),
             ("\n\r\t\u{8}\u{c}", r#""\n\r\t\b\f""#),
-            ("\0\u{1f}\u{7f}", r#""\u0000\u001f\u007f""#),
-            ("caf\u{e9}!", r#""caf\u00e9!""#),
-            ("\u{fffd}\u{1f600}", r#""\ufffd\ud83d\ude00""#),
+            ("\0\u{1f}\u{7f}", "\"\\u0000\\u001f\u{7f}\""),
+            ("caf\u{e9}!", "\"caf\u{e9}!\""),
+            ("\u{2028}\u{1f600}", "\"\u{2028}\u{1f600}\""),
         ];
         for (text, expected) in cases {
             let mut output = Vec::new();
@@ -334,7 +411,7 @@ mod tests {
             ("-0", Found::Int(0)),
             ("-9223372036854775808", Found::Int(i64::MIN)),
             ("9223372036854775808", Found::Other),
-            ("1.0", Found::Other),
+            ("1.0", Found::Float(1.0)),
             ("1e999", Found::Other),
             ("[]", Found::Other),
         ];

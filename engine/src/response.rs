@@ -15,9 +15,12 @@ pub enum Connection {
 
 /// The part of a response known at startup.
 pub struct Response {
+    pub status: u16,
     head: Box<[u8]>,
     /// `None` when the handler writes the body for each request.
     pub body: Option<Box<[u8]>>,
+    /// What to log when a handler returns it.
+    pub problem: Option<String>,
 }
 
 impl Response {
@@ -58,8 +61,10 @@ impl Response {
         }
 
         Ok(Response {
+            status,
             head: head.into_bytes().into(),
             body: body.map(|body| body.as_bytes().into()),
+            problem: None,
         })
     }
 
@@ -69,7 +74,7 @@ impl Response {
 
     pub fn error_message(status: u16, message: &str) -> Self {
         let headers = [("content-type".to_string(), "application/json".to_string())];
-        let mut body = b"{\"error\": ".to_vec();
+        let mut body = b"{\"error\":".to_vec();
         json::write_string(&mut body, message);
         body.push(b'}');
         let body = String::from_utf8(body).expect("JSON is UTF-8");
