@@ -47,6 +47,29 @@ def page(limit: Query[Annotated[int, Range(1, 100)]] = 20, q: Annotated[str, Len
     return Page(limit, q)
 
 
+@dataclass
+class Named:
+    word: Annotated[str, Pattern(r"^\p{L}+$")]
+
+
+@app.post("/word")
+def word(body: Named) -> str:
+    return body.word
+
+
+@dataclass
+class Tags:
+    tag: str | None
+    q: str | None
+
+
+@app.get("/optional")
+def optional(
+    x_tag: Header[Annotated[str, Length(3)] | None] = None, q: Query[Annotated[str, Length(2)] | None] = None,
+) -> Tags:
+    return Tags(x_tag, q)
+
+
 @app.get("/who")
 def who(x_name: Header[Annotated[str, Length(2, 4)]]) -> str:
     return x_name
@@ -108,6 +131,17 @@ def test_query_checks(client, query, status, data):
     assert (response.status_code, response.json()) == (status, data)
 
 
+def test_rust_regex_syntax_is_accepted(client):
+    assert client.post("/word", json_body={"word": "Zoë"}).status_code == 200
+    assert client.post("/word", json_body={"word": "a1"}).json() == {"error": "body.word: must match ^\\p{L}+$"}
+
+
+def test_optional_constrained_header_and_query(client):
+    assert client.get("/optional").json() == {"tag": None, "q": None}
+    assert client.get("/optional", headers={"x-tag": "abc"}, query={"q": "xy"}).json() == {"tag": "abc", "q": "xy"}
+    assert client.get("/optional", headers={"x-tag": "a"}).json() == {"error": "header.x-tag: length must be at least 3"}
+
+
 def test_header_checks(client):
     assert client.get("/who", headers={"x-name": "abc"}).status_code == 200
     assert client.get("/who", headers={"x-name": "a"}).json() == {"error": "header.x-name: length must be 2 to 4"}
@@ -130,6 +164,7 @@ def test_checks_in_the_ir():
     (lambda: Annotated[int, Range(5, 1)], "min <= max"),
     (lambda: Annotated[int, Range(0.5, 1)], "must be ints"),
     (lambda: Annotated[str, Pattern("(")], "not a regular expression"),
+    (lambda: Annotated[str, Pattern("^(?!admin).*$")], "not a regular expression for the engine"),
     (lambda: Annotated[str, Length(1), Length(2)], "two Length constraints"),
     (lambda: list[Annotated[str, Length(1)]], "not inside list"),
 ])

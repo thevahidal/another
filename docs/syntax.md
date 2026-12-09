@@ -260,7 +260,7 @@ User.filter(User.id == id).delete()
 
 - Chain `filter`, `order_by`, `limit` and `offset` in any order, then end with `all`, `first`, `count`, `update` or `delete`. `get` and `create` start a query on their own.
 - A condition compares a column of the class with a value, `is None` / `is not None`, or is a `bool` column. `and`, `or` and `not` join them; several arguments are `and`ed. Values are parameters, never text. Column names are quoted.
-- An optional input that is `None` leaves its comparison out, for reads: it becomes `($1 is null or "age" >= $2)`. Any other optional value, and every optional value in a write, is an error.
+- An optional input that is `None` leaves its comparison out, for reads, directly in `filter` or under `and`: it becomes `($1 is null or "age" >= $2)`. Under `or` or `not`, for any other optional value, and for every optional value in a write, it is an error.
 - `update` and `delete` without a `filter` are refused. In GET and HEAD handlers writes are refused, as for raw SQL.
 - Not yet: `in` (the engine cannot send a list as a value), relations, joins, `create_many` and migrations. Raw SQL covers them, because a model is also a row type.
 

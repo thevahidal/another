@@ -51,6 +51,6 @@ $ curl localhost:8000/users -H "content-type: application/json" -d '{"name": "Ad
 - A constraint works on a body field, at any depth, and on a path, query, header or cookie input. A `None` is not checked, so write `| None` after `Annotated[...]`.
 - The type is checked first: `"age": "old"` is `expected int`, not a range error.
 - A wrong constraint, like `Length` on an `int`, or a default that breaks its own constraint, stops the server at startup with the file and line.
-- `Pattern` is a regular expression of Rust's `regex` crate, which has no look-around or back-references, and never takes more than linear time. It is checked at startup.
+- `Pattern` is a regular expression of Rust's `regex` crate, which has no look-around or back-references, and never takes more than linear time. It is checked when the route is registered, by the engine, so what the engine refuses is refused with the file and line.
 - Constraints go on a field or an input, not inside `list[...]`.
 - The error is the first problem found, as `{"error":"..."}`, with the place in front.

@@ -28,6 +28,11 @@ class Person(Model, table="people"):
     active: bool
 
 
+class Item(Model):
+    id: int
+    price: float
+
+
 class OrderLine(Model, key="code"):
     code: str
     qty: int
@@ -208,6 +213,28 @@ def test_generated_sql():
     assert sql_of(mirrored) == [f'select {cols} from "people" where "age" > $1 and "bio" is not null']
 
 
+def test_optional_inputs_are_skipped_under_and_only():
+    def handler(id: int, a: int | None = None, b: str | None = None) -> list[Person]:
+        return Person.filter((Person.age >= a and Person.name == b) or Person.bio is None).all()
+
+    local = Another()
+    local.get("/{id}")(handler)
+    with pytest.raises(CompileError, match="can be None here"):
+        compile_app(local)
+
+    def anded(id: int, a: int | None = None, b: str | None = None) -> list[Person]:
+        return Person.filter(Person.age >= a and Person.name == b).all()
+
+    assert sql_of(anded)[0].endswith('where (($1 is null or "age" >= $2) and ($3 is null or "name" = $4))')
+
+
+def test_a_float_column_compares_with_an_int():
+    def cheap(id: int) -> list[Item]:
+        return Item.filter(Item.price >= 10).all()
+
+    assert sql_of(cheap)[0].endswith('where "price" >= $1')
+
+
 def test_queries_group_like_raw_ones():
     def both(id: int) -> list[Person]:
         first = Person.get(id)
@@ -248,6 +275,15 @@ def rejected():
             return []
         return Person.filter(Person.bio == person.bio).all()
 
+    def skipped_under_or(id: int, name: str | None = None, min_age: int | None = None) -> list[Person]:
+        return Person.filter(Person.age >= min_age or Person.name == name).all()
+
+    def skipped_under_not(id: int, min_age: int | None = None) -> list[Person]:
+        return Person.filter(not (Person.age >= min_age)).all()
+
+    def first_with_limit(id: int) -> Person | None:
+        return Person.order_by(Person.id).limit(3).first()
+
     def get_with_filter(id: int) -> Person:
         return Person.filter(Person.id == id).get(id)
 
@@ -287,6 +323,9 @@ def rejected():
         (delete_without_filter, "without a `filter`"),
         (optional_in_write, "can be None here"),
         (optional_local, "can be None here"),
+        (skipped_under_or, "can be None here"),
+        (skipped_under_not, "can be None here"),
+        (first_with_limit, "`first` is one row already"),
         (get_with_filter, "starts a query on its own"),
         (two_comparisons, "compare once"),
         (none_comparison, "is None"),
