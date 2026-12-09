@@ -120,6 +120,23 @@ def test_close():
         engine.submit(encode("GET", "/hello"), print)
 
 
+def test_close_from_the_engine_thread():
+    engine = another_engine.Engine(json.dumps(APP))
+    closed = Future()
+    others = []
+
+    def close(response):
+        others.extend(send(engine, encode("GET", "/hello")) for _ in range(10))
+        engine.close()
+        closed.set_result(response)
+
+    engine.submit(encode("GET", "/hello"), close)
+    assert closed.result(5).endswith(b'{"a": 1}')
+    assert all(other.result(5).endswith(b'{"a": 1}') for other in others)
+    with pytest.raises(RuntimeError, match="closed"):
+        engine.submit(encode("GET", "/hello"), print)
+
+
 def test_error_in_done_does_not_stop_the_engine(engine, monkeypatch):
     seen = []
     monkeypatch.setattr(sys, "unraisablehook", lambda error: seen.append(error.exc_type))

@@ -59,6 +59,10 @@ impl Worker {
         let _ = self.sender.send(job);
     }
 
+    pub fn is_current_thread(&self) -> bool {
+        self.thread.thread().id() == thread::current().id()
+    }
+
     /// Lets the worker finish its open requests. The thread ends when it has.
     pub fn stop(self) -> JoinHandle<()> {
         self.thread

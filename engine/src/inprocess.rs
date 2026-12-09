@@ -40,15 +40,20 @@ impl Engine {
         Ok(())
     }
 
-    /// Waits for running requests.
+    /// Waits for running requests, except in the engine's own thread, which answers them.
     fn close(&self, py: Python<'_>) {
         let worker = self
             .worker
             .lock()
             .expect("no thread panics with the lock")
             .take();
-        if let Some(worker) = worker {
-            let _ = py.detach(|| worker.stop().join());
+        let Some(worker) = worker else {
+            return;
+        };
+        let can_wait = !worker.is_current_thread();
+        let thread = worker.stop();
+        if can_wait {
+            let _ = py.detach(|| thread.join());
         }
     }
 }
