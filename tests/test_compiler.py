@@ -213,7 +213,7 @@ def test_ir():
     assert json.loads(compile_app(app)) == {
         "version": 5,
         "types": [
-            {"name": "Drink", "fields": [["name", "str"], ["price", "int"], ["note", {"optional": "str"}]]},
+            {"name": "Drink", "fields": [["name", "str"], ["price", "int", 3], ["note", {"optional": "str"}, None]]},
             {"name": "Menu", "fields": [
                 ["drinks", {"list": {"type": 0}}], ["best", {"optional": {"type": 0}}], ["open", "bool"],
             ]},
