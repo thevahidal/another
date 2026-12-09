@@ -35,7 +35,7 @@ def finish(future: Future, response: bytes) -> None:
 
 
 def encode_request(method: str, path: str, query: bytes, headers, body: bytes) -> bytes:
-    target = quote(path, safe="/*").encode() + (b"?" + query if query else b"")
+    target = quote(path, safe="/:@!$&'()*+,;=").encode() + (b"?" + query if query else b"")
     lines = [
         b"%s %s HTTP/1.1" % (method.encode(), target),
         b"host: another",

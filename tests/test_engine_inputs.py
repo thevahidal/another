@@ -8,36 +8,30 @@ import pytest
 
 pytest.importorskip("another_engine")
 
-from test_engine import Client, handler, lit, respond, start_engine
+from test_engine import Client, dump, give, handler, make_ir, new, start_engine, typed, value
 
 JSON_TYPE = "application/json"
-NO_DEFAULT = object()
 TYPES = {"str": str, "int": int, "bool": bool}
-
-
-def typed(source, name, kind, default=NO_DEFAULT):
-    required = default is NO_DEFAULT
-    item = {"in": source, "name": name, "type": kind, "nullable": default is None, "required": required}
-    return item if required else {**item, "default": default}
 
 
 INPUTS = [
     typed("path", "id", "int"),
-    typed("query", "q", "str", "none"), typed("query", "page", "int", 1), typed("query", "exact", "bool", None),
-    typed("body", "title", "str"), typed("body", "views", "int", 0),
-    typed("body", "pinned", "bool", False), typed("body", "note", "str", None),
+    typed("query", "q", "str", default="none"),
+    typed("query", "page", "int", default=1),
+    typed("query", "exact", {"optional": "bool"}, default=None),
+    typed("body", "title", "str"),
+    typed("body", "views", "int", default=0),
+    typed("body", "pinned", "bool", default=False),
+    typed("body", "note", {"optional": "str"}, default=None),
 ]
+NAMES = [item["name"] for item in INPUTS]
 
-
-def echo(inputs):
-    parts = [part for index in range(len(inputs)) for part in (lit(", "), {"input": index})]
-    return respond(lit("["), *parts[1:], lit("]"))
-
-
-IR = {"version": 4, "routes": [
-    handler("POST", "/all/{id}", echo(INPUTS), inputs=INPUTS),
-    handler("GET", "/required", respond({"input": 0}), inputs=[typed("query", "page", "int")]),
-]}
+IR = make_ir(
+    handler("POST", "/all/{id}", give(new(0, *map(value, range(len(INPUTS))))), inputs=INPUTS),
+    handler("GET", "/required", give(value(0)), inputs=[typed("query", "page", "int")]),
+    handler("POST", "/required", give(value(0)), inputs=[typed("body", "note", {"optional": "str"})]),
+    types=[{"name": "All", "fields": [[item["name"], item["type"]] for item in INPUTS]}],
+)
 
 
 @pytest.fixture(scope="module")
@@ -69,10 +63,10 @@ def parse_text(text, kind):
     return {"true": True, "false": False}.get(text, text) if kind == "bool" else text
 
 
-def is_valid(value, item):
+def is_valid(value, kind, nullable):
     if value is None:
-        return item["nullable"]
-    if type(value) is not TYPES[item["type"]]:
+        return nullable
+    if type(value) is not TYPES[kind]:
         return False
     return not re.search("[\ud800-\udfff]", value) if type(value) is str else -2**63 <= value < 2**63
 
@@ -88,28 +82,30 @@ def expected(id, query, body, content_types):
     sources = {"path": {"id": id}, "query": dict(parse_qsl(query, keep_blank_values=True)), "body": data}
     values = []
     for item in INPUTS:
-        source, name = item["in"], item["name"]
+        source, name, kind = item["in"], item["name"], item["type"]
+        nullable = isinstance(kind, dict)
+        kind = kind["optional"] if nullable else kind
         if not isinstance(sources[source], dict):
             return 422, {"error": "body: expected object"}
         if name not in sources[source]:
-            if item["required"]:
+            if "default" not in item:
                 return 422, {"error": f"{source}.{name}: required"}
             values.append(item["default"])
             continue
         value = sources[source][name]
         if source != "body":
-            value = parse_text(value, item["type"])
-        if not is_valid(value, item):
-            return 422, {"error": f"{source}.{name}: expected {item['type']}"}
+            value = parse_text(value, kind)
+        if not is_valid(value, kind, nullable):
+            return 422, {"error": f"{source}.{name}: expected {kind}"}
         values.append(value)
-    return 200, values
+    return 200, dict(zip(NAMES, values))
 
 
 def check(client, body=b'{"title": "a"}', query="", id="7", content_types=(JSON_TYPE,)):
     """Returns the engine's status and data, checking them against `expected`."""
     status, _, text = client.request(encode(f"/all/{quote(id)}?{query}", body, content_types))
     status_and_data = expected(id, query, body, content_types)
-    assert (status, text) == (status_and_data[0], json.dumps(status_and_data[1])), (body[:200], query[:200])
+    assert (status, text) == (status_and_data[0], dump(status_and_data[1])), (body[:200], query[:200])
     return status_and_data
 
 
@@ -121,7 +117,7 @@ def check(client, body=b'{"title": "a"}', query="", id="7", content_types=(JSON_
      [7, "", -2**63, None, "a", 2**63 - 1, False, None]),
 ])
 def test_values(client, body, query, values):
-    assert check(client, body, query) == (200, values)
+    assert check(client, body, query) == (200, dict(zip(NAMES, values)))
 
 
 @pytest.mark.parametrize("body, query, id, status, error", [
@@ -162,7 +158,12 @@ def test_long_int_text(client):
 
 def test_missing_query(client):
     client.send(b"GET /required HTTP/1.1\r\nHost: a\r\n\r\n")
-    assert client.receive()[::2] == (422, '{"error": "query.page: required"}')
+    assert client.receive()[::2] == (422, '{"error":"query.page: required"}')
+
+
+def test_optional_without_default_is_required(client):
+    assert client.request(encode("/required", b"{}"))[::2] == (422, '{"error":"body.note: required"}')
+    assert client.request(encode("/required", b'{"note": null}'))[::2] == (200, "null")
 
 
 @pytest.mark.parametrize("content_types, is_read", [
@@ -192,8 +193,8 @@ def test_deep_nesting(client):
     objects = b'{"a":' * 150_000 + b"1" + b"}" * 150_000
     for nested in (lists, objects):
         assert client.request(encode("/all/7", b'{"title": "a", "x": %s}' % nested))[0] == 200
-    assert client.request(encode("/all/7", lists))[::2] == (422, '{"error": "body: expected object"}')
-    assert client.request(encode("/all/7", lists[:-1]))[::2] == (400, '{"error": "Invalid JSON body"}')
+    assert client.request(encode("/all/7", lists))[::2] == (422, '{"error":"body: expected object"}')
+    assert client.request(encode("/all/7", lists[:-1]))[::2] == (400, '{"error":"Invalid JSON body"}')
 
 
 def test_body_in_pieces(client):
@@ -205,13 +206,13 @@ def test_body_in_pieces(client):
         time.sleep(0.005)
         client.send(request[split:] + request)
         for _ in range(2):
-            assert json.loads(client.receive()[2])[4] == title
+            assert json.loads(client.receive()[2])["title"] == title
 
 
 def test_large_body_then_small_one(client):
     title = "x" * 1_000_000
-    assert check(client, json.dumps({"title": title}).encode())[1][4] == title
-    assert check(client)[1][4] == "a"
+    assert check(client, json.dumps({"title": title}).encode())[1]["title"] == title
+    assert check(client)[1]["title"] == "a"
 
 
 def test_expect_continue(client):

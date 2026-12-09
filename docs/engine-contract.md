@@ -1,3 +1,5 @@
+> This describes 0.4 and its IR up to version 4. Version 5 and the new handler syntax are in [syntax.md](syntax.md).
+
 # Native engine, step 1: constant responses
 
 Python reads the app once at startup. Rust serves every request.

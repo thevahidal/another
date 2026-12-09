@@ -8,18 +8,19 @@ use crate::scalar::{Kind, Literal, Scalar};
 
 pub const MAX_PARAMS: usize = 16;
 pub const MAX_INPUTS: usize = 32;
-/// The Python framework refuses longer integers in the path and query.
+/// The longest integer in the path or query.
 const MAX_INT_TEXT: usize = 4000;
 
-/// The path params as text, followed by the typed inputs.
-pub type Scalars<'a> = [Scalar<'a>; MAX_PARAMS + MAX_INPUTS];
+pub type Params<'a> = [&'a str; MAX_PARAMS];
+/// The value of each input.
+pub type Scalars<'a> = [Scalar<'a>; MAX_INPUTS];
 
 pub struct Input {
     source: Source,
     name: String,
     pub kind: Kind,
     nullable: bool,
-    required: bool,
+    /// The input is required without one.
     default: Option<Literal>,
 }
 
@@ -42,25 +43,32 @@ impl Input {
                 .map(Source::Path)
                 .ok_or_else(|| format!("unknown path input {:?}", input.name))?,
         };
-        let has_valid_default = match &input.default {
-            Some(default) => input.kind.accepts(default.scalar()),
-            None => input.required || input.nullable,
+        let (kind, nullable) = match input.kind {
+            ir::Type::Scalar(kind) => (kind, false),
+            ir::Type::Optional(kind) if let ir::Type::Scalar(kind) = *kind => (kind, true),
+            _ => return Err(format!("unsupported type for input {:?}", input.name)),
         };
-        if !has_valid_default {
-            return Err(format!(
-                "the default of {:?} is not a {}",
-                input.name,
-                input.kind.name()
-            ));
-        }
-        Ok(Input {
+        let input = Input {
             source,
             name: input.name,
-            kind: input.kind,
-            nullable: input.nullable,
-            required: input.required,
+            kind,
+            nullable,
             default: input.default,
-        })
+        };
+        if let Some(default) = &input.default
+            && !input.accepts(default.scalar())
+        {
+            let (name, kind) = (&input.name, kind.name());
+            return Err(format!("the default of {name:?} is not a {kind}"));
+        }
+        Ok(input)
+    }
+
+    fn accepts(&self, scalar: Scalar) -> bool {
+        match scalar {
+            Scalar::Null => self.nullable,
+            _ => self.kind.accepts(scalar),
+        }
     }
 
     pub fn reads_body(&self) -> bool {
@@ -93,6 +101,7 @@ pub enum Found {
 /// `text` holds the decoded strings, and `body` is `None` when it counts as `{}`.
 pub fn read<'a>(
     inputs: &'a [Input],
+    params: &Params<'a>,
     query: &[u8],
     body: Option<&[u8]>,
     scratch: &mut Vec<u8>,
@@ -115,42 +124,39 @@ pub fn read<'a>(
     read_query(inputs, query, scratch, text, &mut found);
 
     let text: &'a str = text;
-    let (params, values) = scalars.split_at_mut(MAX_PARAMS);
-    for ((input, found), value) in inputs.iter().zip(found).zip(values) {
+    for ((input, found), value) in inputs.iter().zip(found).zip(scalars) {
         if input.source == Source::Body && !body_is_object {
             return Err(Response::error_message(422, "body: expected object"));
         }
         let scalar = match (input.source, found) {
             (Source::Path(index), _) => parse_text(params[index], input.kind),
-            (_, Found::Nothing) if input.required => return Err(input.error("required")),
             (_, Found::Nothing) => {
-                *value = input.default.as_ref().map_or(Scalar::Null, Literal::scalar);
-                continue;
+                let default = input.default.as_ref();
+                let default = default.ok_or_else(|| input.error("required"))?;
+                Some(default.scalar())
             }
-            (Source::Query, Found::Text(range)) => {
-                parse_text(Scalar::Text(&text[range]), input.kind)
-            }
+            (Source::Query, Found::Text(range)) => parse_text(&text[range], input.kind),
             (_, Found::Text(range)) => Some(Scalar::Text(&text[range])),
-            (_, Found::Null) if input.nullable => Some(Scalar::Null),
+            (_, Found::Null) => Some(Scalar::Null),
             (_, Found::Bool(value)) => Some(Scalar::Bool(value)),
             (_, Found::Int(value)) => Some(Scalar::Int(value)),
-            (_, Found::Null | Found::Other) => None,
+            (_, Found::Other) => None,
         };
         *value = scalar
-            .filter(|&scalar| scalar == Scalar::Null || input.kind.accepts(scalar))
+            .filter(|&scalar| input.accepts(scalar))
             .ok_or_else(|| input.error(&format!("expected {}", input.kind.name())))?;
     }
     Ok(())
 }
 
-fn parse_text(scalar: Scalar, kind: Kind) -> Option<Scalar> {
-    match (kind, scalar) {
-        (Kind::Int, Scalar::Text(text)) if !text.starts_with('+') && text.len() <= MAX_INT_TEXT => {
+fn parse_text(text: &str, kind: Kind) -> Option<Scalar<'_>> {
+    match (kind, text) {
+        (Kind::Str, _) => Some(Scalar::Text(text)),
+        (Kind::Bool, "true") => Some(Scalar::Bool(true)),
+        (Kind::Bool, "false") => Some(Scalar::Bool(false)),
+        (Kind::Int, _) if !text.starts_with('+') && text.len() <= MAX_INT_TEXT => {
             text.parse().ok().map(Scalar::Int)
         }
-        (Kind::Bool, Scalar::Text("true")) => Some(Scalar::Bool(true)),
-        (Kind::Bool, Scalar::Text("false")) => Some(Scalar::Bool(false)),
-        (Kind::Str, text) => Some(text),
         _ => None,
     }
 }

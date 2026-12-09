@@ -56,7 +56,8 @@ engine.close()
 `submit` returns at once. The function it is given is called once, in the engine's thread, with the bytes of the
 response. They are empty if the request was incomplete, or if `close` gave up on it after 5 s.
 `close` can also be called from that function, and then does not wait.
-Create the engine after any fork, because its thread does not survive one.
+Create the engine after any fork, because its thread does not survive one. In a forked child, `submit` raises
+`RuntimeError` and `close` does nothing.
 
 ## Database
 

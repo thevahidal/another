@@ -1,6 +1,6 @@
 # Syntax for 0.5
 
-A proposal, partly approved. Nothing here is built yet. It replaces the handler syntax of 0.4 and needs Python 3.14.
+Steps 1 and 2 of the [plan](#steps) are built. It replaces the handler syntax of 0.4 and needs Python 3.14.
 
 ```python
 from dataclasses import dataclass
@@ -351,11 +351,16 @@ Values become expression trees, and rows have types.
     {"fetch": [{"local": 1, "mode": "many", "row": {"type": 1},
                 "sql": "select * from posts where author = $1 limit 10",
                 "args": [{"value": {"field": [{"local": 0}, 0]}, "type": "int"}], "at": "app.py:28"}]},
-    {"return": {"new": 2, "values": [{"local": 0}, {"local": 1}]}}]}]}
+    {"return": {"new": {"type": 2, "values": [{"local": 0}, {"local": 1}]}}}]}]}
 ```
 
 - Types and fields are referred to by number, because two modules can both have a `User`.
-- Statements: `fetch`, `let`, `if` with `else`, `return` and `abort`.
+- Statements: `fetch`, `let`, `if` with `condition`, `then` and `else`, `return` and `abort`. `{"return": null}` has no body.
+- An input without `default` is required.
+- Built in step 2: `input`, `lit`, `new`, `list`, `==`, `!=`, `not` and `is_none`, written like `{"==": [a, b]}`.
+- Until steps 4 and 6, 0.4 handlers use the same IR with `queries` on the route, the statement `respond`, and the values
+  `query` and `json`. `req.params["id"]` is a `str` path input. Their JSON is compact too, and `None` and `[]` are no
+  longer written as `{}`.
 - `fetch` is the only place where a handler waits. The compiler, not the engine, decides what is fetched together.
 - An argument's `type` is its Python type, for checks and for parameters that Postgres cannot infer.
 - `at` lets the engine's startup errors name the file and line.

@@ -3,23 +3,29 @@ import { Code, LinkButton } from '@astrojs/starlight/components';
 
 const { hero } = Astro.locals.starlightRoute.entry.data;
 
-const app = `from another import Another, HTTPException, Response
+const app = `from dataclasses import dataclass
+from another import Another, abort
 
 app = Another()
 
-@app.get("/menu/{drink}")
-def get_drink(req, drink: str, large: bool = False):
-    if drink != "latte":
-        raise HTTPException(404, "We only serve lattes")
+@dataclass
+class Drink:
+    name: str
+    price: int
+
+@app.get("/menu/{name}")
+def get_drink(name: str, large: bool = False) -> Drink:
+    if name != "latte":
+        abort(404, "We only serve lattes")
     if large:
-        return Response({"drink": drink, "price": 5})
-    return Response({"drink": drink, "price": 4})`;
+        return Drink(name, 5)
+    return Drink(name, 4)`;
 
 const session = `$ python -m another run main:app
 $ curl "localhost:8000/menu/latte?large=true"
-{"drink": "latte", "price": 5}
+{"name":"latte","price":5}
 $ curl "localhost:8000/menu/latte?large=very"
-{"error": "query.large: expected bool"}`;
+{"error":"query.large: expected bool"}`;
 ---
 
 <div class="hero">

@@ -24,13 +24,13 @@ import Stages from '../../components/Stages.astro';
 Only a small subset of Python compiles, and there is no slow path to fall back to. There is nothing wrong with this handler, but arithmetic is [planned for 0.5](/another/project/roadmap/):
 
 ```python title="main.py" {7}
-from another import Another, Response
+from another import Another
 
 app = Another()
 
 @app.get("/double")
-def double(req, n: int):
-    return Response({"result": n * 2})
+def double(n: int) -> int:
+    return n * 2
 ```
 
 So the server says so and stops before it opens a port:
@@ -50,6 +50,6 @@ These are medians of 5 runs against a plain ASGI app on a busy laptop, so read t
 
 ## It's early, and it says so.
 
-The way handlers are written will change in 0.5. Version 0.4 reads: routing, typed input and Postgres queries. There are no transactions, authentication, CORS or TLS yet. Check the [limits](/another/reference/limits/) before you depend on it and the [roadmap](/another/project/roadmap/) for what is planned.
+The way handlers query the database will still change in 0.5. What works today: routing, typed input and Postgres queries. There are no transactions, authentication, CORS or TLS yet. Check the [limits](/another/reference/limits/) before you depend on it and the [roadmap](/another/project/roadmap/) for what is planned.
 
 Already deploy with Uvicorn or Granian? The app [runs there too](/another/guides/asgi/), with the same compiled handlers.

@@ -8,7 +8,7 @@ use crate::json;
 
 type AnyError = Box<dyn Error + Sync + Send>;
 
-/// A path param, input, literal or database column.
+/// An input, literal or database column.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Scalar<'a> {
     Null,
@@ -18,14 +18,6 @@ pub enum Scalar<'a> {
 }
 
 impl Scalar<'_> {
-    /// Whether `data or {}` in Python would give `{}`.
-    pub fn is_falsy(&self) -> bool {
-        matches!(
-            self,
-            Scalar::Null | Scalar::Bool(false) | Scalar::Int(0) | Scalar::Text("")
-        )
-    }
-
     pub fn write_json(&self, output: &mut Vec<u8>) {
         match self {
             Scalar::Null => output.extend_from_slice(b"null"),
@@ -44,9 +36,10 @@ impl Scalar<'_> {
 }
 
 /// A scalar from the IR.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(untagged)]
 pub enum Literal {
+    Null,
     Bool(bool),
     Int(i64),
     Text(String),
@@ -55,6 +48,7 @@ pub enum Literal {
 impl Literal {
     pub fn scalar(&self) -> Scalar<'_> {
         match self {
+            Literal::Null => Scalar::Null,
             Literal::Bool(value) => Scalar::Bool(*value),
             Literal::Int(value) => Scalar::Int(*value),
             Literal::Text(value) => Scalar::Text(value),

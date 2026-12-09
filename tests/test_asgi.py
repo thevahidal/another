@@ -75,8 +75,15 @@ def test_request():
 
     assert (status, data) == (200, {"name": "a b?é\n", "page": 2})
     assert headers == {
-        b"content-type": b"application/json", b"x-version": b"2", b"content-length": b"%d" % len(json.dumps(data)),
+        b"content-type": b"application/json", b"x-version": b"2", b"content-length": b"%d" % len('{"name":"a b?é\\n","page":2}'.encode()),
     }
+
+
+def test_long_path_is_not_made_longer():
+    name = "a-._~:@!$&'()*+,;=" * 800
+
+    status, _, data = ask("GET", f"/hello/{name}")
+    assert (status, data["name"]) == (200, name)
 
 
 def test_chunked_body():

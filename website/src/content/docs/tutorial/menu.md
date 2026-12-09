@@ -8,13 +8,13 @@ In this tutorial you build a small café API that shows a menu and takes orders.
 Create `cafe.py`:
 
 ```python title="cafe.py"
-from another import Another, Response
+from another import Another
 
 app = Another()
 
 @app.get("/menu")
-def menu(req):
-    return Response({"drinks": ["espresso", "latte", "tea"]})
+def menu() -> list[str]:
+    return ["espresso", "latte", "tea"]
 ```
 
 Start it in the same directory:
@@ -27,15 +27,15 @@ It prints nothing when it starts. Ask for the menu from another terminal:
 
 ```console
 $ curl localhost:8000/menu
-{"drinks": ["espresso", "latte", "tea"]}
+["espresso","latte","tea"]
 $ curl localhost:8000/cake
-{"error": "Not Found"}
+{"error":"Not Found"}
 $ curl -X POST localhost:8000/menu
-{"error": "Method Not Allowed"}
+{"error":"Method Not Allowed"}
 ```
 
 - `@app.get("/menu")` connects the function to a method and a path. The function is called a handler.
-- A handler takes the request as its first argument, even when it doesn't use it.
-- `Response` turns its data into JSON. You get `404` and `405` without writing them.
+- The return type is required. What the handler returns is sent as JSON.
+- You get `404` and `405` without writing them.
 
 Next: [look up one drink](/another/tutorial/drink/).

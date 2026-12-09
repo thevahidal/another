@@ -1,5 +1,11 @@
+from typing import Protocol
+
 from . import asgi
 from .routing import Route
+
+
+class Decorator(Protocol):
+    def __call__[Handler](self, handler: Handler, /) -> Handler: ...
 
 
 class Another:
@@ -7,33 +13,33 @@ class Another:
         self.routes = []
         self.engine = None
 
-    def route(self, method: str, path: str):
-        def register(handler):
-            self.routes.append(Route(method, path, handler))
+    def route(self, method: str, path: str, status: int | None, headers: dict | None) -> Decorator:
+        def register[Handler](handler: Handler) -> Handler:
+            self.routes.append(Route(method, path, handler, status, headers))
             return handler
 
         return register
 
-    def get(self, path: str):
-        return self.route("GET", path)
+    def get(self, path: str, *, status: int | None = None, headers: dict | None = None) -> Decorator:
+        return self.route("GET", path, status, headers)
 
-    def post(self, path: str):
-        return self.route("POST", path)
+    def post(self, path: str, *, status: int | None = None, headers: dict | None = None) -> Decorator:
+        return self.route("POST", path, status, headers)
 
-    def put(self, path: str):
-        return self.route("PUT", path)
+    def put(self, path: str, *, status: int | None = None, headers: dict | None = None) -> Decorator:
+        return self.route("PUT", path, status, headers)
 
-    def patch(self, path: str):
-        return self.route("PATCH", path)
+    def patch(self, path: str, *, status: int | None = None, headers: dict | None = None) -> Decorator:
+        return self.route("PATCH", path, status, headers)
 
-    def delete(self, path: str):
-        return self.route("DELETE", path)
+    def delete(self, path: str, *, status: int | None = None, headers: dict | None = None) -> Decorator:
+        return self.route("DELETE", path, status, headers)
 
-    def options(self, path: str):
-        return self.route("OPTIONS", path)
+    def options(self, path: str, *, status: int | None = None, headers: dict | None = None) -> Decorator:
+        return self.route("OPTIONS", path, status, headers)
 
-    def head(self, path: str):
-        return self.route("HEAD", path)
+    def head(self, path: str, *, status: int | None = None, headers: dict | None = None) -> Decorator:
+        return self.route("HEAD", path, status, headers)
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] == "lifespan":

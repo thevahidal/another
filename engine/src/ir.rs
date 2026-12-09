@@ -1,27 +1,62 @@
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::scalar::{Kind, Literal};
+
+pub type Headers = Vec<(String, String)>;
 
 #[derive(Deserialize)]
 pub struct App {
     pub version: u32,
+    pub types: Vec<Dataclass>,
     pub routes: Vec<Route>,
+}
+
+#[derive(Deserialize)]
+pub struct Dataclass {
+    pub name: String,
+    pub fields: Vec<(String, Type)>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Type {
+    Optional(Box<Type>),
+    List(Box<Type>),
+    /// The index of a dataclass.
+    #[serde(rename = "type")]
+    Dataclass(usize),
+    #[serde(untagged)]
+    Scalar(Kind),
+}
+
+impl Type {
+    pub fn check(&self, dataclasses: &[Dataclass]) -> Result<(), String> {
+        match self {
+            Type::Scalar(_) => Ok(()),
+            Type::Optional(inner) | Type::List(inner) => inner.check(dataclasses),
+            Type::Dataclass(index) if *index < dataclasses.len() => Ok(()),
+            Type::Dataclass(index) => Err(format!("unknown type {index}")),
+        }
+    }
 }
 
 #[derive(Deserialize)]
 pub struct Route {
     pub method: String,
     pub path: String,
+    #[serde(default = "ok")]
+    pub status: u16,
+    #[serde(default)]
+    pub headers: Headers,
     pub inputs: Vec<Input>,
+    /// Only in 0.4 handlers.
+    #[serde(default)]
     pub queries: Vec<Query>,
     pub code: Vec<Statement>,
 }
 
-#[derive(Deserialize)]
-pub struct Query {
-    pub sql: String,
-    pub mode: Mode,
-    pub args: Vec<Operand>,
+fn ok() -> u16 {
+    200
 }
 
 #[derive(Deserialize)]
@@ -30,10 +65,15 @@ pub struct Input {
     pub source: Source,
     pub name: String,
     #[serde(rename = "type")]
-    pub kind: Kind,
-    pub nullable: bool,
-    pub required: bool,
+    pub kind: Type,
+    /// The input is required without one.
+    #[serde(default, deserialize_with = "some")]
     pub default: Option<Literal>,
+}
+
+/// Makes a `null` different from a missing key.
+fn some<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Literal>, D::Error> {
+    Literal::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -42,6 +82,13 @@ pub enum Source {
     Path,
     Query,
     Body,
+}
+
+#[derive(Deserialize)]
+pub struct Query {
+    pub sql: String,
+    pub mode: Mode,
+    pub args: Vec<Argument>,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
@@ -53,62 +100,53 @@ pub enum Mode {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Statement {
-    If {
-        #[serde(flatten)]
-        condition: Condition,
-        then: Vec<Statement>,
-    },
-    Return {
-        status: u16,
-        headers: Vec<(String, String)>,
-        body: Vec<Part>,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-pub enum Condition {
-    Compare {
-        left: Operand,
-        op: Operator,
-        right: Operand,
-    },
-    IsNone {
-        is_none: Nullable,
-        negate: bool,
-    },
-}
-
-#[derive(Clone, Copy, Deserialize, PartialEq)]
-pub enum Operator {
-    #[serde(rename = "==")]
-    Equal,
-    #[serde(rename = "!=")]
-    NotEqual,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Operand {
-    Param(String),
+pub enum Argument {
     Input(usize),
     Lit(Literal),
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Nullable {
-    Query(usize),
-    Input(usize),
+pub enum Statement {
+    If {
+        condition: Expression,
+        then: Vec<Statement>,
+        #[serde(default, rename = "else")]
+        otherwise: Vec<Statement>,
+    },
+    /// `None` is a response without a body.
+    Return(Option<Expression>),
+    Abort {
+        status: u16,
+        message: String,
+    },
+    /// Only in 0.4 handlers.
+    Respond {
+        status: u16,
+        headers: Headers,
+        body: Vec<Expression>,
+    },
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Part {
-    /// Already JSON.
-    Lit(String),
-    Param(String),
+#[serde(rename_all = "snake_case")]
+pub enum Expression {
     Input(usize),
+    Lit(Literal),
+    New {
+        #[serde(rename = "type")]
+        dataclass: usize,
+        values: Vec<Expression>,
+    },
+    List(Vec<Expression>),
+    #[serde(rename = "==")]
+    Equal(Box<[Expression; 2]>),
+    #[serde(rename = "!=")]
+    NotEqual(Box<[Expression; 2]>),
+    Not(Box<Expression>),
+    IsNone(Box<Expression>),
+    /// The result of a query. Only in 0.4 handlers.
     Query(usize),
+    /// Text that is already JSON. Only in 0.4 handlers.
+    Json(String),
 }

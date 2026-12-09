@@ -43,8 +43,15 @@ impl App {
     pub fn from_ir(json: &str) -> Result<Self, String> {
         let ir: ir::App =
             serde_json::from_str(json).map_err(|error| format!("invalid IR: {error}"))?;
-        if ir.version != 4 {
+        if ir.version != 5 {
             return Err(format!("unsupported IR version {}", ir.version));
+        }
+
+        for dataclass in &ir.types {
+            for (_, kind) in &dataclass.fields {
+                kind.check(&ir.types)
+                    .map_err(|error| format!("{}: {error}", dataclass.name))?;
+            }
         }
 
         let mut builder = Builder {
@@ -57,7 +64,7 @@ impl App {
         for route in ir.routes {
             let name = format!("{} {}", route.method, route.path);
             builder
-                .add(&name, route)
+                .add(&name, route, &ir.types)
                 .map_err(|error| format!("{name}: {error}"))?;
         }
         builder.finish()
@@ -81,7 +88,7 @@ struct Builder {
 }
 
 impl Builder {
-    fn add(&mut self, name: &str, route: ir::Route) -> Result<(), String> {
+    fn add(&mut self, name: &str, route: ir::Route, types: &[ir::Dataclass]) -> Result<(), String> {
         let method = Method::from_bytes(route.method.as_bytes());
         if method == Method::Other {
             return Err("unsupported method".to_string());
@@ -90,20 +97,19 @@ impl Builder {
         if route.inputs.len() > MAX_INPUTS {
             return Err(format!("more than {MAX_INPUTS} inputs"));
         }
+        self.compiler.add(&route, types)?;
         let inputs = route
             .inputs
             .into_iter()
             .map(|input| Input::new(input, &param_names))
             .collect::<Result<Vec<_>, _>>()?;
-        self.compiler
-            .add(&route.code, &param_names, inputs.len(), &route.queries)?;
 
         let first = self.queries.len();
         for query in route.queries {
             let args = query
                 .args
                 .into_iter()
-                .map(|operand| argument(operand, &param_names, &inputs));
+                .map(|argument| check_argument(argument, &inputs));
             self.queries.push(Query {
                 id: self.queries.len(),
                 route: name.to_string(),
@@ -144,22 +150,13 @@ impl Builder {
     }
 }
 
-fn argument(
-    operand: ir::Operand,
-    param_names: &[&str],
-    inputs: &[Input],
-) -> Result<Argument, String> {
-    match operand {
-        ir::Operand::Lit(literal) => Ok(Argument::Lit(literal)),
-        ir::Operand::Input(index) => inputs
+fn check_argument(argument: ir::Argument, inputs: &[Input]) -> Result<Argument, String> {
+    match argument {
+        ir::Argument::Lit(literal) => Ok(Argument::Lit(literal)),
+        ir::Argument::Input(index) => inputs
             .get(index)
             .map(|input| Argument::Input(index, input.kind))
             .ok_or_else(|| format!("unknown input {index}")),
-        ir::Operand::Param(name) => param_names
-            .iter()
-            .position(|known| *known == name)
-            .map(Argument::Param)
-            .ok_or_else(|| format!("unknown param {name:?}")),
     }
 }
 
@@ -167,37 +164,61 @@ fn argument(
 mod tests {
     use super::*;
     use crate::compiler::Results;
-    use crate::inputs::MAX_PARAMS;
+    use crate::inputs::{self, MAX_PARAMS};
     use crate::scalar::Scalar;
     use serde_json::{Value, json};
 
-    const NOT_FOUND: &str = "NotFound";
-    const NOT_ALLOWED: &str = "MethodNotAllowed";
-
     fn route(method: &str, path: &str, code: Value) -> Value {
-        json!({"method": method, "path": path, "inputs": [], "queries": [], "code": code})
+        json!({"method": method, "path": path, "inputs": [], "code": code})
     }
 
-    fn respond(body: Value) -> Value {
-        json!({"return": {"status": 200, "headers": [], "body": body}})
+    /// A route with `names` as path params and text inputs.
+    fn text_route(path: &str, names: &[&str], code: Value) -> Value {
+        let input = |name| json!({"in": "path", "name": name, "type": "str"});
+        let mut route = route("GET", path, code);
+        route["inputs"] = names.iter().map(input).collect();
+        route
     }
 
-    fn lit(text: &str) -> Value {
-        json!([respond(json!([{"lit": text}]))])
+    fn lit(value: impl Into<Value>) -> Value {
+        json!([{"return": {"lit": value.into()}}])
+    }
+
+    fn when(condition: Value, then: Value, otherwise: Value) -> Value {
+        json!({"if": {"condition": condition, "then": then, "else": otherwise}})
     }
 
     fn build(routes: Value) -> Result<App, String> {
-        App::from_ir(&json!({"version": 4, "routes": routes}).to_string())
+        let types = json!([
+            {"name": "Pair", "fields": [["a", "str"], ["\"b\"", {"optional": {"type": 1}}]]},
+            {"name": "Empty", "fields": []},
+        ]);
+        App::from_ir(&json!({"version": 5, "types": types, "routes": routes}).to_string())
     }
 
     fn run(app: &App, method: Method, path: &str, results: &Results) -> String {
         let Match::Route(index) = app.router.find(method, path) else {
             return format!("{:?}", app.router.find(method, path));
         };
+        let route = &app.routes[index];
+        let mut params = [""; _];
+        app.router.capture(index, path, &mut params);
+        let (mut scratch, mut text) = Default::default();
         let mut scalars = [Scalar::Null; _];
-        app.router.capture(index, path, &mut scalars);
+        let inputs = &route.inputs;
+        let read = inputs::read(
+            inputs,
+            &params,
+            b"",
+            None,
+            &mut scratch,
+            &mut text,
+            &mut scalars,
+        );
+        assert!(read.is_ok());
+
         let mut written = Vec::new();
-        let response = (app.routes[index].handler)(&scalars, results, &mut written);
+        let response = (route.handler)(&scalars, results, &mut written);
         let response = &app.responses[response as usize];
         let body = response.body.as_deref().unwrap_or(&written);
         String::from_utf8(body.to_vec()).unwrap()
@@ -210,63 +231,118 @@ mod tests {
     #[test]
     fn first_registered_route_wins() {
         let app = build(json!([
-            route("GET", "/{a}", json!([respond(json!([{"param": "a"}]))])),
-            route("GET", "/x", lit("1")),
-            route("POST", "/x", lit("2")),
-            route("GET", "/{b}", lit("3")),
+            text_route("/{a}", &["a"], json!([{"return": {"input": 0}}])),
+            route("GET", "/x", lit(1)),
+            route("POST", "/x", lit(2)),
+            route("GET", "/{b}", lit(3)),
         ]))
         .unwrap();
         assert_eq!(body(&app, Method::Get, "/x"), "\"x\"");
         assert_eq!(body(&app, Method::Post, "/x"), "2");
         assert_eq!(body(&app, Method::Get, "/y"), "\"y\"");
-        assert_eq!(body(&app, Method::Post, "/y"), NOT_ALLOWED);
+        assert_eq!(body(&app, Method::Post, "/y"), "MethodNotAllowed");
     }
 
     #[test]
     fn missing_routes() {
-        let app = build(json!([route("GET", "/x", lit("0"))])).unwrap();
-        assert_eq!(body(&app, Method::Get, "/nope"), NOT_FOUND);
-        assert_eq!(body(&app, Method::Head, "/x"), NOT_ALLOWED);
-        assert_eq!(body(&app, Method::Other, "/x"), NOT_ALLOWED);
+        let app = build(json!([route("GET", "/x", lit(0))])).unwrap();
+        assert_eq!(body(&app, Method::Get, "/nope"), "NotFound");
+        assert_eq!(body(&app, Method::Head, "/x"), "MethodNotAllowed");
+        assert_eq!(body(&app, Method::Other, "/x"), "MethodNotAllowed");
     }
 
     #[test]
-    fn runs_compiled_code() {
-        let (a, b) = (json!({"param": "a"}), json!({"param": "b"}));
-        let app = build(json!([route("GET", "/{a}/{b}", json!([
-            {"if": {"left": a, "op": "==", "right": b, "then": lit("same")}},
-            {"if": {"left": a, "op": "!=", "right": {"lit": "x"}, "then": [
-                {"if": {"left": {"lit": "\u{e9}"}, "op": "==", "right": b, "then": lit("nested")}},
-            ]}},
-            respond(json!([{"lit": "["}, b, {"lit": ", "}, a, {"lit": "]"}])),
+    fn runs_branches() {
+        let (a, b) = (json!({"input": 0}), json!({"input": 1}));
+        let app = build(json!([text_route("/{a}/{b}", &["a", "b"], json!([
+            when(json!({"==": [a, b]}), lit("same"), json!([])),
+            when(
+                json!({"not": {"!=": [a, {"lit": "x"}]}}),
+                json!([when(json!({"==": [{"lit": "\u{e9}"}, b]}), lit("nested"), json!([]))]),
+                json!([when(json!({"is_none": b}), lit("never"), json!([{"abort": {"status": 404, "message": "No"}}]))]),
+            ),
+            {"return": b},
         ]))]))
         .unwrap();
-        assert_eq!(body(&app, Method::Get, "/1/1"), "same");
-        assert_eq!(body(&app, Method::Get, "/1/\u{e9}"), "nested");
-        assert_eq!(body(&app, Method::Get, "/x/\u{e9}"), r#"["\u00e9", "x"]"#);
-        assert_eq!(body(&app, Method::Get, "/1/2"), r#"["2", "1"]"#);
+        assert_eq!(body(&app, Method::Get, "/1/1"), "\"same\"");
+        assert_eq!(body(&app, Method::Get, "/x/\u{e9}"), "\"nested\"");
+        assert_eq!(body(&app, Method::Get, "/x/2"), "\"2\"");
+        assert_eq!(body(&app, Method::Get, "/1/2"), r#"{"error":"No"}"#);
     }
 
     #[test]
-    fn compiled_code_receives_query_results() {
+    fn writes_nested_values() {
+        let empty = json!({"new": {"type": 1, "values": []}});
+        let pair = |a, b| json!({"new": {"type": 0, "values": [a, b]}});
+        let cases = [
+            (
+                pair(json!({"input": 0}), empty.clone()),
+                r#"{"a":"x","\"b\"":{}}"#,
+            ),
+            (
+                pair(
+                    pair(json!({"lit": 1}), json!({"lit": null})),
+                    json!({"input": 0}),
+                ),
+                r#"{"a":{"a":1,"\"b\"":null},"\"b\"":"x"}"#,
+            ),
+            (
+                pair(json!({"lit": "\u{e9}"}), json!({"lit": true})),
+                "{\"a\":\"\u{e9}\",\"\\\"b\\\"\":true}",
+            ),
+            (json!({"list": []}), "[]"),
+            (
+                json!({"list": [{"input": 0}, {"list": [{"lit": 1}]}, pair(json!({"lit": ""}), json!({"list": []}))]}),
+                r#"["x",[1],{"a":"","\"b\"":[]}]"#,
+            ),
+            (
+                json!({"list": [
+                    {"==": [{"input": 0}, {"lit": "x"}]},
+                    {"!=": [{"input": 0}, {"lit": "x"}]},
+                    {"not": {"is_none": {"input": 0}}},
+                    {"==": [{"not": {"lit": true}}, {"lit": false}]},
+                ]}),
+                "[true,false,true,true]",
+            ),
+            (json!({"is_none": {"lit": null}}), "true"),
+            (json!({"lit": null}), "null"),
+        ];
+        for (value, expected) in cases {
+            let app = build(json!([text_route(
+                "/{a}",
+                &["a"],
+                json!([{"return": value}])
+            )]))
+            .unwrap();
+            assert_eq!(body(&app, Method::Get, "/x"), expected);
+        }
+    }
+
+    #[test]
+    fn old_handlers_receive_query_results() {
         let query = |mode| json!({"sql": "", "mode": mode, "args": []});
+        let respond = |body| json!([{"respond": {"status": 200, "headers": [], "body": body}}]);
+        let is_none = |index: usize| json!({"is_none": {"query": index}});
         let mut route = route(
             "GET",
             "/",
             json!([
-                {"if": {"is_none": {"query": 0}, "negate": false, "then": lit("none")}},
-                {"if": {"is_none": {"query": 1}, "negate": true, "then": [respond(json!([{"query": 0}, {"query": 2}]))]}},
-                respond(json!([{"query": 2}])),
+                when(is_none(0), lit("none"), json!([])),
+                when(
+                    json!({"not": is_none(1)}),
+                    respond(json!([{"query": 0}, {"json": ";"}, {"query": 2}])),
+                    json!([])
+                ),
+                respond(json!([{"query": 2}]))[0],
             ]),
         );
         route["queries"] = json!([query("one"), query("one"), query("all")]);
         let app = build(json!([route])).unwrap();
 
         let cases = [
-            (["null", "{}", "[]"], "none"),
-            (["{}", "{}", "[]"], "{}[]"),
-            (["{}", "null", "[]"], "{}"),
-            (["{}", "null", "[{}]"], "[{}]"),
+            (["null", "{}", "[]"], "\"none\""),
+            (["{}", "{}", "[]"], "{};[]"),
+            (["{}", "null", "[]"], "[]"),
         ];
         for (texts, expected) in cases {
             let mut results = Results::default();
@@ -279,21 +355,23 @@ mod tests {
 
     #[test]
     fn rejects_bad_queries() {
-        let one = json!({"sql": "", "mode": "one", "args": []});
-        let all = json!({"sql": "", "mode": "all", "args": []});
-        let unknown = json!({"sql": "", "mode": "one", "args": [{"param": "x"}]});
-        let is_none =
-            json!([{"if": {"is_none": {"query": 0}, "negate": false, "then": []}}, lit("")[0]]);
+        let query = |args| json!({"sql": "", "mode": "one", "args": args});
         let cases = [
-            (json!([unknown]), lit(""), "unknown param"),
-            (json!([]), is_none.clone(), "unknown query"),
-            (json!([all]), is_none, "never None"),
             (
-                json!([one]),
-                json!([respond(json!([{"query": 1}]))]),
+                json!([query(json!([{"input": 0}]))]),
+                lit(0),
+                "unknown input",
+            ),
+            (
+                json!([query(json!([]))]),
+                json!([{"return": {"query": 1}}]),
                 "unknown query",
             ),
-            (json!(vec![one; 17]), lit(""), "more than 16 queries"),
+            (
+                json!(vec![query(json!([])); 17]),
+                lit(0),
+                "more than 16 queries",
+            ),
         ];
         for (queries, code, expected) in cases {
             let mut route = route("GET", "/", code);
@@ -304,34 +382,98 @@ mod tests {
     }
 
     #[test]
-    fn rejects_bad_ir() {
-        let param = |name| json!([respond(json!([{"param": name}]))]);
-        let no_return = json!([{"if": {"left": {"lit": ""}, "op": "==", "right": {"lit": ""}, "then": lit("")}}]);
-        let bad_op = json!([{"if": {"left": {"lit": ""}, "op": "<", "right": {"lit": ""}, "then": []}}, lit("")[0]]);
-        let no_content =
-            json!([{"return": {"status": 204, "headers": [], "body": [{"param": "b"}]}}]);
-        let many: String = (0..=MAX_PARAMS).map(|i| format!("/{{p{i}}}")).collect();
+    fn rejects_bad_inputs() {
         let cases = [
-            (route("GET", "/{a}", param("b")), "unknown param"),
-            (route("GET", "/{a}", no_content), "unknown param"),
-            (route("GET", "/", json!([])), "must end in a return"),
-            (route("GET", "/", no_return), "must end in a return"),
             (
-                route("GET", "/", json!([lit("")[0], lit("")[0]])),
-                "after a return",
+                json!({"in": "path", "name": "a", "type": "int"}),
+                "unknown path input",
             ),
-            (route("GET", "/", bad_op), "invalid IR"),
-            (route("BREW", "/", lit("")), "unsupported method"),
-            (route("GET", "x", lit("")), "must start with"),
-            (route("GET", "/{a}.json", lit("")), "whole segment"),
-            (route("GET", "/{a}/{a}", lit("")), "duplicate param"),
-            (route("GET", &many, lit("")), "more than 16 params"),
+            (
+                json!({"in": "query", "name": "a", "type": {"list": "int"}}),
+                "unsupported type",
+            ),
+            (
+                json!({"in": "query", "name": "a", "type": {"type": 0}}),
+                "unsupported type",
+            ),
+            (
+                json!({"in": "query", "name": "a", "type": "int", "default": null}),
+                "not a int",
+            ),
+            (
+                json!({"in": "query", "name": "a", "type": {"optional": "int"}, "default": "1"}),
+                "not a int",
+            ),
+            (
+                json!({"in": "query", "name": "a", "type": "float"}),
+                "invalid IR",
+            ),
+        ];
+        for (input, expected) in cases {
+            let mut route = route("GET", "/", lit(0));
+            route["inputs"] = json!([input]);
+            let error = build(json!([route])).err().unwrap();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn rejects_bad_ir() {
+        let equal = json!({"==": [{"lit": 1}, {"lit": 1}]});
+        let no_content =
+            json!({"method": "GET", "path": "/", "status": 204, "inputs": [], "code": lit(0)});
+        let many: String = (0..=MAX_PARAMS).map(|i| format!("/{{p{i}}}")).collect();
+        let code = |code| route("GET", "/", code);
+        let cases = [
+            (code(json!([{"return": {"input": 0}}])), "unknown input"),
+            (
+                code(json!([{"return": {"new": {"type": 2, "values": []}}}])),
+                "unknown type",
+            ),
+            (
+                code(json!([{"return": {"new": {"type": 1, "values": [{"lit": 1}]}}}])),
+                "wrong number of values for Empty",
+            ),
+            (
+                code(json!([{"return": {"==": [{"list": []}, {"lit": 1}]}}])),
+                "unsupported value",
+            ),
+            (
+                code(json!([{"abort": {"status": 200, "message": ""}}])),
+                "abort with status 200",
+            ),
+            (no_content, "cannot have a body"),
+            (code(json!([])), "every path must end"),
+            (
+                code(json!([when(equal.clone(), lit(1), json!([]))])),
+                "every path must end",
+            ),
+            (code(json!([lit(1)[0], lit(1)[0]])), "never runs"),
+            (
+                code(json!([when(equal, lit(1), lit(2)), lit(3)[0]])),
+                "never runs",
+            ),
+            (code(json!([{"nope": 1}])), "invalid IR"),
+            (route("BREW", "/", lit(0)), "unsupported method"),
+            (route("GET", "x", lit(0)), "must start with"),
+            (route("GET", "/{a}.json", lit(0)), "whole segment"),
+            (route("GET", "/{a}/{a}", lit(0)), "duplicate param"),
+            (route("GET", &many, lit(0)), "more than 16 params"),
         ];
         for (route, expected) in cases {
             let error = build(json!([route])).err().unwrap();
             assert!(error.contains(expected), "{error}");
         }
+        let bad_field = r#"{"version": 5, "types": [{"name": "A", "fields": [["b", {"list": {"type": 1}}]]}], "routes": []}"#;
+        let error = App::from_ir(bad_field).err().unwrap();
+        assert_eq!(error, "A: unknown type 1");
         assert!(App::from_ir("{").is_err());
-        assert!(App::from_ir(r#"{"version": 3, "routes": []}"#).is_err());
+
+        // `code` is the 4th level, and each list adds two.
+        let nested =
+            |depth| (0..depth).fold(json!({"lit": 1}), |value, _| json!({"list": [value]}));
+        assert!(build(json!([code(json!([{"return": nested(60)}]))])).is_ok());
+        assert!(build(json!([code(json!([{"return": nested(61)}]))])).is_err());
+        assert!(App::from_ir(r#"{"version": 4, "types": [], "routes": []}"#).is_err());
     }
 }

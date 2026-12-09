@@ -32,13 +32,13 @@ Both listen on port 8000. They handle HTTP, and the engine runs your handlers in
 ASGI middleware can wrap the app from outside. It runs as Python, for every request.
 
 ```python title="main.py"
-from another import Another, Response
+from another import Another
 
 api = Another()
 
 @api.get("/private")
-def private(req):
-    return Response({"message": "Welcome."})
+def private() -> str:
+    return "Welcome."
 
 async def app(scope, receive, send):
     if scope["type"] == "http" and (b"authorization", b"secret") not in map(tuple, scope["headers"]):
@@ -52,7 +52,7 @@ async def app(scope, receive, send):
 $ curl localhost:8000/private
 Unauthorized
 $ curl localhost:8000/private -H "authorization: secret"
-{"message": "Welcome."}
+"Welcome."
 ```
 
 `python -m another run` needs the `Another` app itself, so there it is `main:api`, without the middleware.

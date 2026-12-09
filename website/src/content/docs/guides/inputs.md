@@ -3,12 +3,12 @@ title: Typed inputs
 description: Read path parameters, query parameters and JSON bodies from a handler's signature.
 ---
 
-Arguments after the request are read from it and checked against their type hints.
+A handler's arguments are read from the request and checked against their type hints.
 
 ```python title="main.py"
 from dataclasses import dataclass
 
-from another import Another, Response
+from another import Another
 
 app = Another()
 
@@ -18,16 +18,22 @@ class NewPost:
     views: int = 0
     note: str | None = None
 
-@app.post("/users/{id}/posts")
-def create_post(req, id: int, body: NewPost, draft: bool = False):
-    return Response({"user": id, "title": body.title, "note": body.note, "draft": draft}, status=201)
+@dataclass
+class Created:
+    user: int
+    post: NewPost
+    draft: bool
+
+@app.post("/users/{id}/posts", status=201)
+def create_post(id: int, body: NewPost, draft: bool = False) -> Created:
+    return Created(id, body, draft)
 ```
 
 ```console
 $ curl "localhost:8000/users/7/posts?draft=true" -H "content-type: application/json" -d '{"title": "Hi"}'
-{"user": 7, "title": "Hi", "note": null, "draft": true}
+{"user":7,"post":{"title":"Hi","views":0,"note":null},"draft":true}
 $ curl "localhost:8000/users/7/posts" -H "content-type: application/json" -d '{"title": 5}'
-{"error": "body.title: expected str"}
+{"error":"body.title: expected str"}
 ```
 
 ## Where a value comes from
@@ -40,11 +46,11 @@ $ curl "localhost:8000/users/7/posts" -H "content-type: application/json" -d '{"
 
 - A path input has no default and can't be `None`.
 - A query input without a default is required. It can be `T | None` only if its default is `None`.
-- A handler has at most one body input, with any name and no default. Use its fields, like `body.title`. You can't use `body` itself.
+- A handler has at most one body input, with any name and no default. Use `body` as a whole, or its fields, like `body.title`.
 
 ## Types
 
-The types are `str`, `int` and `bool`. Lists and nested objects are [planned for 0.5](/another/project/roadmap/). Floats and custom validation are not supported.
+The types are `str`, `int` and `bool`. Lists and nested objects in the input are [planned for 0.5](/another/project/roadmap/). Floats and custom validation are not supported.
 
 | Type | In the path or query | In JSON |
 |---|---|---|
@@ -63,17 +69,13 @@ Input is checked before any query runs. The first problem is the response:
 
 | Problem | Response |
 |---|---|
-| Malformed JSON | `400` `{"error": "Invalid JSON body"}` |
-| JSON that is not an object | `422` `{"error": "body: expected object"}` |
-| A missing value | `422` `{"error": "query.page: required"}` |
-| A wrong type, or a number that doesn't fit | `422` `{"error": "path.id: expected int"}` |
+| Malformed JSON | `400` `{"error":"Invalid JSON body"}` |
+| JSON that is not an object | `422` `{"error":"body: expected object"}` |
+| A missing value | `422` `{"error":"query.page: required"}` |
+| A wrong type, or a number that doesn't fit | `422` `{"error":"path.id: expected int"}` |
 
 JSON syntax is checked first, then the path, the query and the body.
 
 :::caution[Send the content type]
 A body without `content-type: application/json` counts as `{}`, so required fields are reported as missing. `curl -d` sends a form content type unless you set the header.
 :::
-
-## Path parameters as text
-
-`req.params["name"]` is a path parameter without a check. It is always text, so `/users/42` gives `"42"`.
