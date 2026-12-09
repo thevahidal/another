@@ -21,6 +21,7 @@ jobs:
           workspaces: engine
       # cargo test links against libpython.
       - run: |
+          uv python install 3.14
           python=$(uv python find --system 3.14)
           echo "PYO3_PYTHON=$python" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$("$python" -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')" >> "$GITHUB_ENV"
