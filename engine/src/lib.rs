@@ -26,6 +26,14 @@ use pyo3::exceptions::{PyKeyboardInterrupt, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use tokio::sync::Notify;
 
+/// The problem with a `Pattern`, in the syntax the engine uses, or `None` if it is fine.
+#[pyfunction]
+fn check_pattern(pattern: &str) -> Option<String> {
+    regex::Regex::new(pattern)
+        .err()
+        .map(|error| error.to_string())
+}
+
 #[pyfunction]
 #[pyo3(signature = (ir, host, port, workers = 0))]
 fn serve(py: Python<'_>, ir: &str, host: &str, port: u16, workers: usize) -> PyResult<()> {
@@ -91,5 +99,6 @@ fn with_signals(py: Python<'_>, wait: impl FnOnce() -> PyResult<()>) -> PyResult
 #[pymodule]
 fn another_engine(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<inprocess::Engine>()?;
+    module.add_function(wrap_pyfunction!(check_pattern, module)?)?;
     module.add_function(wrap_pyfunction!(serve, module)?)
 }

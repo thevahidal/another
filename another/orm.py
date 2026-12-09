@@ -120,7 +120,9 @@ class OrmCompiler:
                 marker = bind(value.ir, int)
                 limit, offset = (marker, offset) if name == "limit" else (limit, marker)
         if terminal == "first":
-            limit = limit or "1"
+            if limit:
+                raise self.error(call, "`first` is one row already, so `limit` has no use: write `all()` for several")
+            limit = "1"
         sql = f"select {columns} from {table}{sql_where}"
         sql += f" order by {', '.join(order)}" if order else ""
         sql += f" limit {limit}" if limit else ""
@@ -151,7 +153,9 @@ class OrmCompiler:
         return by_name[name]
 
     def same_type(self, node, field, value) -> None:
-        if base(without_none(value.type)) != base(without_none(field.type)):
+        kind = base(without_none(value.type))
+        # Postgres compares a float column with an int.
+        if kind != base(without_none(field.type)) and not (kind is int and without_none(field.type) is float):
             raise self.error(node, f"column {field.name!r} is {type_name(field.type)}, but this is {type_name(value.type)}")
 
     def order_sql(self, model, by_name: dict, node) -> str:
@@ -166,14 +170,17 @@ class OrmCompiler:
 
     def condition_sql(self, model, by_name: dict, node, args: list, skip_none: bool) -> str:
         """Turns a condition on columns into SQL. A comparison with a None input is left out if `skip_none`."""
-        def again(inner) -> str:
-            return self.condition_sql(model, by_name, inner, args, skip_none)
+        def again(inner, skip: bool) -> str:
+            return self.condition_sql(model, by_name, inner, args, skip)
 
         match node:
-            case ast.BoolOp(op=op, values=values):
-                return "(" + (" and " if isinstance(op, ast.And) else " or ").join(again(value) for value in values) + ")"
+            # Left out under `and` only: under `or` or `not` it would change what the rest means.
+            case ast.BoolOp(op=ast.And(), values=values):
+                return "(" + " and ".join(again(value, skip_none) for value in values) + ")"
+            case ast.BoolOp(op=ast.Or(), values=values):
+                return "(" + " or ".join(again(value, False) for value in values) + ")"
             case ast.UnaryOp(op=ast.Not(), operand=operand):
-                return f"not {again(operand)}"
+                return f"not {again(operand, False)}"
             case ast.Compare(ops=[_, _, *_]):
                 raise self.error(node, "compare once, like `User.age >= 18`: join two with `and`")
             case ast.Compare(left=left, ops=[op], comparators=[right]):
@@ -208,7 +215,7 @@ class OrmCompiler:
         entry = {"value": value.ir, "type": self.types.type(value.type)}
         if is_optional(value.type):
             if not (skip_none and "input" in value.ir):
-                raise self.error(node, f"`{ast.unparse(right)}` can be None here: only an optional input of a read is skipped when None")
+                raise self.error(node, f"`{ast.unparse(right)}` can be None here: only an optional input directly in a read's `filter`, or joined by `and`, is skipped when None")
             args += [entry, entry]
             return f"(${len(args) - 1} is null or {column} {sql_op} ${len(args)})"
         args.append(entry)

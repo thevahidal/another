@@ -1,7 +1,6 @@
 import dataclasses
 import inspect
 import math
-import re
 import typing
 from dataclasses import MISSING, dataclass
 from datetime import date, datetime
@@ -9,6 +8,8 @@ from decimal import Decimal
 from functools import lru_cache
 from types import NoneType, UnionType
 from uuid import UUID
+
+import another_engine
 
 from .validate import Email, Length, Pattern, Range
 
@@ -36,11 +37,14 @@ class Field:
 
 def unwrap(hint) -> tuple:
     """Returns the type inside `Annotated[...]`, also inside `... | None`, and its markers."""
-    if typing.get_origin(hint) is typing.Annotated:
-        return hint.__origin__, hint.__metadata__
-    if is_optional(hint) and typing.get_origin(inner := without_none(hint)) is typing.Annotated:
-        return inner.__origin__ | None, inner.__metadata__
-    return hint, ()
+    marks = ()
+    while True:
+        if typing.get_origin(hint) is typing.Annotated:
+            hint, marks = hint.__origin__, marks + hint.__metadata__
+        elif is_optional(hint) and typing.get_origin(inner := without_none(hint)) is typing.Annotated:
+            hint, marks = inner.__origin__ | None, marks + inner.__metadata__
+        else:
+            return hint, marks
 
 
 def build_check(name: str, hint, marks: tuple) -> dict | None:
@@ -83,10 +87,8 @@ def build_check(name: str, hint, marks: tuple) -> dict | None:
                     put(mark, key, bound)
         elif isinstance(mark, Pattern):
             require(mark, base is str)
-            try:
-                re.compile(mark.regex)
-            except re.error as e:
-                raise SignatureError(f"the Pattern of {name!r} is not a regular expression: {e}") from None
+            if problem := another_engine.check_pattern(mark.regex):
+                raise SignatureError(f"the Pattern of {name!r} is not a regular expression for the engine: {problem}")
             put(mark, "pattern", mark.regex)
     return check or None
 

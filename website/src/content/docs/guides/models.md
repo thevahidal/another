@@ -59,8 +59,9 @@ Before the last call you may chain `filter(...)`, `order_by(...)`, `limit(n)` an
 
 A condition compares a column with a value, or a column alone if it is a `bool`: `User.age >= 18`, `User.bio is None`, `User.active`. Join them with `and`, `or` and `not`, and put the column on either side. A value is an input, a name assigned before, a constant or a field, such as `user.id`, and is always sent beside the SQL, never as text in it.
 
-- **An optional input that is `None` leaves its condition out**, in `all`, `first` and `count`. So `User.filter(User.age >= min_age)` with `min_age: int | None = None` is every user when there is no `min_age`.
+- **An optional input that is `None` leaves its condition out**, in `all`, `first` and `count`, when the condition is in `filter` directly or joined by `and`. Under `or` or `not` it is an error, because leaving it out would change what the rest means. So `User.filter(User.age >= min_age)` with `min_age: int | None = None` is every user when there is no `min_age`.
 - An optional value that is not an input, or any optional value in `update` and `delete`, is an error: a missing value must not widen a write.
+- `first` is one row, so it takes no `limit`. A `float` column compares with an `int`.
 - `update` and `delete` need a `filter`, or the server refuses to start.
 - `in` is not supported yet. The engine cannot send a list as a value.
 
