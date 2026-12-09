@@ -3,22 +3,23 @@ import { Code, LinkButton } from '@astrojs/starlight/components';
 
 const { hero } = Astro.locals.starlightRoute.entry.data;
 
-const app = `from another import Another, HTTPException, Response, db
+const app = `from another import Another, HTTPException, Response
 
 app = Another()
 
-@app.get("/authors/{id}")
-def get_author(req, id: int):
-    author = db.one("SELECT name, bio FROM authors WHERE id = $1", id)
-    if author is None:
-        raise HTTPException(404, "Author not found")
-    return Response(author)`;
+@app.get("/menu/{drink}")
+def get_drink(req, drink: str, large: bool = False):
+    if drink != "latte":
+        raise HTTPException(404, "We only serve lattes")
+    if large:
+        return Response({"drink": drink, "price": 5})
+    return Response({"drink": drink, "price": 4})`;
 
 const session = `$ python -m another run main:app
-$ curl localhost:8000/authors/1
-{"name": "Ada", "bio": "Writes about engines."}
-$ curl localhost:8000/authors/ada
-{"error": "path.id: expected int"}`;
+$ curl "localhost:8000/menu/latte?large=true"
+{"drink": "latte", "price": 5}
+$ curl "localhost:8000/menu/latte?large=very"
+{"error": "query.large: expected bool"}`;
 ---
 
 <div class="hero">
