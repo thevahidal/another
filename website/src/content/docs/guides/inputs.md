@@ -63,7 +63,7 @@ If a query parameter is repeated, the last one wins. Unknown JSON fields are ign
 
 ## Nested data
 
-Fields of the body can also be dataclasses, lists, and `None` of these, nested as deep as you like:
+Fields of the body can also be dataclasses, lists, and `None` of these, nested up to 32 levels:
 
 ```python
 @dataclass
@@ -86,7 +86,7 @@ $ curl localhost:8000/orders -H "content-type: application/json" -d '{"customer"
 {"error":"body.lines[1].product: expected int"}
 ```
 
-A list has at most 10,000 items. A dataclass that contains itself is refused, and lists in the path or query are not supported. To save each item, see [`execute` over a list](/another/connectors/postgres/#writes).
+Each list and each dataclass inside the body is a level; `| None` is not. A deeper type, or a dataclass that contains itself, is refused at startup. A list has at most 10,000 items, and the whole body at most 1 MiB, whichever comes first. Lists in the path or query are not supported. To save each item, see [`execute` over a list](/another/connectors/postgres/#writes).
 
 The body class must be a plain dataclass. `__post_init__`, a custom `__init__` and `default_factory` are refused, because the engine would not run them.
 

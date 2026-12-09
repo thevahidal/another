@@ -8,7 +8,7 @@ No one has to use this, but it should be significant. The goal is to contain wha
 | Version | Status | Contents |
 |---|---|---|
 | 0.4 Read | **Built** | Routing, typed input, Postgres reads, releases |
-| 0.5 Write | **In progress** | Typed handlers and queries checked at startup, comparisons and arithmetic, writes in transactions. nested and list input. Still to come: more column types |
+| 0.5 Write | **In progress** | Typed handlers and queries checked at startup, comparisons and arithmetic, writes in transactions, nested and list input. Still to come: more column types |
 | 0.6 Protect | Planned | Auth, rate limits, CORS, timeouts |
 | 0.7 Operate | Planned | Logs, metrics, health checks, `another describe` and `another check` |
 | 1.0 Connect | Planned | Outbound HTTP, background jobs, a plugin interface in native Rust |

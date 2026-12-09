@@ -527,3 +527,37 @@ def test_keyword_only_fields_keep_their_order():
 
     response = TestClient(app).post("/", json_body={"title": "b", "tag": "a", "id": 1})
     assert response.body == b'{"id":1,"tag":"a","title":"b"}'
+
+
+@pytest.mark.parametrize("levels, allowed", [(32, True), (33, False)])
+def test_nesting_limit(levels, allowed):
+    hint = str | None
+    for _ in range(levels):
+        hint = list[hint] | None
+
+    @dataclass
+    class Deep:
+        items: hint
+
+    def handler(body: Deep) -> None:
+        return
+
+    if allowed:
+        compile_one(handler)
+    else:
+        with pytest.raises(CompileError, match="nested more than 32 levels deep") as caught:
+            compile_one(handler)
+        assert caught.value.file == __file__
+
+
+def test_body_size_comes_before_item_count():
+    def handler(order: Order) -> int:
+        return len(order.lines)
+
+    client = TestClient(app_with(handler))
+    line = {"product": 1, "note": "x" * 100}
+    assert len(json.dumps(line)) > 110
+    assert client.post("/orders", json_body={"customer": "a", "lines": [line] * 10_000}).status_code == 413
+    assert client.post("/orders", json_body={"customer": "a", "lines": [{"product": 1}] * 10_001}).json() == {
+        "error": "body.lines: at most 10000 items",
+    }
