@@ -5,7 +5,7 @@ import socket
 import subprocess
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
 from urllib.parse import quote
@@ -449,6 +449,33 @@ def test_killed_connection_that_closes_late_is_not_reused(database, start):
         database.sql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE '%pg_sleep(1.8)%' AND pid <> pg_backend_pid()")
         assert client.receive()[0] == 500
         assert client.request(get("/one/1"))[0] == 200
+
+
+def test_in_process_engine(database, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", database.url)
+    monkeypatch.setenv("DATABASE_POOL", "2")
+
+    def submit(path):
+        future = Future()
+        future.set_running_or_notify_cancel()
+        engine.submit(get(path), future.set_result)
+        return future
+
+    engine = another_engine.Engine(json.dumps(IR))
+    try:
+        start = time.monotonic()
+        responses = [future.result(5) for future in [submit("/sleep"), submit("/sleep")]]
+        assert 0.5 <= time.monotonic() - start < 0.9
+        assert all(response.endswith(b'{"x": 1}') for response in responses)
+
+        running, abandoned = submit("/sleep"), submit("/sleep-long-twice")
+        time.sleep(0.1)
+        start = time.monotonic()
+    finally:
+        engine.close()
+    assert time.monotonic() - start < 6
+    assert running.result(0).endswith(b'{"x": 1}')
+    assert abandoned.result(0) == b""
 
 
 def test_typed_arguments(engine):

@@ -5,6 +5,7 @@ mod connection;
 mod database;
 mod frame;
 mod http;
+mod inprocess;
 mod inputs;
 mod ir;
 mod json;
@@ -70,5 +71,6 @@ fn with_signals(
 
 #[pymodule]
 fn another_engine(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<inprocess::Engine>()?;
     module.add_function(wrap_pyfunction!(serve, module)?)
 }

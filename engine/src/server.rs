@@ -8,7 +8,7 @@ use tokio::net::{TcpListener, UnixStream};
 use tokio::time::sleep;
 
 use crate::app::App;
-use crate::worker::{Worker, local_runtime};
+use crate::worker::{Job, Worker, local_runtime};
 
 const SIGINT: u8 = 2;
 const SIGTERM: u8 = 15;
@@ -59,7 +59,7 @@ async fn accept(
                 .iter()
                 .min_by_key(|worker| worker.open())
                 .expect("there is at least one worker")
-                .hand_over(stream),
+                .hand_over(Job::Client(stream)),
             // Usually out of file descriptors, so wait for some to close.
             Err(_) => sleep(Duration::from_millis(10)).await,
         }

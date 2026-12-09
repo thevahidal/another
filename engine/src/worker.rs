@@ -16,12 +16,18 @@ use crate::app::App;
 use crate::clock::Clock;
 use crate::connection;
 use crate::database::Pool;
+use crate::inprocess;
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
+pub enum Job {
+    Client(TcpStream),
+    Request(inprocess::Request),
+}
+
 /// A thread that serves its own clients, with its own database connections.
 pub struct Worker {
-    sender: UnboundedSender<TcpStream>,
+    sender: UnboundedSender<Job>,
     open: Arc<AtomicUsize>,
     thread: JoinHandle<()>,
 }
@@ -48,9 +54,9 @@ impl Worker {
         self.open.load(Relaxed)
     }
 
-    pub fn hand_over(&self, stream: TcpStream) {
+    pub fn hand_over(&self, job: Job) {
         self.open.fetch_add(1, Relaxed);
-        let _ = self.sender.send(stream);
+        let _ = self.sender.send(job);
     }
 
     /// Lets the worker finish its open requests. The thread ends when it has.
@@ -65,14 +71,19 @@ pub fn local_runtime() -> io::Result<LocalRuntime> {
         .build_local(LocalOptions::default())
 }
 
-async fn work(mut receiver: UnboundedReceiver<TcpStream>, app: Arc<App>, open: Arc<AtomicUsize>) {
+async fn work(mut receiver: UnboundedReceiver<Job>, app: Arc<App>, open: Arc<AtomicUsize>) {
     let context = Rc::new(Context::new(app));
-    while let Some(stream) = receiver.recv().await {
+    while let Some(job) = receiver.recv().await {
         let context = context.clone();
         let open = open.clone();
         tokio::task::spawn_local(async move {
-            if let Ok(stream) = prepare(stream) {
-                connection::serve(stream, &context).await;
+            match job {
+                Job::Client(stream) => {
+                    if let Ok(stream) = prepare(stream) {
+                        connection::serve(stream, &context).await;
+                    }
+                }
+                Job::Request(request) => request.run(&context).await,
             }
             open.fetch_sub(1, Relaxed);
         });
