@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from .types import NO_DEFAULT, Field, SignatureError, check_type, fields_of, is_optional, is_scalar, without_none
 
 MAX_INPUTS = 32
+MAX_DEPTH = 32  # Same as MAX_DEPTH in engine/src/inputs.rs.
 
 
 @dataclass(kw_only=True)
@@ -14,6 +15,8 @@ class Input(Field):
     def __post_init__(self) -> None:
         if self.source == "body":
             check_type(self.type)
+            if depth(self.type) > MAX_DEPTH:
+                raise SignatureError(f"body input {self.name!r} is nested more than {MAX_DEPTH} levels deep")
         elif not is_scalar(without_none(self.type)):
             raise SignatureError(f"{self.source} input {self.name!r} must be one value, like a str, int or date, not a list or dataclass")
         else:
@@ -52,6 +55,16 @@ class Inputs:
             if is_optional(hint) and item.default is not None:
                 raise SignatureError(f"query input {name!r} can only be None if its default is None")
             self.items.append(item)
+
+
+def depth(hint) -> int:
+    """Each list and each step into a dataclass is a level. `| None` is not."""
+    hint = without_none(hint)
+    if typing.get_origin(hint) is list:
+        return 1 + depth(*typing.get_args(hint))
+    if dataclasses.is_dataclass(hint):
+        return 1 + max(depth(field.type) for field in fields_of(hint))
+    return 0
 
 
 def read_hint(handler, parameter):

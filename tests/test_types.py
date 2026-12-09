@@ -38,16 +38,16 @@ def test_type_names():
     ir = compile_one(handler)
     assert ir["types"] == [{"name": "Item", "fields": [
         ["id", "uuid"], ["price", "decimal"], ["weight", "float"], ["made", "date"], ["sold", {"optional": "datetime"}],
-        ["status", {"literal": ["draft", "published"]}, "draft"], ["tags", {"optional": {"list": "str"}}, None],
+        ["status", {"choice": ["draft", "published"]}, "draft"], ["tags", {"optional": {"list": "str"}}, None],
     ]}]
     [route] = ir["routes"]
     assert route["inputs"] == [
         {"in": "path", "name": "id", "type": "uuid"},
         {"in": "query", "name": "since", "type": "date"},
-        {"in": "query", "name": "status", "type": {"literal": ["draft", "published"]}, "default": "published"},
+        {"in": "query", "name": "status", "type": {"choice": ["draft", "published"]}, "default": "published"},
     ]
     assert [arg["type"] for arg in route["code"][0]["fetch"][0]["args"]] == [
-        "uuid", "date", {"literal": ["draft", "published"]},
+        "uuid", "date", {"choice": ["draft", "published"]},
     ]
 
 

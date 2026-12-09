@@ -48,7 +48,7 @@ class Types:
         if get_origin(hint) is list:
             return {"list": self.type(*get_args(hint))}
         if is_literal(hint):
-            return {"literal": list(get_args(hint))}
+            return {"choice": list(get_args(hint))}
         if hint in SCALARS:
             return NAMES.get(hint, hint.__name__)
         return {"type": self.number(hint)}
