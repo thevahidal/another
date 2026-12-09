@@ -96,6 +96,9 @@ enum Source {
     Path(usize),
     Query,
     Body,
+    Header,
+    Cookie,
+    Bearer,
 }
 
 impl Input {
@@ -107,6 +110,9 @@ impl Input {
         let source = match input.source {
             ir::Source::Query => Source::Query,
             ir::Source::Body => Source::Body,
+            ir::Source::Header => Source::Header,
+            ir::Source::Cookie => Source::Cookie,
+            ir::Source::Bearer => Source::Bearer,
             ir::Source::Path => param_names
                 .iter()
                 .position(|name| *name == input.name)
@@ -165,6 +171,10 @@ impl Input {
         self.source == Source::Body
     }
 
+    pub fn reads_headers(&self) -> bool {
+        matches!(self.source, Source::Header | Source::Cookie | Source::Bearer)
+    }
+
     fn error(&self, problem: &str) -> Response {
         self.error_at(&format!(": {problem}"))
     }
@@ -175,6 +185,8 @@ impl Input {
             Source::Path(_) => "path",
             Source::Query => "query",
             Source::Body => "body",
+            Source::Header | Source::Bearer => "header",
+            Source::Cookie => "cookie",
         };
         Response::error_message(422, &format!("{source}.{}{problem}", self.name))
     }
@@ -202,6 +214,7 @@ pub fn read<'a>(
     inputs: &'a [Input],
     params: &Params<'a>,
     query: &[u8],
+    headers: &[u8],
     body: Option<&[u8]>,
     scratch: &mut Vec<u8>,
     text: &'a mut String,
@@ -223,6 +236,7 @@ pub fn read<'a>(
             .ok_or_else(|| Response::error_message(400, "Invalid JSON body"))?;
     }
     read_query(inputs, query, scratch, text, &mut found);
+    read_headers(inputs, headers, text, &mut found);
 
     let text: &'a str = text;
     for ((input, found), value) in inputs.iter().zip(found).zip(scalars) {
@@ -231,12 +245,17 @@ pub fn read<'a>(
         }
         let scalar = match (input.source, found) {
             (Source::Path(index), _) => input.kind.parse(params[index]),
+            (Source::Bearer, Found::Nothing) => {
+                return Err(Response::error_message(401, "Bearer token required"));
+            }
             (_, Found::Nothing) => {
                 let default = input.default.as_ref();
                 let default = default.ok_or_else(|| input.error("required"))?;
                 Some(default.scalar())
             }
-            (Source::Query, Found::Text(range)) => input.kind.parse(&text[range]),
+            (Source::Query | Source::Header | Source::Cookie, Found::Text(range)) => {
+                input.kind.parse(&text[range])
+            }
             (_, Found::Text(range)) => Some(Data::Text(&text[range])),
             (_, Found::Null) => Some(Data::Null),
             (_, Found::Bool(value)) => Some(Data::Bool(value)),
@@ -288,6 +307,57 @@ fn read_query(
             found[index] = Found::Text(start..text.len());
         }
     }
+}
+
+/// Reads header and cookie inputs. The first header with a name wins.
+fn read_headers(inputs: &[Input], headers: &[u8], text: &mut String, found: &mut [Found]) {
+    if !inputs.iter().any(Input::reads_headers) {
+        return;
+    }
+    for line in headers.split(|&byte| byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let Some(colon) = memchr::memchr(b':', line) else {
+            continue;
+        };
+        let (name, value) = (&line[..colon], line[colon + 1..].trim_ascii());
+        for (index, input) in inputs.iter().enumerate() {
+            let value = match input.source {
+                Source::Header if name.eq_ignore_ascii_case(input.name.as_bytes()) => Some(value),
+                Source::Bearer if name.eq_ignore_ascii_case(b"authorization") => bearer(value),
+                Source::Cookie if name.eq_ignore_ascii_case(b"cookie") => {
+                    cookie(value, input.name.as_bytes())
+                }
+                _ => None,
+            };
+            if let Some(value) = value
+                && found[index] == Found::Nothing
+            {
+                found[index] = match std::str::from_utf8(value) {
+                    Ok(value) => {
+                        let start = text.len();
+                        text.push_str(value);
+                        Found::Text(start..text.len())
+                    }
+                    Err(_) => Found::Other,
+                };
+            }
+        }
+    }
+}
+
+fn bearer(value: &[u8]) -> Option<&[u8]> {
+    let (scheme, token) = value.split_at_checked(7)?;
+    let token = token.trim_ascii();
+    (scheme.eq_ignore_ascii_case(b"bearer ") && !token.is_empty()).then_some(token)
+}
+
+/// The value of one cookie in a `cookie` header, without its quotes.
+fn cookie<'a>(header: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    header.split(|&byte| byte == b';').find_map(|pair| {
+        let pair = pair.trim_ascii();
+        let value = pair.strip_prefix(name)?.strip_prefix(b"=")?;
+        Some(value.strip_prefix(b"\"").and_then(|value| value.strip_suffix(b"\"")).unwrap_or(value))
+    })
 }
 
 /// Returns whether the body is an object, or `None` when it is not valid JSON.

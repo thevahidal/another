@@ -57,7 +57,7 @@ class Types:
         return Value({"new": {"type": self.number(cls), "values": values}}, cls)
 
     def input(self, item) -> dict:
-        ir = {"in": item.source, "name": item.name, "type": self.type(item.type)}
+        ir = {"in": item.source, "name": item.wire or item.name, "type": self.type(item.type)}
         return ir if item.default is NO_DEFAULT else {**ir, "default": item.default}
 
 

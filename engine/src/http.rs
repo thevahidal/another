@@ -47,6 +47,8 @@ pub struct Request<'a> {
     /// Still percent-encoded, like the query string.
     pub path: &'a [u8],
     pub query: &'a [u8],
+    /// The header lines, each with its line break.
+    pub headers: &'a [u8],
     pub head_len: usize,
     pub body_len: usize,
     /// Whether the last `content-type` contains `application/json`.
@@ -74,6 +76,7 @@ fn parse_head(input: &[u8]) -> Result<Option<Request<'_>>, u16> {
         return Ok(None);
     };
     let (method, (path, query), http10) = parse_request_line(line)?;
+    let headers_start = input.len() - rest.len();
 
     let mut hosts = 0;
     let mut body_len = None;
@@ -125,6 +128,7 @@ fn parse_head(input: &[u8]) -> Result<Option<Request<'_>>, u16> {
         method,
         path,
         query,
+        headers: &input[headers_start..input.len() - rest.len()],
         head_len: input.len() - rest.len(),
         body_len: body_len.unwrap_or(0),
         is_json,
@@ -298,6 +302,7 @@ mod tests {
             method: Method::Post,
             path: b"/users/1",
             query: b"x=/y",
+            headers: b"Host: a\r\ncontent-LENGTH: 12\r\n\r\n",
             head_len: input.len() - 4,
             body_len: 12,
             is_json: false,

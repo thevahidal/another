@@ -125,6 +125,10 @@ pub enum Source {
     Path,
     Query,
     Body,
+    Header,
+    Cookie,
+    /// The token of an `authorization: Bearer ...` header.
+    Bearer,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]

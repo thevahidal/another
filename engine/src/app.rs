@@ -36,6 +36,7 @@ pub struct Route {
     /// Its queries are one transaction that can write.
     pub writes: bool,
     pub reads_body: bool,
+    pub reads_headers: bool,
 }
 
 impl App {
@@ -199,6 +200,7 @@ impl Builder {
                 name: parts.name,
                 handler,
                 reads_body: parts.inputs.iter().any(Input::reads_body),
+            reads_headers: parts.inputs.iter().any(Input::reads_headers),
                 inputs: parts.inputs,
                 locals: parts.locals,
                 queries: parts.queries,
@@ -268,6 +270,7 @@ mod tests {
         let read = inputs::read(
             inputs,
             &params,
+            b"",
             b"",
             None,
             &mut scratch,
