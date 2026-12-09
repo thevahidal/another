@@ -65,6 +65,7 @@ impl Frame {
             json,
             &mut self.scratch,
             &mut self.text,
+            &self.arena,
             &mut scalars,
         )?;
         let mut session = Session {
