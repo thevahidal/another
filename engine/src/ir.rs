@@ -138,6 +138,7 @@ pub enum Expression {
         dataclass: usize,
         values: Vec<Expression>,
     },
+    List(Vec<Expression>),
     #[serde(rename = "==")]
     Equal(Box<[Expression; 2]>),
     #[serde(rename = "!=")]

@@ -290,6 +290,11 @@ mod tests {
                 pair(json!({"lit": "\u{e9}"}), json!({"lit": true})),
                 "{\"a\":\"\u{e9}\",\"\\\"b\\\"\":true}",
             ),
+            (json!({"list": []}), "[]"),
+            (
+                json!({"list": [{"input": 0}, {"list": [{"lit": 1}]}, pair(json!({"lit": ""}), json!({"list": []}))]}),
+                r#"["x",[1],{"a":"","\"b\"":[]}]"#,
+            ),
             (json!({"lit": null}), "null"),
         ];
         for (value, expected) in cases {
@@ -450,6 +455,12 @@ mod tests {
         let error = App::from_ir(bad_field).err().unwrap();
         assert_eq!(error, "A: unknown type 1");
         assert!(App::from_ir("{").is_err());
+
+        // `code` is the 4th level, and each list adds two.
+        let nested =
+            |depth| (0..depth).fold(json!({"lit": 1}), |value, _| json!({"list": [value]}));
+        assert!(build(json!([code(json!([{"return": nested(60)}]))])).is_ok());
+        assert!(build(json!([code(json!([{"return": nested(61)}]))])).is_err());
         assert!(App::from_ir(r#"{"version": 4, "types": [], "routes": []}"#).is_err());
     }
 }

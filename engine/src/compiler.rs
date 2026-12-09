@@ -360,6 +360,16 @@ impl<'a> FunctionCompiler<'a> {
                 }
                 add_json(parts, if values.is_empty() { "{}" } else { "}" });
             }
+            Expression::List(values) => {
+                add_json(parts, "[");
+                for (index, value) in values.iter().enumerate() {
+                    if index > 0 {
+                        add_json(parts, ",");
+                    }
+                    self.flatten(value, parts)?;
+                }
+                add_json(parts, "]");
+            }
             _ => parts.push(Part::Value(value)),
         }
         Ok(())
