@@ -19,9 +19,9 @@ from test_engine import (
     Client, dump, free_port, give, handler, lit, make_ir, route, start_engine, texts, typed, value,
 )
 
-POSTGRES = Path(os.environ.get("PG_BIN", "/opt/homebrew/opt/postgresql@17/bin"))
+POSTGRES = Path(os.environ.get("PG_BIN", ""))
 if not (POSTGRES / "initdb").exists():
-    pytest.skip("Postgres 17 is not installed", allow_module_level=True)
+    pytest.skip("set PG_BIN to the Postgres bin directory to run these tests", allow_module_level=True)
 
 CLEAN_ENV = {key: value for key, value in os.environ.items() if not key.startswith(("PG", "DATABASE_"))}
 CLEAN_ENV["LC_ALL"] = "C"

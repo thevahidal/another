@@ -27,9 +27,9 @@ The Python side is a plain ASGI app on Uvicorn with uvloop, httptools and asyncp
 
 ## What to keep in mind
 
-- **The laptop was busy.** The 1-minute load average on its 8 cores was between 5 and 15, benchmark included, so the numbers are indicative only.
+- **These numbers are being replaced.** They were measured without isolating the machine, so they are noisy. A new benchmark of a real app, in containers with fixed CPU and memory, will replace them.
 - **The p99 difference is noise.** At 2,000 requests/s it ranged from 1.5 to 143 ms for Python and from 1.4 to 3.5 ms for the engine, and neither side won every run.
-- **The load generator and Postgres ran on the same 8 cores** as the servers. Maximum throughput says little about a real server, which is why the other rows use a fixed load.
+- **The load generator and Postgres shared the cores** with the servers. Maximum throughput says little about a real server, which is why the other rows use a fixed load.
 
 ## Run it yourself
 
@@ -40,4 +40,4 @@ export PG_BIN=/usr/lib/postgresql/17/bin
 uv run --with 'uvicorn[standard]' --with asyncpg python bench/run.py --db
 ```
 
-It starts a temporary Postgres and deletes it afterwards. `PG_BIN` is the directory that contains `initdb`, by default Homebrew's `/opt/homebrew/opt/postgresql@17/bin`. All options and columns are explained in [bench/README.md](https://github.com/thevahidal/another/blob/main/bench/README.md).
+It starts a temporary Postgres and deletes it afterwards. `PG_BIN` is the directory that contains `initdb`. All options and columns are explained in [bench/README.md](https://github.com/thevahidal/another/blob/main/bench/README.md).
