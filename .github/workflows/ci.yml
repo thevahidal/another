@@ -32,3 +32,23 @@ jobs:
       - run: uv run --locked pytest -rs
         env:
           PG_BIN: /usr/lib/postgresql/16/bin
+
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.14"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          working-directory: engine
+          args: --release --locked --out dist -i python3.14
+      - run: |
+          uv venv
+          uv pip install --no-index --find-links engine/dist another-engine
+          uv run --no-sync python -c "import another_engine"
+        shell: bash

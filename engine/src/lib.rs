@@ -17,19 +17,36 @@ mod server;
 mod worker;
 
 use std::io::Write;
-use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
-use pyo3::exceptions::{PyKeyboardInterrupt, PyValueError};
+use pyo3::exceptions::{PyKeyboardInterrupt, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use tokio::sync::Notify;
 
 #[pyfunction]
 #[pyo3(signature = (ir, host, port, workers = 0))]
 fn serve(py: Python<'_>, ir: &str, host: &str, port: u16, workers: usize) -> PyResult<()> {
     let app = load(py, ir, None, false)?;
-    with_signals(py, |signals| {
-        py.detach(|| server::run(app, host, port, workers, signals))
-    })
+    let host = host.to_owned();
+    let stop = Arc::new(Notify::new());
+    let server = {
+        let stop = stop.clone();
+        thread::spawn(move || server::run(app, &host, port, workers, stop))
+    };
+    let waited = with_signals(py, || {
+        while !server.is_finished() {
+            py.detach(|| thread::sleep(Duration::from_millis(50)));
+            py.check_signals()?;
+        }
+        Ok(())
+    });
+    // Also when Python raised something else than an interrupt.
+    stop.notify_one();
+    py.detach(|| server.join())
+        .map_err(|_| PyRuntimeError::new_err("the server thread panicked"))??;
+    waited
 }
 
 fn load(py: Python<'_>, ir: &str, url: Option<&str>, rollback: bool) -> PyResult<app::App> {
@@ -51,38 +68,23 @@ fn log(subject: &str, problem: &str) {
     let _ = writeln!(std::io::stderr(), "{line}");
 }
 
-/// Python writes each signal's number to the stream given to `run`. Tokio's own
-/// handlers are never removed, so SIGTERM would be ignored after `run`.
-fn with_signals(
-    py: Python<'_>,
-    run: impl FnOnce(UnixStream) -> std::io::Result<()>,
-) -> PyResult<()> {
-    let (receiver, sender) = UnixStream::pair()?;
-    receiver.set_nonblocking(true)?;
-    sender.set_nonblocking(true)?;
-
+/// Ctrl-C and SIGTERM stop the server cleanly. Python's own handlers raise `KeyboardInterrupt`, which ends the wait.
+fn with_signals(py: Python<'_>, wait: impl FnOnce() -> PyResult<()>) -> PyResult<()> {
     let module = py.import("signal")?;
     let handler = module.getattr("default_int_handler")?;
-    let old_fd = module.call_method1("set_wakeup_fd", (sender.as_raw_fd(),))?;
     let interrupt = module.getattr("SIGINT")?;
     let terminate = module.getattr("SIGTERM")?;
     let old_interrupt = module.call_method1("signal", (&interrupt, &handler))?;
     let old_terminate = module.call_method1("signal", (&terminate, &handler))?;
 
-    let result = run(receiver);
+    let result = wait();
 
-    // Python's handler ran as well, and would raise after a clean stop.
-    let mut raised = Ok(());
-    while let Err(error) = py.check_signals() {
-        if !error.is_instance_of::<PyKeyboardInterrupt>(py) {
-            raised = Err(error);
-        }
-    }
     module.call_method1("signal", (&interrupt, old_interrupt))?;
     module.call_method1("signal", (&terminate, old_terminate))?;
-    module.call_method1("set_wakeup_fd", (old_fd,))?;
-    result?;
-    raised
+    match result {
+        Err(error) if error.is_instance_of::<PyKeyboardInterrupt>(py) => Ok(()),
+        result => result,
+    }
 }
 
 #[pymodule]
