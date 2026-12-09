@@ -1,14 +1,26 @@
-from another import Another, Request, Response, Status
+from dataclasses import dataclass
+
+from another import Another
 
 
 app = Another()
 
 
+@dataclass
+class Hello:
+    message: str
+
+
+@dataclass
+class Name:
+    name: str
+
+
 @app.get("/hello")
-def hello(req: Request):
-    return Response({"message": "hello world"})
+def hello() -> Hello:
+    return Hello("hello world")
 
 
 @app.get("/users/{id}")
-def get_user(req: Request):
-    return Response({"name": "Ada"}, status=Status.HTTP_200_OK)
+def get_user(id: int) -> Name:
+    return Name("Ada")
