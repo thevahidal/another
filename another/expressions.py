@@ -10,6 +10,7 @@ from uuid import UUID
 
 from .exceptions import CompileError
 from .db import execute, many, maybe, one
+from .orm import parse_chain
 from .source import changed_globals, find_global
 from .types import (
     NAMES, NO_DEFAULT, SCALARS, SignatureError, base, check_type, fields_of, is_literal, is_optional, is_scalar,
@@ -329,7 +330,7 @@ class ExpressionCompiler:
             return self.length(node, values) if function is len else self.smallest(node, function.__name__, values)
         if isinstance(function, type) and is_dataclass(function):
             return self.new(node, function)
-        if function in (one, maybe, many, execute):
+        if function in (one, maybe, many, execute) or parse_chain(self.handler, node):
             raise self.error(node, "a query must stand alone, as in `name = one(...)` or `return many(...)`")
         raise self.error(
             node, f"`{ast.unparse(node.func)}` cannot be called here: only min, max, len, float and module-level dataclasses can",

@@ -7,6 +7,7 @@ from typing import get_args, get_origin
 from .expressions import ARITHMETIC, ExpressionCompiler, Scope, Types, Value, can_join
 from .db import execute, many, maybe, one
 from .errors import HTTPError
+from .orm import TERMINALS, OrmCompiler, parse_chain
 from .source import find_function, find_global, statements
 from .sql import skip_quoted, writes
 from .types import SCALARS, SignatureError, check_type, is_scalar, type_name, without_none
@@ -16,7 +17,7 @@ MODES = {one: "maybe", maybe: "maybe", many: "many", execute: "execute"}
 MAX_QUERIES = 16  # The engine's limit for one handler.
 
 
-class HandlerCompiler(ExpressionCompiler):
+class HandlerCompiler(ExpressionCompiler, OrmCompiler):
     """Compiles the statements of a handler. The scope is None where no code can run."""
 
     def __init__(self, route, types: Types) -> None:
@@ -60,13 +61,24 @@ class HandlerCompiler(ExpressionCompiler):
             skip = missing is not None
         return code
 
+    def query_function(self, node):
+        """The db function that a query call acts like, or None if the call is not a query."""
+        match node:
+            case ast.Call(func=function) if find_global(self.handler, function) in QUERIES:
+                return find_global(self.handler, function)
+            case ast.Call():
+                parsed = parse_chain(self.handler, node)
+                if parsed:
+                    return TERMINALS.get(parsed[1][-1][0], one)
+        return None
+
     def missing_check(self, node, following) -> dict | None:
         """For a query followed by `if x is None: raise ...` or `if not x: raise ...`, returns what that raise answers."""
         match node, following:
             case ast.Assign(targets=[ast.Name(id=name)], value=ast.Call(func=function)), ast.If(
                 test=test, body=[ast.Raise() as stop], orelse=[],
             ):
-                query = find_global(self.handler, function)
+                query = self.query_function(node.value)
                 is_none = ast.Compare(ast.Name(name), [ast.Is()], [ast.Constant(None)])
                 is_empty = ast.UnaryOp(ast.Not(), ast.Name(name))
                 if (query is maybe and ast.dump(test) == ast.dump(is_none)) or (
@@ -94,7 +106,7 @@ class HandlerCompiler(ExpressionCompiler):
                 return self.if_statement(node)
             case ast.Return():
                 return [self.return_statement(node)]
-            case ast.Expr(value=ast.Call(func=function) as value) if find_global(self.handler, function) is execute:
+            case ast.Expr(value=ast.Call() as value) if self.query_function(value) is execute:
                 code, _ = self.query(value)
                 return code
             case ast.Raise():
@@ -123,34 +135,34 @@ class HandlerCompiler(ExpressionCompiler):
         self.scope = replace(self.scope, names={**self.scope.names, name: value})
 
     def query(self, node, missing: dict | None = None) -> tuple | None:
-        """Compiles `db.one(...)`, `db.maybe(...)`, `db.many(...)` or `db.execute(...)`."""
-        match node:
-            case ast.Call(func=function) if find_global(self.handler, function) in QUERIES:
-                call = node
-            case _:
-                return None
-
-        function = find_global(self.handler, call.func)
+        """Compiles `db.one(...)`, `db.maybe(...)`, `db.many(...)`, `db.execute(...)` or a call on a Model."""
+        function = self.query_function(node)
+        if function is None:
+            return None
+        call = node
         is_get = self.route.method in ("GET", "HEAD")
         if function is execute and is_get:
-            raise self.error(node, f"a {self.route.method} handler only reads, so it cannot `execute`: use another method")
+            raise self.error(node, f"a {self.route.method} handler only reads, so it cannot write: use another method")
         self.query_count += 1
         if self.query_count > MAX_QUERIES:
             raise self.error(node, f"more than {MAX_QUERIES} queries in one handler")
 
-        arguments = self.bind(call, function)
-        row = find_global(self.handler, arguments["row"]) if "row" in arguments else int
-        if row not in SCALARS and not (isinstance(row, type) and is_dataclass(row)):
-            raise self.error(call, "the row type must be a module-level dataclass, or a type like str or int for one column")
-        try:
-            check_type(row)
-        except SignatureError as e:
-            raise self.error(call, str(e)) from None
         each = None
-        if function is execute and isinstance(arguments["query"], ast.GeneratorExp):
-            each, sql, args = self.each(arguments["query"])
+        if find_global(self.handler, call.func) in QUERIES:
+            arguments = self.bind(call, function)
+            row = find_global(self.handler, arguments["row"]) if "row" in arguments else int
+            if row not in SCALARS and not (isinstance(row, type) and is_dataclass(row)):
+                raise self.error(call, "the row type must be a module-level dataclass, or a type like str or int for one column")
+            try:
+                check_type(row)
+            except SignatureError as e:
+                raise self.error(call, str(e)) from None
+            if function is execute and isinstance(arguments["query"], ast.GeneratorExp):
+                each, sql, args = self.each(arguments["query"])
+            else:
+                sql, args = self.sql(arguments["query"])
         else:
-            sql, args = self.sql(arguments["query"])
+            _, row, sql, args = self.orm(call)
         if is_get and writes(sql):
             raise self.error(call, f"this SQL writes, but a {self.route.method} handler only reads: use another method")
 

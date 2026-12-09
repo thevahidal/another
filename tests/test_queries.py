@@ -341,7 +341,7 @@ def test_writes_in_get(method):
     def inserts(id: int) -> int:
         return one(int, t"insert into users (id) values ({id}) returning id")
 
-    for handler, reason in [(executes, f"a {method.upper()} handler only reads, so it cannot `execute`"), (inserts, "this SQL writes")]:
+    for handler, reason in [(executes, f"a {method.upper()} handler only reads, so it cannot write"), (inserts, "this SQL writes")]:
         with pytest.raises(CompileError, match=reason):
             compile_one(handler, method)
 

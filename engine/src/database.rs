@@ -800,7 +800,8 @@ impl Connection {
     /// Declares the type of each argument that Postgres cannot infer.
     async fn prepare_statement(&self, query: &Query) -> Result<Statement, String> {
         let unspecified = Type::new(String::new(), 0, PostgresKind::Simple, String::new());
-        let mut declared = Vec::new();
+        // After startup these are known, so no prepare fails inside a transaction.
+        let mut declared = query.types.clone();
         loop {
             let error = match self.client.prepare_typed(&query.sql, &declared).await {
                 Ok(statement) => return Ok(statement),

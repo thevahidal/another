@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from another import Another
-from another.db import execute, many, maybe, one
+from another.db import Model, execute, many, maybe, one
 from another.errors import NotFound
 
 app = Another()
@@ -35,8 +35,7 @@ class Post:
     author_name: str
 
 
-@dataclass
-class Comment:
+class Comment(Model):
     id: int
     name: str
     content: str
@@ -68,8 +67,7 @@ class PostPage:
     comments: list[Comment]
 
 
-@dataclass
-class Author:
+class Author(Model):
     id: int
     name: str
     bio: str | None
@@ -118,7 +116,7 @@ def get_post(id: int) -> PostPage:
 
 @app.get("/authors/{id}")
 def get_author(id: int) -> AuthorPage:
-    author = one(Author, t"select id, name, bio from authors where id = {id}")
+    author = Author.get(id)
     posts = many(Summary, t"""
         select id, author_id, title, published_on
         from posts
@@ -156,6 +154,6 @@ def add_comment(id: int, comment: NewComment) -> Comment:
 
 @app.delete("/comments/{id}")
 def delete_comment(id: int) -> None:
-    deleted = execute(t"delete from comments where id = {id}")
+    deleted = Comment.filter(Comment.id == id).delete()
     if not deleted:
         raise NotFound("Comment not found")
