@@ -54,5 +54,5 @@ def post_page(id: int) -> PostPage:
 def add_comment(token: Bearer, comment: Create[Comment]) -> Comment:
     if token != "bench-token":
         raise Unauthorized("Bad token")
-    Post.get(comment.post_id)
+    post = Post.get(comment.post_id)
     return Comment.create(comment)
