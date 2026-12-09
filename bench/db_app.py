@@ -1,13 +1,33 @@
-from another import Another, HTTPException, Response, db
+from dataclasses import dataclass
+
+from another import Another, many, one
 
 
 app = Another()
 
 
+@dataclass
+class User:
+    id: int
+    name: str
+    email: str
+
+
+@dataclass
+class Post:
+    id: int
+    title: str
+
+
+@dataclass
+class Profile:
+    user: User
+    posts: list[Post]
+
+
 @app.get("/users/{id}")
-def get_user(req):
-    user = db.one("SELECT id, name, email FROM users WHERE id = $1", req.params["id"])
-    posts = db.all("SELECT id, title FROM posts WHERE user_id = $1 ORDER BY id", req.params["id"])
-    if user is None:
-        raise HTTPException(404, "User not found")
-    return Response({"user": user, "posts": posts})
+def get_user(id: int) -> Profile:
+    user = one(User, t"SELECT id, name, email FROM users WHERE id = {id}")
+    posts = many(Post, t"SELECT id, title FROM posts WHERE user_id = {id} ORDER BY id")
+    return Profile(user, posts)
+
