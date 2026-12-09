@@ -15,6 +15,7 @@ mod router;
 mod server;
 mod worker;
 
+use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 
@@ -33,6 +34,12 @@ fn serve(py: Python<'_>, ir: &str, host: &str, port: u16, workers: usize) -> PyR
 fn load(py: Python<'_>, ir: &str) -> PyResult<app::App> {
     py.detach(|| app::App::load(ir))
         .map_err(PyValueError::new_err)
+}
+
+/// Escaped, because a problem can quote a request's values.
+fn log(subject: &str, problem: &str) {
+    // `eprintln` would panic when stderr is closed.
+    let _ = writeln!(std::io::stderr(), "{subject}: {}", problem.escape_debug());
 }
 
 /// Python writes each signal's number to the stream given to `run`. Tokio's own

@@ -9,6 +9,7 @@ name = "another_engine"
 crate-type = ["cdylib"]
 
 [dependencies]
+bumpalo = { version = "3.20", features = ["collections"] }
 bytes = "1.12.2"
 cranelift = "0.138"
 cranelift-jit = "0.138"

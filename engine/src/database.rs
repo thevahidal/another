@@ -18,6 +18,7 @@ use crate::data::{Data, Kind, Literal, is_supported};
 use crate::inputs::Scalars;
 use crate::ir::Mode;
 use crate::json;
+use crate::log;
 use crate::response::Response;
 use crate::worker::local_runtime;
 
@@ -453,9 +454,4 @@ fn describe(error: &tokio_postgres::Error) -> String {
         Some(source) => format!("{error}: {source}"),
         None => error.to_string(),
     }
-}
-
-/// Escaped, because an error can quote a request's values.
-fn log(subject: &str, problem: &str) {
-    eprintln!("{subject}: {}", problem.escape_debug());
 }

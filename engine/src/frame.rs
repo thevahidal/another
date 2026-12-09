@@ -1,9 +1,12 @@
+use bumpalo::Bump;
+
 use crate::app::App;
 use crate::compiler::Results;
 use crate::data::Data;
 use crate::database::Pool;
 use crate::http::{self, Request};
 use crate::inputs;
+use crate::log;
 use crate::response::Response;
 use crate::router::Match;
 
@@ -19,6 +22,8 @@ pub struct Frame {
     text: String,
     scratch: Vec<u8>,
     results: Results,
+    /// What the handler computes.
+    arena: Bump,
     /// The response body, unless the response has its own.
     pub body: Vec<u8>,
 }
@@ -65,12 +70,17 @@ impl Frame {
             let queries = &app.queries[route.queries.clone()];
             database.run(queries, &scalars, &mut self.results).await?;
         }
-        let response = (route.handler)(&scalars, &self.results, &mut self.body);
-        Ok(&app.responses[response as usize])
+        let response = (route.handler)(&scalars, &self.results, &mut self.body, &self.arena);
+        let response = &app.responses[response as usize];
+        if let Some(problem) = &response.problem {
+            log(&route.name, problem);
+        }
+        Ok(response)
     }
 
     /// Must be called before the next request.
     pub fn clear(&mut self) {
+        self.arena.reset();
         let buffers = [&mut self.query, &mut self.body];
         for buffer in self.results.iter_mut().chain(buffers) {
             buffer.clear();

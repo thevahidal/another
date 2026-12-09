@@ -24,6 +24,7 @@ pub struct App {
 }
 
 pub struct Route {
+    pub name: String,
     pub handler: Handler,
     pub inputs: Vec<Input>,
     pub queries: Range<usize>,
@@ -56,6 +57,7 @@ impl App {
 
         let mut builder = Builder {
             compiler: Compiler::new()?,
+            names: Vec::new(),
             patterns: Vec::new(),
             inputs: Vec::new(),
             queries: Vec::new(),
@@ -81,6 +83,7 @@ impl App {
 /// The parts of each route, until all handlers are compiled.
 struct Builder {
     compiler: Compiler,
+    names: Vec<String>,
     patterns: Vec<(Method, Pattern)>,
     inputs: Vec<Vec<Input>>,
     queries: Vec<Query>,
@@ -120,6 +123,7 @@ impl Builder {
             });
         }
         self.query_ranges.push(first..self.queries.len());
+        self.names.push(name.to_string());
         self.patterns.push((method, pattern));
         self.inputs.push(inputs);
         Ok(())
@@ -131,7 +135,9 @@ impl Builder {
             .into_iter()
             .zip(self.inputs)
             .zip(self.query_ranges)
-            .map(|((handler, inputs), queries)| Route {
+            .zip(self.names)
+            .map(|(((handler, inputs), queries), name)| Route {
+                name,
                 handler,
                 reads_body: inputs.iter().any(Input::reads_body),
                 inputs,
@@ -166,6 +172,7 @@ mod tests {
     use crate::compiler::Results;
     use crate::data::Data;
     use crate::inputs::{self, MAX_PARAMS};
+    use bumpalo::Bump;
     use serde_json::{Value, json};
 
     fn route(method: &str, path: &str, code: Value) -> Value {
@@ -218,7 +225,7 @@ mod tests {
         assert!(read.is_ok());
 
         let mut written = Vec::new();
-        let response = (route.handler)(&scalars, results, &mut written);
+        let response = (route.handler)(&scalars, results, &mut written, &Bump::new());
         let response = &app.responses[response as usize];
         let body = response.body.as_deref().unwrap_or(&written);
         String::from_utf8(body.to_vec()).unwrap()
@@ -316,6 +323,86 @@ mod tests {
             .unwrap();
             assert_eq!(body(&app, Method::Get, "/x"), expected);
         }
+    }
+
+    #[test]
+    fn computes_values() {
+        let error = r#"{"error":"Internal Server Error"}"#;
+        let (max, min) = (i64::MAX, i64::MIN);
+        let x = json!({"input": 0});
+        let lit = |value: Value| json!({"lit": value});
+        let op = |name: &str, a: Value, b: Value| json!({name: [lit(a), lit(b)]});
+        let fails = op("//", json!(1), json!(0));
+        let pair = json!({"new": {"type": 0, "values": [x, {"list": [{"lit": 1}]}]}});
+        let cases = [
+            (op("+", json!(2), json!(3)), "5"),
+            (op("-", json!(2), json!(3)), "-1"),
+            (op("*", json!(2), json!(3)), "6"),
+            (op("//", json!(-7), json!(2)), "-4"),
+            (op("%", json!(-7), json!(2)), "1"),
+            (op("+", json!(max), json!(1)), error),
+            (op("-", json!(min), json!(1)), error),
+            (op("*", json!(max), json!(2)), error),
+            (op("//", json!(min), json!(-1)), error),
+            (op("%", json!(1), json!(0)), error),
+            (op("+", json!(1), json!(null)), error),
+            (op("<", json!(1), json!("1")), error),
+            (op("<", json!(1), json!(2)), "true"),
+            (op("<=", json!(2), json!(2)), "true"),
+            (op(">", json!(2), json!(2)), "false"),
+            (op(">=", json!("\u{ffff}"), json!("\u{10000}")), "false"),
+            (op("min", json!(1), json!(2)), "1"),
+            (op("max", json!("a"), json!("b")), "\"b\""),
+            (op("or", json!(0), json!("b")), "\"b\""),
+            (op("and", json!(""), json!("b")), "\"\""),
+            (json!({"and": [{"lit": 0}, fails]}), "0"),
+            (json!({"or": [x, fails]}), "\"\u{e9}x\""),
+            (json!({"and": [x, fails]}), error),
+            (json!({"if": [{"list": []}, fails, {"lit": 2}]}), "2"),
+            (json!({"if": [pair, {"lit": 1}, fails]}), "1"),
+            (json!({"not": x}), "false"),
+            (json!({"len": x}), "2"),
+            (json!({"len": {"list": [x, x, x]}}), "3"),
+            (json!({"len": {"lit": 1}}), error),
+            (json!({"field": [pair, 0]}), "\"\u{e9}x\""),
+            (json!({"len": {"field": [pair, 1]}}), "1"),
+            (json!({"field": [pair, 2]}), error),
+            (json!({"field": [x, 0]}), error),
+            (
+                json!({"if": [x, pair, {"lit": null}]}),
+                "{\"a\":\"\u{e9}x\",\"\\\"b\\\"\":[1]}",
+            ),
+            (json!({"==": [pair, pair]}), "true"),
+            // The failure comes after part of the body is written.
+            (json!({"list": [x, fails]}), error),
+        ];
+        for (value, expected) in cases {
+            let code = json!([{"return": value}]);
+            let app = build(json!([text_route("/{a}", &["a"], code)])).unwrap();
+            assert_eq!(body(&app, Method::Get, "/\u{e9}x"), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn keeps_locals() {
+        let set = |local: usize, value: Value| json!({"let": {"local": local, "value": value}});
+        let x = json!({"input": 0});
+        let code = json!([
+            set(0, json!({"len": x})),
+            when(
+                json!({">": [{"local": 0}, {"lit": 1}]}),
+                json!([set(1, json!({"list": [x, {"local": 0}]}))]),
+                json!([set(1, json!({"lit": null}))]),
+            ),
+            when(json!({"==": [x, {"lit": "stop"}]}), json!([set(2, json!({"lit": 1}))]), json!([])),
+            {"return": {"list": [{"local": 1}, {"local": 0}, {"local": 2}]}},
+        ]);
+        let mut route = text_route("/{a}", &["a"], code);
+        route["locals"] = json!(3);
+        let app = build(json!([route])).unwrap();
+        assert_eq!(body(&app, Method::Get, "/a"), "[null,1,null]");
+        assert_eq!(body(&app, Method::Get, "/ab"), "[[\"ab\",2],2,null]");
+        assert_eq!(body(&app, Method::Get, "/stop"), "[[\"stop\",4],4,1]");
     }
 
     #[test]
@@ -435,9 +522,16 @@ mod tests {
                 "wrong number of values for Empty",
             ),
             (
-                code(json!([{"return": {"==": [{"list": []}, {"lit": 1}]}}])),
+                code(json!([{"return": {"==": [{"json": "1"}, {"lit": 1}]}}])),
                 "unsupported value",
             ),
+            (code(json!([{"return": {"local": 0}}])), "unknown local"),
+            (
+                code(json!([{"let": {"local": 0, "value": {"lit": 1}}}, lit(1)[0]])),
+                "unknown local",
+            ),
+            (code(json!([{"return": {"lit": 1.5}}])), "invalid IR"),
+            (code(json!([{"return": {"lit": 1u64 << 63}}])), "invalid IR"),
             (
                 code(json!([{"abort": {"status": 200, "message": ""}}])),
                 "abort with status 200",

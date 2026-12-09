@@ -11,13 +11,13 @@ pub struct App {
     pub routes: Vec<Route>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Dataclass {
     pub name: String,
     pub fields: Vec<(String, Type)>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Type {
     Optional(Box<Type>),
@@ -52,6 +52,9 @@ pub struct Route {
     /// Only in 0.4 handlers.
     #[serde(default)]
     pub queries: Vec<Query>,
+    /// How many locals the code uses.
+    #[serde(default)]
+    pub locals: usize,
     pub code: Vec<Statement>,
 }
 
@@ -108,6 +111,10 @@ pub enum Argument {
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Statement {
+    Let {
+        local: usize,
+        value: Expression,
+    },
     If {
         condition: Expression,
         then: Vec<Statement>,
@@ -132,6 +139,7 @@ pub enum Statement {
 #[serde(rename_all = "snake_case")]
 pub enum Expression {
     Input(usize),
+    Local(usize),
     Lit(Literal),
     New {
         #[serde(rename = "type")]
@@ -139,12 +147,39 @@ pub enum Expression {
         values: Vec<Expression>,
     },
     List(Vec<Expression>),
+    /// A field of a dataclass, by index.
+    Field(Box<Expression>, usize),
     #[serde(rename = "==")]
     Equal(Box<[Expression; 2]>),
     #[serde(rename = "!=")]
     NotEqual(Box<[Expression; 2]>),
     Not(Box<Expression>),
     IsNone(Box<Expression>),
+    And(Box<[Expression; 2]>),
+    Or(Box<[Expression; 2]>),
+    /// The condition, the value if it holds and the value if not.
+    If(Box<[Expression; 3]>),
+    #[serde(rename = "<")]
+    Less(Box<[Expression; 2]>),
+    #[serde(rename = "<=")]
+    LessOrEqual(Box<[Expression; 2]>),
+    #[serde(rename = ">")]
+    Greater(Box<[Expression; 2]>),
+    #[serde(rename = ">=")]
+    GreaterOrEqual(Box<[Expression; 2]>),
+    #[serde(rename = "+")]
+    Add(Box<[Expression; 2]>),
+    #[serde(rename = "-")]
+    Subtract(Box<[Expression; 2]>),
+    #[serde(rename = "*")]
+    Multiply(Box<[Expression; 2]>),
+    #[serde(rename = "//")]
+    Divide(Box<[Expression; 2]>),
+    #[serde(rename = "%")]
+    Remainder(Box<[Expression; 2]>),
+    Min(Box<[Expression; 2]>),
+    Max(Box<[Expression; 2]>),
+    Len(Box<Expression>),
     /// The result of a query. Only in 0.4 handlers.
     Query(usize),
     /// Text that is already JSON. Only in 0.4 handlers.

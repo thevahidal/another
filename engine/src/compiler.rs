@@ -1,22 +1,32 @@
+use bumpalo::Bump;
 use cranelift::codegen::ir::{FuncRef, Inst};
 use cranelift::prelude::*;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
 
-use crate::data::{Data, Literal};
+use crate::data::{Data, Literal, floor_divide, floor_remainder};
 use crate::inputs::Scalars;
 use crate::ir::{Dataclass, Expression, Headers, Route, Statement};
 use crate::json;
 use crate::response::Response;
+
+/// Cranelift only compiles for 64-bit machines.
+const POINTER: Type = types::I64;
 
 pub const MAX_QUERIES: usize = 16;
 
 /// The JSON of each query's result.
 pub type Results = [Vec<u8>; MAX_QUERIES];
 
+/// The values of a list or dataclass while it is made.
+type Items<'a> = bumpalo::collections::Vec<'a, Data<'a>>;
+
 /// A compiled handler. It writes the body, unless that is constant, and returns
 /// the index of its response.
-pub type Handler = extern "C" fn(&Scalars<'_>, &Results, &mut Vec<u8>) -> u32;
+pub type Handler = extern "C" fn(&Scalars<'_>, &Results, &mut Vec<u8>, &Bump) -> u32;
+
+/// `None` ends the handler with a logged 500.
+type Operation = for<'a> fn(Data<'a>, Data<'a>) -> Option<Data<'a>>;
 
 // Machine code only passes these references along as addresses and never looks inside.
 extern "C" fn equal(left: &Data, right: &Data) -> bool {
@@ -29,6 +39,39 @@ extern "C" fn write_literal(body: &mut Vec<u8>, text: &&str) {
 
 extern "C" fn write_scalar(body: &mut Vec<u8>, scalar: &Data) {
     scalar.write_json(body);
+}
+
+extern "C" fn is_true(data: &Data) -> bool {
+    data.is_true()
+}
+
+extern "C" fn operate<'a>(
+    arena: &'a Bump,
+    operation: &Operation,
+    left: &Data<'a>,
+    right: &Data<'a>,
+) -> Option<&'a Data<'a>> {
+    operation(*left, *right).map(|result| &*arena.alloc(result))
+}
+
+extern "C" fn start_items<'a>(arena: &'a Bump) -> &'a mut Items<'a> {
+    arena.alloc(Items::new_in(arena))
+}
+
+extern "C" fn add_item<'a>(items: &mut Items<'a>, item: &Data<'a>) {
+    items.push(*item);
+}
+
+extern "C" fn make_list<'a>(arena: &'a Bump, items: &'a Items<'a>) -> &'a Data<'a> {
+    arena.alloc(Data::List(items))
+}
+
+extern "C" fn make_object<'a>(
+    arena: &'a Bump,
+    items: &'a Items<'a>,
+    dataclass: &'a Dataclass,
+) -> &'a Data<'a> {
+    arena.alloc(Data::Object(dataclass, items))
 }
 
 extern "C" fn scalar_is_none(scalar: &Data) -> bool {
@@ -52,16 +95,28 @@ enum Helper {
     ScalarIsNone,
     WriteResult,
     ResultIsNone,
+    IsTrue,
+    Operate,
+    StartItems,
+    AddItem,
+    MakeList,
+    MakeObject,
 }
 
 impl Helper {
-    const ALL: [Helper; 6] = [
+    const ALL: [Helper; 12] = [
         Helper::Equal,
         Helper::WriteLiteral,
         Helper::WriteScalar,
         Helper::ScalarIsNone,
         Helper::WriteResult,
         Helper::ResultIsNone,
+        Helper::IsTrue,
+        Helper::Operate,
+        Helper::StartItems,
+        Helper::AddItem,
+        Helper::MakeList,
+        Helper::MakeObject,
     ];
 
     /// The address, the number of arguments and the type returned.
@@ -73,6 +128,12 @@ impl Helper {
             Helper::ScalarIsNone => (scalar_is_none as *const u8, 1, Some(types::I8)),
             Helper::WriteResult => (write_result as *const u8, 2, None),
             Helper::ResultIsNone => (result_is_none as *const u8, 1, Some(types::I8)),
+            Helper::IsTrue => (is_true as *const u8, 1, Some(types::I8)),
+            Helper::Operate => (operate as *const u8, 4, Some(POINTER)),
+            Helper::StartItems => (start_items as *const u8, 1, Some(POINTER)),
+            Helper::AddItem => (add_item as *const u8, 2, None),
+            Helper::MakeList => (make_list as *const u8, 2, Some(POINTER)),
+            Helper::MakeObject => (make_object as *const u8, 3, Some(POINTER)),
         }
     }
 }
@@ -119,7 +180,7 @@ impl Compiler {
             return Err(format!("more than {MAX_QUERIES} queries"));
         }
         let mut context = self.module.make_context();
-        context.func.signature = signature(&self.module, 3, Some(types::I32));
+        context.func.signature = signature(&self.module, 4, Some(types::I32));
         let mut builder_context = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
 
@@ -136,13 +197,15 @@ impl Compiler {
             scalars: builder.block_params(entry)[0],
             results: builder.block_params(entry)[1],
             body: builder.block_params(entry)[2],
-            pointer: self.module.target_config().pointer_type(),
+            arena: builder.block_params(entry)[3],
+            locals: Vec::new(),
             helpers,
             builder,
             route,
             types,
             responses: &mut self.responses,
         };
+        function.declare_locals();
         if !function.block(&route.code)? {
             return Err("every path must end in a return or abort".to_string());
         }
@@ -178,7 +241,7 @@ impl Compiler {
 
 /// Every function here, ours and compiled, takes only pointers.
 fn signature(module: &JITModule, pointers: usize, returns: Option<Type>) -> Signature {
-    let pointer = AbiParam::new(module.target_config().pointer_type());
+    let pointer = AbiParam::new(POINTER);
     let mut signature = module.make_signature();
     signature.params = vec![pointer; pointers];
     signature.returns.extend(returns.map(AbiParam::new));
@@ -194,7 +257,8 @@ struct FunctionCompiler<'a> {
     scalars: Value,
     results: Value,
     body: Value,
-    pointer: Type,
+    arena: Value,
+    locals: Vec<Variable>,
     /// By `Helper`.
     helpers: Vec<FuncRef>,
     route: &'a Route,
@@ -209,6 +273,16 @@ enum Part<'a> {
 }
 
 impl<'a> FunctionCompiler<'a> {
+    /// They start as null, so that no IR can read an invalid address.
+    fn declare_locals(&mut self) {
+        let null = self.constant(Data::Null);
+        for _ in 0..self.route.locals {
+            let local = self.builder.declare_var(POINTER);
+            self.builder.def_var(local, null);
+            self.locals.push(local);
+        }
+    }
+
     /// Returns whether every path through the block ends the handler.
     fn block(&mut self, code: &'a [Statement]) -> Result<bool, String> {
         let mut has_ended = false;
@@ -217,6 +291,12 @@ impl<'a> FunctionCompiler<'a> {
                 return Err("there is code that never runs".to_string());
             }
             has_ended = match statement {
+                Statement::Let { local, value } => {
+                    let value = self.data(value)?;
+                    let local = self.local(*local)?;
+                    self.builder.def_var(local, value);
+                    false
+                }
                 Statement::If {
                     condition,
                     then,
@@ -281,11 +361,11 @@ impl<'a> FunctionCompiler<'a> {
     fn condition(&mut self, condition: &Expression) -> Result<Value, String> {
         match condition {
             Expression::Equal(sides) => {
-                let sides = [self.scalar(&sides[0])?, self.scalar(&sides[1])?];
+                let sides = [self.data(&sides[0])?, self.data(&sides[1])?];
                 Ok(self.call(Helper::Equal, &sides))
             }
             Expression::NotEqual(sides) => {
-                let sides = [self.scalar(&sides[0])?, self.scalar(&sides[1])?];
+                let sides = [self.data(&sides[0])?, self.data(&sides[1])?];
                 let equal = self.call(Helper::Equal, &sides);
                 Ok(self.not(equal))
             }
@@ -299,13 +379,13 @@ impl<'a> FunctionCompiler<'a> {
                     Ok(self.call(Helper::ResultIsNone, &[result]))
                 }
                 _ => {
-                    let scalar = self.scalar(value)?;
+                    let scalar = self.data(value)?;
                     Ok(self.call(Helper::ScalarIsNone, &[scalar]))
                 }
             },
             _ => {
-                let sides = [self.scalar(condition)?, self.constant(Data::Bool(true))];
-                Ok(self.call(Helper::Equal, &sides))
+                let value = self.data(condition)?;
+                Ok(self.call(Helper::IsTrue, &[value]))
             }
         }
     }
@@ -344,13 +424,7 @@ impl<'a> FunctionCompiler<'a> {
                 add_json(parts, &String::from_utf8_lossy(&text));
             }
             Expression::New { dataclass, values } => {
-                let dataclass = self
-                    .types
-                    .get(*dataclass)
-                    .ok_or_else(|| format!("unknown type {dataclass}"))?;
-                if values.len() != dataclass.fields.len() {
-                    return Err(format!("wrong number of values for {}", dataclass.name));
-                }
+                let dataclass = self.dataclass(*dataclass, values)?;
                 for (index, ((name, _), value)) in dataclass.fields.iter().zip(values).enumerate() {
                     let mut key = if index == 0 { b"{" } else { b"," }.to_vec();
                     json::write_string(&mut key, name);
@@ -393,7 +467,7 @@ impl<'a> FunctionCompiler<'a> {
                 Part::Value(Expression::Query(index)) => {
                     (Helper::WriteResult, self.result(*index)?)
                 }
-                Part::Value(value) => (Helper::WriteScalar, self.scalar(value)?),
+                Part::Value(value) => (Helper::WriteScalar, self.data(value)?),
             };
             self.run(write, &[self.body, value]);
         }
@@ -422,7 +496,7 @@ impl<'a> FunctionCompiler<'a> {
 
     // These return addresses, as the helpers take them.
 
-    fn scalar(&mut self, value: &Expression) -> Result<Value, String> {
+    fn data(&mut self, value: &Expression) -> Result<Value, String> {
         match value {
             Expression::Input(index) if *index < self.route.inputs.len() => {
                 Ok(self.element::<Data>(self.scalars, *index))
@@ -440,8 +514,169 @@ impl<'a> FunctionCompiler<'a> {
                 let [yes, no] = [true, false].map(|value| self.constant(Data::Bool(value)));
                 Ok(self.builder.ins().select(holds, yes, no))
             }
-            _ => Err("unsupported value".to_string()),
+            Expression::Local(index) => {
+                let local = self.local(*index)?;
+                Ok(self.builder.use_var(local))
+            }
+            Expression::New { dataclass, values } => {
+                let dataclass = self.dataclass(*dataclass, values)?.clone();
+                let items = self.items(values)?;
+                let dataclass = self.constant(dataclass);
+                Ok(self.call(Helper::MakeObject, &[self.arena, items, dataclass]))
+            }
+            Expression::List(values) => {
+                let items = self.items(values)?;
+                Ok(self.call(Helper::MakeList, &[self.arena, items]))
+            }
+            Expression::And(sides) => {
+                let left = self.data(&sides[0])?;
+                let holds = self.call(Helper::IsTrue, &[left]);
+                self.choose(holds, |this| this.data(&sides[1]), |_| Ok(left))
+            }
+            Expression::Or(sides) => {
+                let left = self.data(&sides[0])?;
+                let holds = self.call(Helper::IsTrue, &[left]);
+                self.choose(holds, |_| Ok(left), |this| this.data(&sides[1]))
+            }
+            Expression::If(parts) => {
+                let holds = self.condition(&parts[0])?;
+                self.choose(
+                    holds,
+                    |this| this.data(&parts[1]),
+                    |this| this.data(&parts[2]),
+                )
+            }
+            Expression::Less(sides) => {
+                self.binary("<", sides, |a, b| Some(Data::Bool(a.compare(b)?.is_lt())))
+            }
+            Expression::LessOrEqual(sides) => {
+                self.binary("<=", sides, |a, b| Some(Data::Bool(a.compare(b)?.is_le())))
+            }
+            Expression::Greater(sides) => {
+                self.binary(">", sides, |a, b| Some(Data::Bool(a.compare(b)?.is_gt())))
+            }
+            Expression::GreaterOrEqual(sides) => {
+                self.binary(">=", sides, |a, b| Some(Data::Bool(a.compare(b)?.is_ge())))
+            }
+            Expression::Min(sides) => self.binary("min", sides, |a, b| {
+                Some(if b.compare(a)?.is_lt() { b } else { a })
+            }),
+            Expression::Max(sides) => self.binary("max", sides, |a, b| {
+                Some(if b.compare(a)?.is_gt() { b } else { a })
+            }),
+            Expression::Add(sides) => {
+                self.binary("+", sides, |a, b| a.calculate(b, i64::checked_add))
+            }
+            Expression::Subtract(sides) => {
+                self.binary("-", sides, |a, b| a.calculate(b, i64::checked_sub))
+            }
+            Expression::Multiply(sides) => {
+                self.binary("*", sides, |a, b| a.calculate(b, i64::checked_mul))
+            }
+            Expression::Divide(sides) => {
+                self.binary("//", sides, |a, b| a.calculate(b, floor_divide))
+            }
+            Expression::Remainder(sides) => {
+                self.binary("%", sides, |a, b| a.calculate(b, floor_remainder))
+            }
+            Expression::Len(value) => {
+                let value = self.data(value)?;
+                Ok(self.operate("len", value, value, |value, _| value.len()))
+            }
+            Expression::Field(value, index) => {
+                let value = self.data(value)?;
+                let index = self.constant(Data::Int(*index as i64));
+                Ok(self.operate("field", value, index, |value, index| value.field(index)))
+            }
+            Expression::Query(_) | Expression::Json(_) => Err("unsupported value".to_string()),
         }
+    }
+
+    fn binary(
+        &mut self,
+        name: &str,
+        sides: &[Expression; 2],
+        operation: Operation,
+    ) -> Result<Value, String> {
+        let [left, right] = [self.data(&sides[0])?, self.data(&sides[1])?];
+        Ok(self.operate(name, left, right, operation))
+    }
+
+    fn operate(&mut self, name: &str, left: Value, right: Value, operation: Operation) -> Value {
+        let operation = self.constant(operation);
+        let result = self.call(Helper::Operate, &[self.arena, operation, left, right]);
+        let next_block = self.builder.create_block();
+        let failed_block = self.builder.create_block();
+        self.builder.set_cold_block(failed_block);
+        self.builder
+            .ins()
+            .brif(result, next_block, &[], failed_block, &[]);
+
+        self.builder.switch_to_block(failed_block);
+        let reason = match name {
+            "+" | "-" | "*" => "a result over 64 bits",
+            "//" => "division by zero or a result over 64 bits",
+            "%" => "division by zero",
+            _ => "unexpected types",
+        };
+        let mut response = Response::error(500);
+        response.problem = Some(format!("{name} failed: {reason}"));
+        self.respond(response);
+
+        self.builder.switch_to_block(next_block);
+        result
+    }
+
+    /// Runs only one of the sides.
+    fn choose(
+        &mut self,
+        holds: Value,
+        then: impl FnOnce(&mut Self) -> Result<Value, String>,
+        otherwise: impl FnOnce(&mut Self) -> Result<Value, String>,
+    ) -> Result<Value, String> {
+        let chosen = self.builder.declare_var(POINTER);
+        let [then_block, else_block, next_block] = [(); 3].map(|_| self.builder.create_block());
+        self.builder
+            .ins()
+            .brif(holds, then_block, &[], else_block, &[]);
+
+        self.builder.switch_to_block(then_block);
+        let value = then(self)?;
+        self.builder.def_var(chosen, value);
+        self.builder.ins().jump(next_block, &[]);
+
+        self.builder.switch_to_block(else_block);
+        let value = otherwise(self)?;
+        self.builder.def_var(chosen, value);
+        self.builder.ins().jump(next_block, &[]);
+
+        self.builder.switch_to_block(next_block);
+        Ok(self.builder.use_var(chosen))
+    }
+
+    fn items(&mut self, values: &[Expression]) -> Result<Value, String> {
+        let items = self.call(Helper::StartItems, &[self.arena]);
+        for value in values {
+            let value = self.data(value)?;
+            self.run(Helper::AddItem, &[items, value]);
+        }
+        Ok(items)
+    }
+
+    fn dataclass(&self, index: usize, values: &[Expression]) -> Result<&'a Dataclass, String> {
+        let dataclass = self
+            .types
+            .get(index)
+            .ok_or_else(|| format!("unknown type {index}"))?;
+        if values.len() != dataclass.fields.len() {
+            return Err(format!("wrong number of values for {}", dataclass.name));
+        }
+        Ok(dataclass)
+    }
+
+    fn local(&self, index: usize) -> Result<Variable, String> {
+        let local = self.locals.get(index).copied();
+        local.ok_or_else(|| format!("unknown local {index}"))
     }
 
     fn result(&mut self, index: usize) -> Result<Value, String> {
@@ -459,7 +694,7 @@ impl<'a> FunctionCompiler<'a> {
     /// Leaked because the compiled code refers to it forever.
     fn constant<T: 'static>(&mut self, value: T) -> Value {
         let address = std::ptr::from_ref(Box::leak(Box::new(value))) as i64;
-        self.builder.ins().iconst(self.pointer, address)
+        self.builder.ins().iconst(POINTER, address)
     }
 }
 

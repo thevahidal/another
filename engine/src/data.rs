@@ -1,23 +1,27 @@
+use std::cmp::Ordering;
 use std::error::Error;
 
 use bytes::BytesMut;
 use serde::Deserialize;
 use tokio_postgres::types::{FromSql, IsNull, ToSql, Type};
 
+use crate::ir::Dataclass;
 use crate::json;
 
 type AnyError = Box<dyn Error + Sync + Send>;
 
-/// An input, literal or database column.
+/// A value in a handler, or a database column.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Data<'a> {
     Null,
     Bool(bool),
     Int(i64),
     Text(&'a str),
+    List(&'a [Data<'a>]),
+    Object(&'a Dataclass, &'a [Data<'a>]),
 }
 
-impl Data<'_> {
+impl<'a> Data<'a> {
     pub fn write_json(&self, output: &mut Vec<u8>) {
         match self {
             Data::Null => output.extend_from_slice(b"null"),
@@ -27,12 +31,94 @@ impl Data<'_> {
                 output.extend_from_slice(itoa::Buffer::new().format(*number).as_bytes());
             }
             Data::Text(text) => json::write_string(output, text),
+            Data::List(items) => {
+                output.push(b'[');
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        output.push(b',');
+                    }
+                    item.write_json(output);
+                }
+                output.push(b']');
+            }
+            Data::Object(dataclass, values) => {
+                output.push(b'{');
+                for (index, ((name, _), value)) in dataclass.fields.iter().zip(*values).enumerate()
+                {
+                    if index > 0 {
+                        output.push(b',');
+                    }
+                    json::write_string(output, name);
+                    output.push(b':');
+                    value.write_json(output);
+                }
+                output.push(b'}');
+            }
+        }
+    }
+
+    /// As in Python.
+    pub fn is_true(&self) -> bool {
+        !matches!(
+            self,
+            Data::Null | Data::Bool(false) | Data::Int(0) | Data::Text("") | Data::List([])
+        )
+    }
+
+    // `None` below is an overflow, a division by zero or a wrong type.
+
+    pub fn compare(self, other: Self) -> Option<Ordering> {
+        match (self, other) {
+            (Data::Int(left), Data::Int(right)) => Some(left.cmp(&right)),
+            (Data::Text(left), Data::Text(right)) => Some(left.cmp(right)),
+            _ => None,
+        }
+    }
+
+    pub fn calculate(self, other: Self, operation: fn(i64, i64) -> Option<i64>) -> Option<Self> {
+        match (self, other) {
+            (Data::Int(left), Data::Int(right)) => operation(left, right).map(Data::Int),
+            _ => None,
+        }
+    }
+
+    pub fn len(self) -> Option<Self> {
+        let len = match self {
+            Data::Text(text) => text.chars().count(),
+            Data::List(items) => items.len(),
+            _ => return None,
+        };
+        Some(Data::Int(len as i64))
+    }
+
+    pub fn field(self, index: Self) -> Option<Self> {
+        match (self, index) {
+            (Data::Object(_, values), Data::Int(index)) => values.get(index as usize).copied(),
+            _ => None,
         }
     }
 
     pub fn converts_to(&self, expected: &Type) -> bool {
         self.to_sql(expected, &mut BytesMut::new()).is_ok()
     }
+}
+
+/// Rounds down, as in Python.
+pub fn floor_divide(left: i64, right: i64) -> Option<i64> {
+    let quotient = left.checked_div(right)?;
+    let is_rounded_up = left % right != 0 && (left < 0) != (right < 0);
+    Some(quotient - i64::from(is_rounded_up))
+}
+
+/// Has the sign of `right`, as in Python.
+pub fn floor_remainder(left: i64, right: i64) -> Option<i64> {
+    if right == 0 {
+        return None;
+    }
+    // Only `i64::MIN % -1` wraps, to the correct 0.
+    let remainder = left.wrapping_rem(right);
+    let has_wrong_sign = remainder != 0 && (remainder < 0) != (right < 0);
+    Some(remainder + if has_wrong_sign { right } else { 0 })
 }
 
 /// A scalar from the IR.
@@ -185,6 +271,25 @@ mod tests {
                 expected,
                 "{text:?} as {kind}"
             );
+        }
+    }
+
+    #[test]
+    fn divides_like_python() {
+        let cases = [
+            (7, 2, Some(3), Some(1)),
+            (-7, 2, Some(-4), Some(1)),
+            (7, -2, Some(-4), Some(-1)),
+            (-7, -2, Some(3), Some(-1)),
+            (-6, 2, Some(-3), Some(0)),
+            (1, i64::MIN, Some(-1), Some(i64::MIN + 1)),
+            (i64::MIN, i64::MAX, Some(-2), Some(i64::MAX - 1)),
+            (i64::MIN, -1, None, Some(0)),
+            (1, 0, None, None),
+        ];
+        for (left, right, quotient, remainder) in cases {
+            assert_eq!(floor_divide(left, right), quotient, "{left} // {right}");
+            assert_eq!(floor_remainder(left, right), remainder, "{left} % {right}");
         }
     }
 

@@ -18,6 +18,8 @@ pub struct Response {
     head: Box<[u8]>,
     /// `None` when the handler writes the body for each request.
     pub body: Option<Box<[u8]>>,
+    /// What to log when a handler returns it.
+    pub problem: Option<String>,
 }
 
 impl Response {
@@ -60,6 +62,7 @@ impl Response {
         Ok(Response {
             head: head.into_bytes().into(),
             body: body.map(|body| body.as_bytes().into()),
+            problem: None,
         })
     }
 
