@@ -15,7 +15,8 @@ use crate::database::{Query, Row};
 use crate::ir::{Mode, TableDef};
 use crate::response::Response;
 use plan::{Cond, Count};
-use store::{Column, Failure, Store, Table, Transaction, Value};
+pub use store::{Column, Migration, Store};
+use store::{Failure, Table, Transaction, Value};
 
 /// The most rows a handler may read at once, like Postgres.
 const MAX_ROWS: usize = 10_000;
@@ -55,6 +56,10 @@ fn table(def: &TableDef) -> Result<Table, String> {
             name: column.name.clone(),
             kind,
             nullable,
+            default: column
+                .default
+                .as_ref()
+                .and_then(|value| literal(kind, value)),
         });
     }
     let key = def
@@ -62,7 +67,23 @@ fn table(def: &TableDef) -> Result<Table, String> {
         .as_ref()
         .and_then(|key| columns.iter().position(|column| &column.name == key))
         .ok_or_else(|| format!("{name} has no key column: set `key=` on the class"))?;
+    if columns[key].kind == Kind::Decimal {
+        return Err(format!(
+            "{name}: a decimal cannot be the key of the native database yet"
+        ));
+    }
     Ok(Table::new(name.clone(), columns, key))
+}
+
+/// A default from the models, as a value of the column's kind.
+fn literal(kind: Kind, value: &serde_json::Value) -> Option<Value> {
+    match (kind, value) {
+        (Kind::Str, serde_json::Value::String(text)) => Some(Value::Text(text.clone())),
+        (Kind::Int, serde_json::Value::Number(number)) => number.as_i64().map(Value::Int),
+        (Kind::Float, serde_json::Value::Number(number)) => number.as_f64().map(Value::Float),
+        (Kind::Bool, serde_json::Value::Bool(value)) => Some(Value::Bool(*value)),
+        _ => None,
+    }
 }
 
 fn column_of<'t>(table: &'t Table, name: &str) -> Result<&'t Column, String> {
@@ -159,7 +180,12 @@ fn check_query(store: &Store, query: &Query) -> Result<(), String> {
             let table = find(table)?;
             optional(filter, table)?;
             for item in order {
-                column_of(table, &item.col)?;
+                if column_of(table, &item.col)?.kind == Kind::Decimal {
+                    return Err(format!(
+                        "{} is a decimal, which the native database cannot sort by yet",
+                        item.col
+                    ));
+                }
             }
             for count in [limit, offset].into_iter().flatten() {
                 if let Count::Arg { arg } = count {

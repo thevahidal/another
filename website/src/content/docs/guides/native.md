@@ -52,16 +52,16 @@ app = Another(database=Native("data/notes.data"))
 ## How it keeps your data
 
 - Each handler that writes is one transaction. The changes are appended to the file as one line, and the engine waits until the disk has it before it answers. A handler that fails, or answers with an error, changes nothing.
-- When the server starts it replays the file. A last line that was cut off, because the process was killed in the middle of a write, is dropped. Anything that was answered is there: a test kills a writer with `SIGKILL` and checks this.
+- When the server starts it replays the file. A last line that was cut off, because the process was killed in the middle of a write, is dropped, also when it was cut in the middle of a character. A write that fails, such as on a full disk, is cut back out of the file, so the next one never follows half of it. Anything that was answered is there: a test kills a writer with `SIGKILL` and checks this.
 - A damaged line in the middle of the file is not guessed at. The server refuses to start and says where.
 - The file is locked, so a second process cannot open it and corrupt it. Run one server per file. Its workers are threads of that process, so `--workers` is fine.
 - An `int` key that you do not give is the next number. A key that exists is a 409. A missing value for a column that cannot be null is a 422.
 
 ## What it cannot do yet
 
-- **Change a table.** If the models no longer match the file, the server refuses to start and says so. Migrations are next, and until then start a new file.
+- **Drop or rename a column, or change its type.** If the models no longer match the file, the server refuses to start and says what differs. [`db apply`](/another/guides/migrations/) adds tables and columns.
 - **Run SQL.** It runs calls on a Model, not `one(...)` or `many(...)`. The server says which query when it refuses.
 - **Look anything up but the key fast.** `get` and `filter(Note.id == ...)` are a tree lookup. Any other filter reads the table. All of it lives in memory.
 - **Compact the file.** It grows with every change.
-- **Compare a `Decimal`** column, or change a key with `update`.
+- **Compare or sort by a `Decimal`** column, use one as the key, or change a key with `update`. The server refuses to start rather than sort them wrongly.
 - **Let readers wait for nothing.** While a handler writes, other handlers wait for it.

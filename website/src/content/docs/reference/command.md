@@ -3,6 +3,14 @@ title: Command and settings
 description: Options of python -m another run and the environment variables the engine reads.
 ---
 
+## `python -m another db`
+
+```bash
+python -m another db diff|apply|check module:app
+```
+
+Compares the tables of the app's models with its database and shows (`diff`), makes (`apply`) or checks (`check`) the difference. See [Changing tables](/another/guides/migrations/).
+
 ## `python -m another run`
 
 ```bash
