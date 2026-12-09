@@ -5,31 +5,30 @@ description: What was measured, what it does not show, and how to repeat it.
 
 import Measurements from '../../../components/Measurements.astro';
 
-The engine uses much less CPU and memory in the app. It does not have better p99 latency, and it uses somewhat more CPU in Postgres.
+The engine uses much less CPU and memory in the app. It does not have clearly better p99 latency.
 
 <Measurements />
 
 | | Python + asyncpg | Native engine |
 |---|---|---|
-| App CPU per request, at 2,000 requests/s | 298 µs | 100 µs |
-| Peak memory | 194 MB | 29 MB |
-| p99 latency, at 2,000 requests/s | 1.54 ms | 3.14 ms |
-| Postgres CPU per request, at 2,000 requests/s | 91 µs | 112 µs |
-| Maximum throughput | 10,300 requests/s | 19,500 requests/s |
+| App CPU per request, at 2,000 requests/s | 308 µs | 99 µs |
+| Peak memory | 222 MB | 33 MB |
+| p99 latency, at 2,000 requests/s | 3.54 ms | 2.49 ms |
+| Postgres CPU per request, at 2,000 requests/s | 96 µs | 103 µs |
+| Maximum throughput | 10,000 requests/s | 19,900 requests/s |
+
+Each number is the median of 5 runs.
 
 ## What was measured
 
-One route that loads a user and their 10 posts by ID, from 10,000 users picked at random. Both sides ran the same two queries, with 4 workers and 2 database connections per worker.
+One route that loads a user and their 10 posts by ID, from 10,000 users picked at random. Both sides ran the same two queries, with 4 workers and 2 database connections per worker. The load generator kept 64 connections open, and each measurement lasted 10 seconds.
 
-The Python side was version 0.4 of this framework on Uvicorn with uvloop, httptools and asyncpg. It sends its two queries concurrently and skips asyncpg's reset query, so it makes no extra round trips. It is not a comparison with other frameworks.
-
-The script now compares against a plain ASGI app with no framework, so a run today will not reproduce the Python column above.
+The Python side is a plain ASGI app on Uvicorn with uvloop, httptools and asyncpg, with no framework. It sends its two queries concurrently and skips asyncpg's reset query, so it makes no extra round trips. It is not a comparison with any framework, which would do more work per request.
 
 ## What to keep in mind
 
-- **It was one run, on a busy laptop.** The numbers come from [pull request #1](https://github.com/thevahidal/another/pull/1) and are indicative only.
-- **The p99 difference is noise.** Later repeat runs did not show a clear winner, so expect no improvement.
-- **The higher Postgres CPU is real.** The engine spreads the queries of a request over two connections, so they run in parallel.
+- **The laptop was busy.** The 1-minute load average on its 8 cores was between 5 and 15, benchmark included, so the numbers are indicative only.
+- **The p99 difference is noise.** At 2,000 requests/s it ranged from 1.5 to 143 ms for Python and from 1.4 to 3.5 ms for the engine, and neither side won every run.
 - **The load generator and Postgres ran on the same 8 cores** as the servers. Maximum throughput says little about a real server, which is why the other rows use a fixed load.
 
 ## Run it yourself
