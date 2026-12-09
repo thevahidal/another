@@ -1,11 +1,12 @@
 # Syntax for 0.5
 
-Steps 1 to 7 of the [plan](#steps) are built, and step 8 is in progress. It replaces the handler syntax of 0.4 and needs Python 3.14.
+The syntax of 0.5, with the redesign that follows it: errors are raised, queries live in `another.db`, inputs say where they come from, constraints go in `Annotated`, and tables can be `Model` classes. It needs Python 3.14.
 
 ```python
 from dataclasses import dataclass
 
-from another import Another, many, one
+from another import Another
+from another.db import many, one
 
 app = Another()
 
@@ -41,15 +42,40 @@ numbered SQL parameters. An unknown user is a 404 without writing anything.
 1. **The engine runs every handler; uvicorn and granian stay as optional servers in front of it.** Approved.
    Pending: the user decides. See [Servers](#servers).
 2. **`one` answers 404 when there is no row**, and `maybe` returns `None` instead. Approved.
-3. **A handler that is not GET or HEAD is one transaction**, and `abort` rolls it back. GET and HEAD are read-only. Approved.
+3. **A handler that is not GET or HEAD is one transaction**, and a `raise` rolls it back. GET and HEAD are read-only. Approved.
 
 ## Inputs
 
-As in 0.4, without `req`: a name in the path is a path param, a dataclass is the JSON body, and anything else
-is a query param. Every argument needs a type hint, and a default makes it optional.
+A name in the path is a path param, a dataclass is the JSON body, and anything else is a query param. Every argument needs a type hint, and a default makes it optional. To say where a value comes from, wrap its type, with the names from `another.http`:
 
-New in 0.5: body fields can be dataclasses and lists. A dataclass that contains itself is refused. Errors name the place:
+```python
+from another.http import Bearer, Cookie, Header, Name, Query
+
+def handler(token: Bearer, user_agent: Header[str], theme: Cookie[str] = "light", page: Query[int] = 1,
+            key: Header[Annotated[str, Name("X-Api-Key")]] = ...) -> ...
+```
+
+- `Header[T]` reads the header named like the argument, with `_` as `-`, in lower case. `Name("...")` gives another name. The first header with a name wins.
+- `Cookie[T]` reads one cookie of the `cookie` header by the argument's name.
+- `Bearer` is a `str` from `Authorization: Bearer <token>`. A missing or malformed header is a 401 `Bearer token required`.
+- Headers and cookies are one value, as query params are, with the same rules for defaults and `None`. `Query[T]` and `Body[T]` say the same as the rules above, and `Body` needs a dataclass.
+- Not yet: lists and dataclasses as headers, a `Headers` mapping, a `Request` object, and the response side (`Set-Cookie`, `Location`, `ETag`).
+
+Body fields can be dataclasses and lists. A dataclass that contains itself is refused. Errors name the place:
 `{"error": "body.lines[2].quantity: expected int"}`.
+
+## Validation
+
+`Annotated` carries constraints from `another.validate`, which the engine checks after the type, on body fields at any depth and on every other input:
+
+| Constraint | Applies to | Error |
+|---|---|---|
+| `Length(min, max)` | `str` (characters), `list` (items) | `length must be 1 to 80`, `must have at most 10 items` |
+| `Range(min, max)` | `int`, `float` | `must be at least 13`, `must be at most 120` |
+| `Pattern(regex)` | `str` | `must match ^[A-Z]{2}$` |
+| `Email` | `str` | `not a valid email` |
+
+`None` is not checked. A constraint on the wrong type, a bad regex or a default that breaks its own constraint stops startup. `Pattern` uses Rust's `regex` syntax. Not yet: cross-field rules, constraints inside `list[...]`, `Decimal` and date ranges, and all problems at once instead of the first.
 
 ## Output
 
@@ -76,17 +102,18 @@ The status is 200 unless given, or 204 for `-> None`. One route has one success 
 
 ## Errors
 
-`abort(status, message)` ends the handler with `{"error": message}`. Without a message it is the standard phrase,
-such as `Not Found`. Its type is `NoReturn`, so type checkers know that nothing follows:
+`raise NotFound("message")` ends the handler with `{"error": message}`. Without a message it is the standard phrase, such as `Not Found`. The classes are in `another.errors`: `BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `Unprocessable` and `TooManyRequests`, which are 400, 401, 403, 404, 409, 422 and 429. For another status, write `HTTPError(418, "message")`, or a subclass with `status = 418`. The message must be a constant, and `raise ... from` is refused.
 
 ```python
 if limit > MAX_PAGE:
-    abort(422, "limit: at most 100")
+    raise Unprocessable("limit: at most 100")
 
-post = maybe(Post, t"select * from posts where id = {id}") or abort(404, "No such post")
+post = maybe(Post, t"select * from posts where id = {id}")
+if post is None:
+    raise NotFound("No such post")
 ```
 
-`abort` is a function because `raise` cannot follow `or`.
+A `maybe` followed at once by `if x is None: raise ...`, or a `many` or `execute` followed by `if not x: raise ...`, is one query with a `missing` answer, so it still runs together with the queries around it. Any other `if` ends the group.
 
 ## Queries
 
@@ -100,7 +127,7 @@ post = maybe(Post, t"select * from posts where id = {id}") or abort(404, "No suc
 - `T` is a dataclass, or a scalar such as `int` for a single column: `total = one(int, t"select count(*) from posts")`.
 - `one` and `maybe` with more than one row is a logged 500. Write `limit 1` if you mean the first.
 - `{...}` is always a value sent beside the SQL, never text in it. An f-string is a type error.
-- A query stands alone after `=` or `return`, or as a statement for `execute`. Only `or abort(...)` may follow it.
+- A query stands alone after `=` or `return`, or as a statement for `execute`. Nothing may be combined with it.
 - `!r` and `:format` in a t-string are errors.
 
 ### Optional filters
@@ -143,7 +170,7 @@ makes it safe. A null that does arrive there is a logged 500, also after an oute
 @app.post("/orders", status=201)
 def create_order(body: NewOrder) -> Order:
     if not body.lines:
-        abort(422, "body.lines: expected at least one")
+        raise Unprocessable("body.lines: expected at least one")
     order = one(Order, t"insert into orders (customer) values ({body.customer}) returning *")
     execute(
         t"insert into lines (orders, product, quantity) values ({order.id}, {line.product}, {line.quantity})"
@@ -155,7 +182,7 @@ def create_order(body: NewOrder) -> Order:
 def delete_post(id: int) -> None:
     deleted = execute(t"delete from posts where id = {id}")
     if not deleted:
-        abort(404)
+        raise NotFound()
 ```
 
 - `body.lines` is a list in the body, which needs step 7.
@@ -168,9 +195,12 @@ def delete_post(id: int) -> None:
 ```python
 @app.post("/users", status=201)
 def sign_up(name: str) -> User:
-    return maybe(User, t"""
+    user = maybe(User, t"""
         insert into users (name) values ({name}) on conflict (name) do nothing returning *
-    """) or abort(409, "Name is taken")
+    """)
+    if user is None:
+        raise Conflict("Name is taken")
+    return user
 ```
 
 ### Transactions
@@ -184,7 +214,7 @@ Any other handler with queries is one read-write transaction:
 - It always starts with `BEGIN`, also for a single statement.
 - `COMMIT` is sent only after the response body is built, because building it can still fail. The response is sent
   after Postgres confirms the commit.
-- `abort`, a missing row or any failure rolls everything back.
+- A `raise`, a missing row or any failure rolls everything back.
 - A deadlock is a logged 500.
 - A connection lost during `COMMIT` is a logged 500 and is never retried, because nobody knows if it was saved.
 - If a table changed under a prepared query before `COMMIT`, the handler is rolled back and runs once more from the start.
@@ -194,7 +224,7 @@ A handler has 10 seconds in total, waiting for a connection included. After that
 
 ## Inside a handler
 
-Statements: `name = expression`, `if`/`elif`/`else`, `return`, `abort(...)` and `execute(...)`.
+Statements: `name = expression`, `if`/`elif`/`else`, `return`, `raise ...` and `execute(...)`.
 A name is assigned once on each path, so both branches of an `if` may assign the same one, with the same type.
 
 Expressions:
@@ -204,11 +234,35 @@ Expressions:
 - `+`, `-`, `*`, `//` and `%` on numbers, with Python's rounding; `min`, `max` and `len`;
 - module-level constants such as `MAX_PAGE = 100`, read once at startup.
 
-Truth works as in Python: `None`, `0`, `""` and an empty list are false. `maybe(int, ...) or abort(404)` is an
-error, because a stored `0` would be a 404. Integers have 64 bits; overflow is a logged 500.
+Truth works as in Python: `None`, `0`, `""` and an empty list are false. A stored `0` is false, so check a `maybe(int, ...)` with `is None`, not with `not`. Integers have 64 bits; overflow is a logged 500.
 
 Anything else is a `CompileError` with the file, the line and what to write instead. Not in 0.5: loops,
 f-strings, string methods, comprehensions (except in `execute`), your own functions, and `try`.
+
+## Models
+
+A `Model` is a dataclass for one table, from `another.db`. Calls on it compile to the same `fetch` as raw SQL, so nothing about the engine, the groups, the transactions or the startup checks differs.
+
+```python
+class User(Model, table="people", key="id"):   # table defaults to the snake-case class name + "s"
+    id: int
+    name: str
+    bio: str | None
+
+User.get(id)                                              # one, 404 `User not found`
+User.filter(User.age >= min_age, User.name == name).order_by(desc(User.age), User.id).limit(20).all()
+User.first(User.id > id)                                  # maybe, `limit 1`
+User.count(User.active)                                   # one(int)
+User.create(name=name)                                    # insert ... returning
+User.filter(User.id == id).update(name=name)              # execute, the number of rows
+User.filter(User.id == id).delete()
+```
+
+- Chain `filter`, `order_by`, `limit` and `offset` in any order, then end with `all`, `first`, `count`, `update` or `delete`. `get` and `create` start a query on their own.
+- A condition compares a column of the class with a value, `is None` / `is not None`, or is a `bool` column. `and`, `or` and `not` join them; several arguments are `and`ed. Values are parameters, never text. Column names are quoted.
+- An optional input that is `None` leaves its comparison out, for reads: it becomes `($1 is null or "age" >= $2)`. Any other optional value, and every optional value in a write, is an error.
+- `update` and `delete` without a `filter` are refused. In GET and HEAD handlers writes are refused, as for raw SQL.
+- Not yet: `in` (the engine cannot send a list as a value), relations, joins, `create_many` and migrations. Raw SQL covers them, because a model is also a row type.
 
 ## Types
 
@@ -296,9 +350,11 @@ found in review of 0.4 were differences between the two. With `one`, transaction
 its own Postgres driver and type conversions. If the user wants to keep it, that is the price.
 
 We also lose Python as the reference to test against. Handlers stay valid Python, so our own tests can still call
-them with fake `one`, `maybe`, `many`, `execute` and `abort`, and compare with the engine.
+them with fake `one`, `maybe`, `many` and `execute`, and compare with the engine.
 
 ## Changes to the first sketch
+
+History: the sketch used `abort(...)` and `or`; the redesign replaced both with `raise` and an `if`.
 
 | Sketch | Here | Why |
 |---|---|---|
@@ -358,6 +414,8 @@ Values become expression trees, and rows have types.
 ```
 
 - Types and fields are referred to by number, because two modules can both have a `User`.
+- An input's `in` is `path`, `query`, `body`, `header`, `cookie` or `bearer`. For a header or cookie, `name` is the header (in lower case) or cookie name, and `bearer` always reads `authorization`. A missing `bearer` is a 401.
+- An input may have `"check": {"min_length", "max_length", "min", "max", "pattern", "email"}`, and a type may have `"checks"`, one entry or `null` for each field. Only the input reader uses them, so no other type changes. Lengths count characters or items, bounds are ints or floats, and a default that fails its check stops startup.
 - Statements: `fetch`, `let`, `if` with `condition`, `then` and `else`, `return` and `abort`. `{"return": null}` has no body.
 - An input without `default` is required. A body input's type may be any type tree. A field of a type may have a
   default as a third element, like `["quantity", "int", 1]`, which the engine uses when the key is missing from a body.
@@ -371,12 +429,12 @@ Values become expression trees, and rows have types.
   `{"float": v}` for `float(n)`. A float `lit` is written with a `.` or an exponent. Ints and floats never meet in the IR:
   an int literal beside a float is sent as a float when it is exact.
 - A query in a `fetch` may have `"missing": {"status": 404, "message": "User not found"}`, for `one` and for
-  `or abort(...)`. After a group's answers arrive, the engine goes through its queries in source order: a failure is a
+  an `if x is None: raise ...` after it. After a group's answers arrive, the engine goes through its queries in source order: a failure is a
   500, and a query with `missing` and no row answers with it. So the first query in the code that failed or has no row
   decides, also within a group. Only then are the locals set.
   The compiler only groups queries whose arguments cannot fail, so a 500 from an argument cannot overtake a 404.
 - `execute` is a query with `"mode": "execute"` and no `row`. Its local is the `int` number of changed rows, and it may
-  have `missing` from `or abort(...)`. A bare `execute(...)` still gets a local.
+  have `missing` from an `if not x: raise ...` after it. A bare `execute(...)` still gets a local.
 - `fetch` is the only place where a handler waits. The compiler, not the engine, decides what is fetched together.
 - An argument's `type` is its Python type, for checks and for parameters that Postgres cannot infer.
 - `at` lets the engine's startup errors name the file and line.
@@ -384,7 +442,7 @@ Values become expression trees, and rows have types.
 ### Dependent queries
 
 Only queries that directly follow each other, in a GET or HEAD handler, and do not use each other's results are fetched
-together. An `if` or an `abort(...)` between them always ends the group, so a query never runs that the code does not
+together. An `if` or a `raise` between them always ends the group, except the check that becomes `missing`, so a query never runs that the code does not
 reach, except after a missing row of `one` in the same group. If several queries in a group fail or miss their row, the
 first in the source decides the response. In other handlers queries run one by one, in order.
 
@@ -410,7 +468,7 @@ So `where author = {user.id}` costs a second round trip, and `where author = {id
 - **A pool with one connection for tests**, which holds the outer transaction that `TestClient` rolls back. It is a
   separate mode, because the normal pool gives each handler any free connection.
 
-## Steps
+## Steps of 0.5
 
 Each can be merged by itself, with tests and the blog example updated.
 
@@ -433,6 +491,8 @@ Each can be merged by itself, with tests and the blog example updated.
 
 - Serializable transactions. Handlers have no effects outside the database, so the engine could retry them safely
   after a conflict. That is rare among frameworks and worth a step after 0.5.
-- Headers and cookies as inputs: decide with auth in 0.6.
+- Not built from the redesign (see `docs/plan.md`): relations and `Shape` classes, `Patch[T]` bodies, unions of dataclasses, `Page[T]`,
+  `create_many`, list values in SQL (and so `in`), `Headers` and `Request`, dynamic response headers and cookies, cross-field validators,
+  all validation errors at once, and auth beyond `Bearer`.
 - Splitting an app over files works by importing `app`; prefixes and groups are not designed.
 - Rows that contain lists, such as posts with their comments in one query.

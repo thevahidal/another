@@ -5,6 +5,8 @@ description: Connect an app to Postgres, read rows with one, maybe and many, and
 
 Postgres is a connector: an app works without it. It is built in, and it is the only connector so far. Set `DATABASE_URL` before starting the server.
 
+This page is about raw SQL in t-strings. For tables as classes, with `get`, `filter` and `create`, see [Models](/another/guides/models/).
+
 ```python title="main.py"
 from dataclasses import dataclass
 

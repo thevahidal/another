@@ -13,34 +13,24 @@ State of 0.5 (draft PR #8, branch `syntax`, not released):
 4. Merge PR #8 (breaking: `feat!:`). release-please then proposes 0.5.0; merge it and check both packages on PyPI.
 5. Client disconnects do not cancel requests, so abandoned slow requests hold the pool (found in the step 5 review).
 
-## Syntax redesign (proposed, not started)
+## Syntax redesign (built on branch `redesign`)
 
-Goal: handlers read as elegant Python. Dropping `abort`, `one`/`maybe`/`many` and the flat `another` imports. Breaking changes are fine.
+Done, each with tests: Windows wheel and a portable stop signal in the engine; `raise` with `HTTPError` subclasses in place of `abort`, and `another.db`, `another.errors`, `another.http`, `another.validate` in place of imports from `another`; `Query`, `Body`, `Header`, `Cookie` and `Bearer` inputs; `Length`, `Range`, `Pattern` and `Email` constraints; `Model` with `get`, `first`, `all`, `count`, `create`, `filter`, `order_by`, `limit`, `offset`, `update` and `delete`, raw SQL beside it. The engine also no longer fails a prepare inside `TestClient`'s transaction after startup (the blog's `GET /posts` returned 500 there).
 
-Steps, each mergeable:
+Not built, in the order I would take them:
 
-1. Windows wheel in the release workflow; check it installs.
-2. `raise NotFound(...)` and `raise HTTPError(...)` instead of `abort`; imports split into `another.db`, `another.errors`, `another.http`.
-3. Explicit inputs: `Query[T]`, `Body[T]`, `Header[T]`, `Cookie[T]`, `Headers`, a read-only `Request`; `Bearer` and other auth types.
-4. Validation constraints with `Annotated` (`Length`, `Range`, ...), enforced by the engine.
-5. `Model` ORM: `get`, `filter`, `first`, `all`, `create`, `update`, `delete`, FK traversal, `Model.raw(T, t"...")`.
-6. Rewrite docs, blog example and tests.
+1. List values in SQL (the engine cannot send arrays), then `in` in the ORM and `Header[list[str]]`.
+2. Relations: a foreign key in a shape is one join, a reverse list one batched query, never one per row. `Shape` classes derived from a `Model`. `create_many`.
+3. `Patch[T]` bodies (missing differs from `null`) and unions of dataclasses with a `Literal` tag. Both need engine input changes.
+4. `Page[T]` with `.page(limit, offset)` and its `total`.
+5. Validation: all problems at once, `Decimal` and date ranges, cross-field validators, constraints inside `list[...]`.
+6. `Headers` and `Request` (read-only), and the response side: `Set-Cookie`, `Location`, `ETag`, redirects.
+7. Auth beyond `Bearer` (sessions, permissions), CORS, rate limits, a general dependency mechanism for `CurrentUser`.
+8. Migrations, or a decision to check models against SQL files only.
 
-Design decisions (from the order-system sketch):
+Considered, not scheduled: OpenAPI and docs from types, typed settings, logging and request ids, file upload and streaming, background tasks, WebSockets, SSE, model factories for tests, route groups, prefixes and versioning, a defined allowed-Python subset or inlined helper functions, errors declared in the signature.
 
-- Unions of dataclasses are allowed only with a `Literal` field in every case as the tag; IR gets a `union` type.
-- No `...` for required: a field without a default is required, and `@dataclass(kw_only=True)` lifts the ordering rule.
-- `Patch[T]` is a body type for PATCH: the engine tells missing from `null`. In MVP it can only be passed to `Model.update`.
-- Filters are typed expressions: `Order.placed >= since`. A comparison with an optional handler input that is `None` is skipped.
-- Forward FK in a shape is one join; a reverse list is one extra batched query, never one per row.
-- `Page[T]` is the only generic; `.page(limit, offset)` adds `total`. Own generics are a compile error.
-- `create_many` compiles to the existing batched `execute`.
-
-Decide before step 5: where the schema comes from (models and migrations, or SQL files checked at startup); relations without N+1; ORM writes inside the handler transaction; errors declared in the signature; dependency injection.
-
-Considered, not scheduled: auth sessions and permissions, CORS, rate limits, pagination type, OpenAPI and docs from types, typed settings, logging and request ids, file upload and streaming, background tasks, WebSockets, SSE, model factories for tests, route groups, prefixes and versioning, dynamic response headers and cookies (`Set-Cookie`, `Location`, `ETag`), a defined allowed-Python subset or inlined helper functions, compiler error quality.
-
-Open: escape hatch to real Python for work that cannot compile (Stripe, email), or "Python describes, Rust runs, no exceptions". Open: release 0.5 first, or redesign first.
+Open: an escape hatch to real Python for work that cannot compile (Stripe, email), or "Python describes, Rust runs, no exceptions".
 
 ## Later milestones (docs/goals.md)
 

@@ -44,13 +44,26 @@ $ curl "localhost:8000/users/7/posts" -H "content-type: application/json" -d '{"
 | Its type is a dataclass | JSON body |
 | Anything else | Query string |
 
+To say where a value comes from, wrap its type. `Query[int]`, `Body[Order]`, `Header[str]`, `Cookie[str]` and `Bearer` come from `another.http`:
+
+```python
+from another.http import Bearer, Cookie, Header, Query
+
+@app.get("/me")
+def me(token: Bearer, user_agent: Header[str], theme: Cookie[str] = "light", page: Query[int] = 1) -> str: ...
+```
+
+- A header is found by the argument's name, with `_` turned into `-` and no regard for case: `user_agent` reads `User-Agent`. For another name write `Header[Annotated[str, Name("X-Api-Key")]]`, with `Name` from `another.http`.
+- A cookie is found by the argument's name, as it is.
+- `Bearer` reads `Authorization: Bearer <token>` and gives the token. A missing or malformed header is a `401` with `{"error":"Bearer token required"}`, and the handler never runs.
+- A header or cookie is one value, like a query input: `str`, `int`, `bool`, ..., or `T | None` with the default `None`. The first header with a name wins. The error names it: `{"error":"header.user-agent: required"}`.
 - A path input has no default and can't be `None`.
 - A query input without a default is required. It can be `T | None` only if its default is `None`.
 - A handler has at most one body input, with any name and no default. Use `body` as a whole, or its fields, like `body.title`.
 
 ## Types
 
-The types are `str`, `int`, `bool`, `float`, `Decimal`, `date`, `datetime`, `UUID` and `Literal` of strings. Custom validation is not supported.
+The types are `str`, `int`, `bool`, `float`, `Decimal`, `date`, `datetime`, `UUID` and `Literal` of strings. [Constraints](/another/guides/validation/) like `Length` and `Range` go in `Annotated`.
 
 | Type | In the path or query | In JSON |
 |---|---|---|

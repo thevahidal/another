@@ -91,7 +91,21 @@ def delete_post(id: int) -> None:
         raise NotFound("No such post")
 ```
 
-Queries are [t-strings](https://docs.python.org/3.14/library/string.templatelib.html), so `{id}` is always a parameter and never text in the SQL. At startup each query is prepared and its columns are checked against the dataclass. A missing author is a 404, and a handler that writes is one transaction. See the [Postgres connector](https://thevahidal.github.io/another/connectors/postgres/).
+Tables can also be classes, which compile to the same checked SQL:
+
+```python
+from another.db import Model
+
+class Author(Model):
+    id: int
+    name: str
+
+@app.get("/authors/{id}")
+def get_author(id: int) -> Author:
+    return Author.get(id)
+```
+
+Queries in SQL are [t-strings](https://docs.python.org/3.14/library/string.templatelib.html), so `{id}` is always a parameter and never text in the SQL. At startup each query is prepared and its columns are checked against the dataclass. A missing author is a 404, and a handler that writes is one transaction. See [Models](https://thevahidal.github.io/another/guides/models/) and the [Postgres connector](https://thevahidal.github.io/another/connectors/postgres/).
 
 ## Before you use it
 
