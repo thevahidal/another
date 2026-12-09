@@ -335,11 +335,6 @@ def rejected_handlers():
     def field_without_body(req, body: NewPost):
         return Response(title)
 
-    def truthy_int(req, page: int):
-        if page:
-            return Response({})
-        return Response({})
-
     def mixed_types(req, page: int):
         if page == "1":
             return Response({})
@@ -369,17 +364,6 @@ def rejected_handlers():
         page = db.one("SELECT 1")
         return Response(page)
 
-    def input_arithmetic(req, page: int):
-        return Response(page + 1)
-
-    def negative_input(req, page: int):
-        return Response({"page": -page})
-
-    def arithmetic_in_condition(req, page: int):
-        if page * 2 == 4:
-            return Response({})
-        return Response({})
-
     def negative_literal(req, page: int):
         return Response({"offset": -1, "page": str(page)})
 
@@ -389,16 +373,12 @@ def rejected_handlers():
     return signature_errors, [
         (unknown_field, "NewPost has no field 'nope'"),
         (field_without_body, "'title' is not an input"),
-        (truthy_int, "condition must be a bool"),
         (mixed_types, "cannot compare int with str"),
         (bool_and_int, "cannot compare int with bool"),
         (big_literal, "64 bits"),
         (never_none, "never None"),
         (equals_none, "using `is None`"),
         (replaced_input, "already used"),
-        (input_arithmetic, "`page \\+ 1` is valid Python, but arithmetic is not supported yet"),
-        (negative_input, "`-page` is valid Python"),
-        (arithmetic_in_condition, "`page \\* 2` is valid Python"),
         (negative_literal, "`str` cannot be called here"),
         (input_in_header, "literal"),
     ]

@@ -5,6 +5,7 @@ import json
 
 from . import db
 from .exceptions import HTTPException
+from .expressions import Value
 from .handler import HandlerCompiler
 from .inputs import MAX_INPUTS, Input
 from .response import Response
@@ -30,7 +31,6 @@ class LegacyCompiler(HandlerCompiler):
         self.request_name = self.handler.__code__.co_varnames[0]
         self.params = []
         self.queries = []
-        self.results = {}
 
     def compile(self) -> dict:
         function = find_function(self.handler)
@@ -40,10 +40,10 @@ class LegacyCompiler(HandlerCompiler):
             body = body[1:]
 
         code = self.block(body)
-        if self.not_none is not None:
+        if self.scope is not None:
             raise self.error(function.body[-1], "every path must end in `return` or `raise`")
 
-        inputs = [*self.inputs.items, *[Input(name, str, source="path") for name in self.params]]
+        inputs = [*self.route.inputs.items, *[Input(name, str, source="path") for name in self.params]]
         if len(inputs) > MAX_INPUTS:
             raise self.error(function, f"more than {MAX_INPUTS} inputs, with `{self.request_name}.params`")
         return {"inputs": [self.types.input(item) for item in inputs], "queries": self.queries, "code": code}
@@ -65,17 +65,17 @@ class LegacyCompiler(HandlerCompiler):
         if len(self.queries) == MAX_QUERIES:
             raise self.error(node, f"more than {MAX_QUERIES} queries")
         code = self.handler.__code__
-        if name in code.co_varnames[:code.co_argcount + code.co_kwonlyargcount] or name in self.results:
+        if name in code.co_varnames[:code.co_argcount + code.co_kwonlyargcount] or name in self.scope.names:
             raise self.error(node, f"name {name!r} is already used")
         if not is_valid_unicode(sql):
             raise self.error(node, "SQL is not valid Unicode")
 
         arguments = [self.query_argument(arg) for arg in args]
-        self.results[name] = {"query": len(self.queries)}, Row | None if mode == "one" else list[Row]
+        self.scope.names[name] = Value({"query": len(self.queries)}, Row | None if mode == "one" else list[Row])
         self.queries.append({"sql": sql, "mode": mode, "args": arguments})
 
     def query_argument(self, node) -> dict:
-        value, _ = self.infer(node)
+        value = self.infer(node).ir
         if "input" not in value and not isinstance(value.get("lit"), str):
             raise self.error(node, 'a query argument must be an input, req.params["name"] or a string literal')
         return value
@@ -92,15 +92,13 @@ class LegacyCompiler(HandlerCompiler):
                 raise self.error(node, "queries must come before any other statement")
         raise self.error(node, "handler may only contain `if`, `return` and `raise`")
 
-    def infer(self, node) -> tuple:
+    def infer(self, node) -> Value:
         match node:
-            case ast.Name(id=name) if name in self.results:
-                return self.results[name]
             case ast.Subscript(
                 value=ast.Attribute(value=ast.Name(id=self.request_name), attr="params"), slice=ast.Constant(value=str(name)),
             ):
-                return self.param(node, name), str
-            case ast.Subscript(value=ast.Name(id=name)) if name in self.results:
+                return Value(self.param(node, name), str)
+            case ast.Subscript(value=ast.Name(id=name)) if name in self.scope.names and "query" in self.scope.names[name].ir:
                 raise self.error(node, f"{name!r} can only be used whole: select just the columns you need and write `{name}`")
             case ast.Subscript(value=value):
                 # Gives the reason why the value itself is refused.
@@ -114,7 +112,7 @@ class LegacyCompiler(HandlerCompiler):
             raise self.error(node, f"path {self.route.path!r} has no parameter {name!r}")
         if name not in self.params:
             self.params.append(name)
-        return {"input": len(self.inputs.items) + self.params.index(name)}
+        return {"input": len(self.route.inputs.items) + self.params.index(name)}
 
     def respond(self, node) -> dict:
         call = node.value
@@ -128,7 +126,7 @@ class LegacyCompiler(HandlerCompiler):
         body = self.json(call.args[0])
         status = self.status(options["status"]) if "status" in options else Status.HTTP_200_OK
         headers = self.headers(options["headers"]) if "headers" in options else []
-        self.not_none = None
+        self.scope = None
         return {"respond": {"status": status, "headers": [["content-type", "application/json"], *headers], "body": body}}
 
     def json(self, node) -> list:
@@ -139,14 +137,14 @@ class LegacyCompiler(HandlerCompiler):
                     raise self.error(node, "the keys of response data must be string literals")
                 # As in Python, the last of two equal keys wins.
                 items = {key.value: value for key, value in zip(keys, values)}
-                return self.join("{", [[{"json": f"{self.dump(node, key)}:"}, *self.json(value)] for key, value in items.items()], "}")
+                return self.wrap("{", [[{"json": f"{self.dump(node, key)}:"}, *self.json(value)] for key, value in items.items()], "}")
             case ast.List(elts=items) | ast.Tuple(elts=items):
-                return self.join("[", [self.json(item) for item in items], "]")
+                return self.wrap("[", [self.json(item) for item in items], "]")
             case ast.Constant(value=float(number)) | ast.UnaryOp(op=ast.USub(), operand=ast.Constant(value=float(number))):
                 return [{"json": self.dump(node, ast.literal_eval(node))}]
-        return [self.infer(node)[0]]
+        return [self.infer(node).ir]
 
-    def join(self, start: str, items: list, end: str) -> list:
+    def wrap(self, start: str, items: list, end: str) -> list:
         parts = [{"json": start}]
         for number, item in enumerate(items):
             parts += [{"json": ","}, *item] if number else item
@@ -168,7 +166,7 @@ class LegacyCompiler(HandlerCompiler):
         message = self.constant(call.args[1], "message") if len(call.args) == 2 else None
         if not isinstance(message, str | None) or not is_valid_unicode(message or ""):
             raise self.error(call, "message must be a string literal")
-        self.not_none = None
+        self.scope = None
         return {"abort": {"status": status, "message": HTTPException(status, message).message}}
 
     def constant(self, node, name: str):

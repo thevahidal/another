@@ -41,7 +41,7 @@ def get_drink(name: str, large: bool = False) -> Drink:
 
 @app.post("/orders", status=201)
 def create_order(order: Order) -> Order:
-    if order.cups == 0:
+    if order.cups < 1:
         abort(422, "Order at least one cup")
     return order
 ```
@@ -51,7 +51,7 @@ Restart the server and order something:
 ```console
 $ curl localhost:8000/orders -H "content-type: application/json" -d '{"drink": "tea", "note": "No sugar"}'
 {"drink":"tea","cups":1,"note":"No sugar"}
-$ curl localhost:8000/orders -H "content-type: application/json" -d '{"drink": "tea", "cups": 0}'
+$ curl localhost:8000/orders -H "content-type: application/json" -d '{"drink": "tea", "cups": -2}'
 {"error":"Order at least one cup"}
 $ curl localhost:8000/orders -H "content-type: application/json" -d '{"cups": 2}'
 {"error":"body.drink: required"}
@@ -63,14 +63,14 @@ An argument whose type is a dataclass is the JSON body. A field with a default i
 
 ## Ask for too much
 
-What about a negative number of cups? Change the first condition to `order.cups < 1` and restart:
+It would be nice to say how many cups were ordered. Change the message to `f"{order.cups} cups is not enough"` and restart:
 
 ```text
 Cannot compile cafe:app
-/app/cafe.py:36: `order.cups < 1` is valid Python, but this comparison is not supported yet
+/app/cafe.py:37: `f'{order.cups} cups is not enough'` is valid Python, but f-strings are not supported yet
 ```
 
-Handlers are compiled and [only some of Python](/another/reference/python/) is supported. The server tells you at startup instead of failing on a request. Comparisons like this are [planned for 0.5](/another/project/roadmap/). Change it back to `== 0`.
+Handlers are compiled and [only some of Python](/another/reference/python/) is supported. The server tells you at startup instead of failing on a request. Change it back to the plain message.
 
 ## Where to go from here
 

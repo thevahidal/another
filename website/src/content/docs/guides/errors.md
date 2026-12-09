@@ -22,7 +22,7 @@ $ curl localhost:8000/rooms/13
 {"error":"There is no room 13"}
 ```
 
-The handler stops there, so you don't write `return` or `raise`. The status is a number from 400 to 599. Without a message it is the standard one, such as `Not Found`. Both must be literals.
+The handler stops there, so you don't write `return` or `raise`. The status is a number from 400 to 599. Without a message it is the standard one, such as `Not Found`. Both must be literals or [constants](/another/reference/python/#values).
 
 In a handler [with queries](/another/connectors/postgres/), write `raise HTTPException(404, "...")` instead.
 
@@ -38,7 +38,7 @@ The engine answers these itself, always as `{"error":"..."}`:
 | `413` | The body is larger than 1 MiB |
 | `422` | An [input](/another/guides/inputs/#errors) is missing, has the wrong type or doesn't fit its query |
 | `431` | The request line and headers are larger than 16 KiB |
-| `500` | A query failed or took more than 5 seconds. The reason is logged, not sent |
+| `500` | A query failed or took more than 5 seconds, a number didn't fit in 64 bits, or something was divided by zero. The reason is logged, not sent |
 | `501` | The request uses `Transfer-Encoding`, such as a chunked body |
 | `503` | No database connection was free within 1 second |
 | `505` | The HTTP version is not 1.0 or 1.1 |

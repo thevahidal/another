@@ -249,7 +249,7 @@ def rejected_handlers():
         return Response({})
 
     def global_name(req):
-        return Response({"message": MESSAGE})
+        return Response({"message": json})
 
     def closure(req):
         return Response({"message": captured})
@@ -366,21 +366,6 @@ def rejected_handlers():
 
     def int_comparison(req):
         if req.params["id"] == 1:
-            return Response({})
-        return Response({})
-
-    def chained_comparison(req):
-        if "1" == req.params["id"] == "1":
-            return Response({})
-        return Response({})
-
-    def less_than(req):
-        if req.params["id"] < "1":
-            return Response({})
-        return Response({})
-
-    def truthy_condition(req):
-        if req.params["id"]:
             return Response({})
         return Response({})
 
@@ -521,7 +506,7 @@ def rejected_handlers():
     return [
         (decorated, "direct call"),
         (async_handler, "async"),
-        (global_name, "'MESSAGE' is not an input"),
+        (global_name, "'json' is not an input"),
         (closure, "'captured' is not an input"),
         (request_data, "req.query cannot be compiled: add a typed argument"),
         (request_body, "request.body cannot be compiled: add an argument .* dataclass"),
@@ -552,13 +537,10 @@ def rejected_handlers():
         (param_as_key, "literal"),
         (param_in_header, "literal"),
         (param_in_f_string, "f-strings"),
-        (other_params, "`other.params` cannot be compiled"),
+        (other_params, "'other' is not an input"),
         (missing_return, "every path"),
         (after_complete_if, "never run"),
         (int_comparison, "cannot compare str with int"),
-        (chained_comparison, "comparison is not supported yet"),
-        (less_than, "comparison is not supported yet"),
-        (truthy_condition, "must be a bool"),
         (surrogate, "Unicode"),
         (surrogate_header, "invalid value"),
         (query_after_if, "before any other statement"),

@@ -5,11 +5,11 @@ description: The exact subset of Python the native engine accepts in a handler, 
 
 The [engine](/another/project/how-it-works/) runs every handler, also in tests and on [ASGI servers](/another/guides/asgi/), so these rules always apply.
 
-Only handlers are compiled. The rest of your module runs as normal Python, once, when the app is imported. A handler can use dataclasses from it, but no other values, not even constants.
+Only handlers are compiled. The rest of your module runs as normal Python, once, when the app is imported. A handler can use its dataclasses and simple constants, but not its functions or other objects.
 
 ## The shape of a handler
 
-A handler is a plain `def` whose arguments are [typed inputs](/another/guides/inputs/) and whose return type says what it answers. Its body is an optional docstring, then `if`, `elif` and `else` with `return` and `abort`.
+A handler is a plain `def` whose arguments are [typed inputs](/another/guides/inputs/) and whose return type says what it answers. Its body is an optional docstring, then `name = value`, `if`, `elif` and `else`, with `return` and `abort`.
 
 ```python title="main.py"
 from dataclasses import dataclass
@@ -32,7 +32,7 @@ class Basket:
 @app.post("/customers/{id}/baskets", status=201, headers={"cache-control": "no-store"})
 def create_basket(id: int, item: Item, gift: bool = False, note: str | None = None) -> Basket:
     """Start a basket with one item."""
-    if item.quantity == 0:
+    if item.quantity < 1:
         abort(422, "Take at least one")
     if gift:
         return Basket(id, [item, Item("wrapping paper")], note)
@@ -71,17 +71,64 @@ The route sets the rest:
 
 ## Values
 
-A value is an input such as `id`, a body such as `item` or its field `item.product`, a literal, a comparison, a list, or a new object. Create an object as `Item("tea")` or `Item(product="tea")`, with a dataclass from the top level of a module.
+| Value | Examples |
+|---|---|
+| Inputs and their fields | `id`, `item`, `item.product` |
+| Literals | `"tea"`, `5`, `True`, `None` |
+| Constants from the top level of a module | `MAX_PAGE`, if it is a `str`, `int` or `bool`. It is read once, at startup |
+| New objects and lists | `Item("tea")`, `Item(product="tea")`, `[item]` |
+| Arithmetic on `int` | `n * 2`, `(page - 1) * size`, `-n`, with `+`, `-`, `*`, `//` and `%` |
+| `min`, `max` | Two or more `int`, or two or more `str` |
+| `len` | A `str` or a list |
+| A choice | `size or 20`, `"big" if n > 9 else "small"`, where both sides have the same type or one is `None` |
+| A condition | `n > 9` is a `bool` |
+
+They give what Python gives, with one exception: an `int` has 64 bits. A result that doesn't fit is logged and answered with `500`, and so is a division by zero.
+
+## Names
+
+```python title="main.py"
+from dataclasses import dataclass
+
+from another import Another, abort
+
+app = Another()
+
+MAX_SIZE = 100
+
+@dataclass
+class Page:
+    size: int
+    offset: int
+
+@app.get("/page")
+def page(number: int = 1, size: int | None = None) -> Page:
+    if size is not None and not 1 <= size <= MAX_SIZE:
+        abort(422, "size: from 1 to 100")
+    limit = size or 20
+    return Page(limit, (max(number, 1) - 1) * limit)
+```
+
+```console
+$ curl "localhost:8000/page?number=3"
+{"size":20,"offset":40}
+$ curl "localhost:8000/page?size=500"
+{"error":"size: from 1 to 100"}
+```
+
+A name gets a value once, as `name = value`. Both branches of an `if` may set the same name, with the same type.
 
 ## Conditions
 
 | Condition | Works on |
 |---|---|
 | `a == b`, `a != b` | Two values of type `str`, `int` or `bool`, both of the same type |
-| `flag`, `not flag` | A `bool`. `None` counts as false |
+| `<`, `<=`, `>`, `>=`, also as `1 <= n <= 9` | Two `int` or two `str` that can't be `None` |
 | `x is None`, `x is not None` | A value that can be `None` |
+| `and`, `or`, `not` | Any conditions |
+| `x` | `None`, `0`, `""`, `False` and an empty list are false, as in Python |
 
-To combine conditions, nest `if`s.
+A value that can be `None` must be checked before you calculate with it or order it: `size is not None and size > 9`.
 
 ## Routes
 
@@ -112,6 +159,8 @@ def get_author(req, id: int):
 - The data of a `Response` is made of JSON literals, inputs, `req.params["name"]` and whole query results.
 - `status`, `headers` and the arguments of `HTTPException` are literals. `status` can also be a name such as `Status.HTTP_201_CREATED`.
 
+- Conditions and values work as above, but a name can only hold a query result, and a query argument is an input, `req.params["name"]` or a string.
+
 [Postgres](/another/connectors/postgres/) explains `db`.
 
 ## What is refused
@@ -123,18 +172,18 @@ Everything else. These are the things people reach for first, with what to do to
 | Reading headers or cookies | Nothing yet |
 | Middleware | Your proxy, or [ASGI middleware](/another/guides/asgi/#middleware) around the app |
 | `async def` | `def`. The engine is never blocked by a query |
-| `<`, `>`, `<=`, `>=`, `in` | Compare in SQL |
-| `and`, `or` | Nested `if`s |
-| Arithmetic, f-strings, function and method calls | Do it in SQL, or in the client |
-| Variables, constants from the module | Write the literal in the handler |
-| `for`, `while`, `try`, `with`, comprehensions, `a if b else c` | `if` statements, and lists from `db.all` |
+| f-strings, joining strings, `in` | Do it in SQL, or in the client |
+| Your own functions, methods such as `name.upper()`, and libraries | Do it in SQL, or in the client |
+| `/` and `float` | `//` and whole numbers, such as cents |
+| Changing a name, as in `n += 1` | A new name |
+| `for`, `while`, `try`, `with`, comprehensions | `if` statements, and lists from `db.all` |
 | A dict as output | A dataclass |
 | `float`, `list`, `dict` and `datetime` inputs | `str` and a cast in SQL, such as `($1::text)::date`. Text that does not convert is answered with `500` |
 | A query after an `if`, or one that uses another's result | A join or subquery |
 | `row["column"]` | Select only the columns you need and return the row |
 | Lambdas and callable objects as handlers | Plain functions |
 
-Comparisons, arithmetic, constants, and lists and nested data as input are [planned for 0.5](/another/project/roadmap/).
+Lists and nested data as input are [planned for 0.5](/another/project/roadmap/).
 
 ## Reading the error
 
