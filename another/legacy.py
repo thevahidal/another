@@ -74,7 +74,7 @@ class LegacyCompiler(HandlerCompiler):
 
         arguments = [self.query_argument(arg) for arg in args]
         self.scope.names[name] = Value({"query": len(self.queries)}, Row | None if mode == "one" else list[Row])
-        self.queries.append({"sql": sql, "mode": mode, "args": arguments})
+        self.queries.append({"sql": sql, "mode": "maybe" if mode == "one" else "many", "args": arguments})
 
     def query_argument(self, node) -> dict:
         value = self.infer(node).ir

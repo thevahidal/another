@@ -9,20 +9,35 @@ import app from '../../../../../../examples/blog/app.py?raw';
 Add a route with the ID in its path:
 
 ```python title="app.py"
+@dataclass
+class Post:
+    id: int
+    title: str
+    content: str
+    published_on: str
+    author_id: int
+    author_name: str
+
+@dataclass
+class Comment:
+    id: int
+    name: str
+    content: str
+
+@dataclass
+class PostPage:
+    post: Post
+    comments: list[Comment]
+
 @app.get("/posts/{id}")
-def get_post(req, id: int):
-    post = db.one(
-        """
-        SELECT posts.id, title, content, published_on::text, author_id, authors.name AS author_name
-        FROM posts JOIN authors ON authors.id = author_id
-        WHERE posts.id = $1 AND published_on IS NOT NULL
-        """,
-        id,
-    )
-    comments = db.all("SELECT id, name, content FROM comments WHERE post_id = $1 ORDER BY id", id)
-    if post is None:
-        raise HTTPException(404, "Post not found")
-    return Response({"post": post, "comments": comments})
+def get_post(id: int) -> PostPage:
+    post = maybe(Post, t"""
+        select posts.id, title, content, published_on::text, author_id, authors.name as author_name
+        from posts join authors on authors.id = author_id
+        where posts.id = {id} and published_on is not null
+        """) or abort(404, "Post not found")
+    comments = many(Comment, t"select id, name, content from comments where post_id = {id} order by id")
+    return PostPage(post, comments)
 ```
 
 ```console
@@ -34,13 +49,13 @@ $ curl localhost:8000/posts/first
 {"error":"path.id: expected int"}
 ```
 
-`id` is in the path and has a type hint, so it is checked before any query runs. `db.one` gives a row, or `None` when there is none. Post 4 is a draft, so it looks like it doesn't exist.
+`id` is in the path and has a type hint, so it is checked before any query runs. `maybe` gives a `Post`, or `None` when there is no row, and `or abort(...)` answers that case. Post 4 is a draft, so it looks like it doesn't exist.
 
-Both queries come before the `if`. That is a rule: the engine starts all queries of a handler at once, on separate connections when they are free. The cost is that the comments of a missing post are looked up too.
+The second query doesn't need the first, so the engine sends both at once. The cost is that the comments of a missing post are looked up too.
 
 ## The whole app
 
-One more route for authors, and the blog is done:
+One more route for authors, and the blog is done. `one` answers `404` with `{"error":"Author not found"}` by itself when there is no row:
 
 <Code code={app} lang="python" title="app.py" />
 

@@ -39,7 +39,7 @@ def create_post(req, id: int, body: NewPost, draft: bool = False):
     return Response({"note": body.note, "pinned": body.pinned, "views": body.views})
 
 
-@app.get("/search/{kind}")
+@app.post("/search/{kind}")
 def search(req: "Missing", kind: str, q: str, page: int = 1, tag: Optional[str] = None, exact: "bool | None" = None):
     if page == -1:
         return Response(q)
@@ -96,7 +96,7 @@ def test_body(send, body, query, status, data):
     ("q=&page=-1", ""),
 ])
 def test_query(send, query, data):
-    assert send("GET", "/search/x", query=query) == (200, data)
+    assert send("POST", "/search/x", query=query) == (200, data)
 
 
 @pytest.mark.parametrize("body, query, path_id, status, error", [
@@ -127,16 +127,16 @@ def test_invalid_body_and_path(send, body, query, path_id, status, error):
 
 @pytest.mark.parametrize("value", ["", "1.0", "+1", "1_0", " 1", "١", "0x1", "9223372036854775808", "9" * 5000])
 def test_invalid_int_text(send, value):
-    assert send("GET", "/search/x", query=urlencode({"q": "a", "page": value})) == (422, {"error": "query.page: expected int"})
+    assert send("POST", "/search/x", query=urlencode({"q": "a", "page": value})) == (422, {"error": "query.page: expected int"})
 
 
 @pytest.mark.parametrize("value", ["", "True", "1", "null"])
 def test_invalid_bool_text(send, value):
-    assert send("GET", "/search/x", query=urlencode({"q": "a", "exact": value})) == (422, {"error": "query.exact: expected bool"})
+    assert send("POST", "/search/x", query=urlencode({"q": "a", "exact": value})) == (422, {"error": "query.exact: expected bool"})
 
 
 def test_missing_query(send):
-    assert send("GET", "/search/x") == (422, {"error": "query.q: required"})
+    assert send("POST", "/search/x") == (422, {"error": "query.q: required"})
 
 
 def test_body_that_is_not_json_counts_as_empty(send):
@@ -446,11 +446,11 @@ def test_ignored_argument_compiles_unless_it_is_used():
 def test_input_named_callback():
     app = Another()
 
-    @app.get("/")
+    @app.post("/")
     def handler(req, callback: str):
         return Response({"callback": callback})
 
-    assert TestClient(app).get("/", query={"callback": "x"}).json() == {"callback": "x"}
+    assert TestClient(app).post("/", query={"callback": "x"}).json() == {"callback": "x"}
 
 
 def test_generated_dataclass_methods_are_allowed():

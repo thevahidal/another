@@ -1,39 +1,61 @@
-from another import Another, HTTPException, Response, db
+from dataclasses import dataclass
+
+from another import Another, abort, many, maybe, one
 
 app = Another()
 
+OTHERS = 2
+
+
+@dataclass
+class User:
+    id: int
+    name: str | None
+    active: bool | None
+
+
+@dataclass
+class Named:
+    id: int
+    name: str
+
+
+@dataclass
+class Page:
+    user: User
+    others: list[int]
+
 
 @app.get("/users/{id}")
-def get_user(req):
-    user = db.one("SELECT id, name, active FROM users WHERE id = $1", req.params["id"])
-    others = db.all("SELECT id FROM users WHERE id <> $1 ORDER BY id", req.params["id"])
-    if user is None:
-        raise HTTPException(404, "User not found")
-    return Response({"user": user, "others": others})
+def get_user(id: int) -> Page:
+    user = one(User, t"select id, name, active from users where id = {id}")
+    others = many(int, t"select id from users where id <> {id} order by id limit {OTHERS}")
+    return Page(user, others)
 
 
-@app.get("/one/{id}")
-def one(req):
-    user = db.one("SELECT id FROM users WHERE id = $1", req.params["id"])
-    return Response(user)
+@app.get("/maybe/{id}")
+def maybe_user(id: int) -> User | None:
+    return maybe(User, t"select id, name, active from users where id = {id}")
 
 
-@app.get("/all/{id}")
-def all_users(req):
-    users = db.all("SELECT id FROM users WHERE id = $1", req.params["id"])
-    return Response(users)
+@app.get("/named/{id}")
+def named(id: int) -> Named:
+    return maybe(Named, t"select id, name from users where id = {id}") or abort(404, "No such user")
 
 
-@app.get("/branches/{id}")
-def branches(req):
-    """Docstrings may come before queries."""
-    user = db.one("SELECT id FROM users WHERE id = $1", req.params["id"])
-    first = db.one("SELECT id FROM users WHERE id = $1", "1")
-    if user is not None:
-        if req.params["id"] == "1":
-            return Response([user, {"again": user}, req.params["id"]])
-    else:
-        if first is None:
-            raise HTTPException(500)
-        return Response({"missing": user, "first": first})
-    return Response({"user": user}, status=201)
+@app.get("/count")
+def count(active: bool | None = None) -> int:
+    return one(int, t"select count(*) from users where {active} is null or active = {active}")
+
+
+@app.get("/first/{id}")
+def first(id: int) -> str:
+    if id < 0:
+        abort(422, "id must not be negative")
+    name = one(str, t"select coalesce(name, '-- {{id}}') from users where id = {id}")
+    return name if len(name) > 0 else "empty"
+
+
+@app.get("/any")
+def any_user() -> int | None:
+    return maybe(int, t"select id from users")

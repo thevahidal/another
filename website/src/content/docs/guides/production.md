@@ -40,7 +40,7 @@ The engine reconnects when a connection drops. The database must be up when the 
 Nothing is built in yet. Write a route:
 
 ```python title="main.py"
-from another import Another, Response, db
+from another import Another, one
 
 app = Another()
 
@@ -49,16 +49,15 @@ def health() -> str:
     return "ok"
 
 @app.get("/ready")
-def ready(req):
-    database = db.one("SELECT true AS ok")
-    return Response({"database": database})
+def ready() -> bool:
+    return one(bool, t"select true")
 ```
 
 ```console
 $ curl localhost:8000/health
 "ok"
 $ curl localhost:8000/ready
-{"database":{"ok":true}}
+true
 ```
 
 `/ready` answers `503` or `500` when the database can't.

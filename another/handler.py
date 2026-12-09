@@ -1,12 +1,15 @@
 import ast
-from dataclasses import replace
+from dataclasses import is_dataclass, replace
 from http import HTTPStatus
 from types import NoneType
 
 from .expressions import ExpressionCompiler, Scope, Types, Value
-from .language import abort
+from .language import abort, many, maybe, one
 from .source import find_function, find_global, statements
-from .types import type_name
+from .sql import skip_quoted
+from .types import SCALARS, SignatureError, check_type, type_name
+
+QUERIES = (one, maybe, many)
 
 
 class HandlerCompiler(ExpressionCompiler):
@@ -18,6 +21,7 @@ class HandlerCompiler(ExpressionCompiler):
         self.returns = route.returns
         # The number and type of each name.
         self.locals = {}
+        self.in_branch = False
 
     def compile(self) -> dict:
         function = find_function(self.handler)
@@ -44,8 +48,16 @@ class HandlerCompiler(ExpressionCompiler):
 
     def statement(self, node) -> list:
         match node:
+            case ast.Assign(targets=[ast.Name(id=name)], value=value) if (query := self.query(value)):
+                code, value = query
+                self.name_value(node, name, value)
+                return code
             case ast.Assign(targets=[ast.Name(id=name)], value=value):
                 return self.assign(node, name, self.infer(value))
+            case ast.Return(value=value) if self.returns is not NoneType and (query := self.query(value)):
+                code, value = query
+                self.scope = None
+                return [*code, {"return": self.expect(node, value, self.returns)}]
             case ast.If():
                 return self.if_statement(node)
             case ast.Return():
@@ -59,23 +71,109 @@ class HandlerCompiler(ExpressionCompiler):
         raise self.error(node, "handler may only contain `name = value`, `if`, `return` and `abort`")
 
     def assign(self, node, name: str, value: Value) -> list:
-        if name in self.scope.names:
-            raise self.error(node, f"{name!r} already has a value: use a new name")
-
         # Both branches of an `if` use the same local.
         number, hint = self.locals.get(name, (len(self.locals), value.type))
+        self.name_value(node, name, Value({"local": number}, value.type))
         self.locals[name] = number, self.join(node, hint, value.type)
-        self.scope = replace(self.scope, names={**self.scope.names, name: Value({"local": number}, value.type)})
         return [{"let": {"local": number, "value": value.ir}}]
+
+    def name_value(self, node, name: str, value: Value) -> None:
+        if name in self.scope.names:
+            raise self.error(node, f"{name!r} already has a value: use a new name")
+        self.scope = replace(self.scope, names={**self.scope.names, name: value})
+
+    def query(self, node) -> tuple | None:
+        """Compiles `one(...)`, `maybe(...)` or `many(...)`, maybe followed by `or abort(...)`."""
+        match node:
+            case ast.Call(func=function) if find_global(self.handler, function) in QUERIES:
+                call, fallback = node, None
+            case ast.BoolOp(op=ast.Or(), values=[ast.Call(func=function) as call, ast.Call() as fallback]) if (
+                find_global(self.handler, function) in QUERIES and find_global(self.handler, fallback.func) is abort
+            ):
+                pass
+            case _:
+                return None
+
+        function = find_global(self.handler, call.func)
+        if self.route.method != "GET":
+            raise self.error(node, "queries only work in GET handlers until writes come in 0.5")
+        if self.in_branch:
+            raise self.error(node, "a query inside `if` is not supported yet: move it before the `if`")
+
+        arguments = self.bind(call, function)
+        row = find_global(self.handler, arguments["row"])
+        if row not in SCALARS and not (isinstance(row, type) and is_dataclass(row)):
+            raise self.error(call, "the row type must be a module-level dataclass, or str, int or bool for one column")
+        try:
+            check_type(row)
+        except SignatureError as e:
+            raise self.error(call, str(e)) from None
+        sql, args = self.sql(arguments["query"])
+
+        number = len(self.locals)
+        self.locals[node] = number, row
+        local = {"local": number}
+        fetch = {
+            "local": number, "mode": "many" if function is many else "maybe", "row": self.types.type(row),
+            "sql": sql, "args": args, "at": f"{self.handler.__code__.co_filename}:{call.lineno}",
+        }
+
+        hint = list[row] if function is many else row
+        before = self.scope
+        if fallback:
+            if function is maybe and row in SCALARS:
+                raise self.error(node, f"a {row.__name__} that is stored as {row()!r} would be false: check `is None` instead")
+            missing = self.abort(fallback)
+        elif function is one:
+            message = f"{row.__name__} not found" if is_dataclass(row) else "Not Found"
+            missing = {"abort": {"status": 404, "message": message}}
+        else:
+            missing = None
+            hint = hint if function is many else row | None
+        self.scope = before
+
+        code = [{"fetch": [fetch]}]
+        if missing:
+            test = {"not": local} if function is many else {"is_none": local}
+            code.append({"if": {"condition": test, "then": [missing], "else": []}})
+        return code, Value(local, hint)
+
+    def sql(self, node) -> tuple:
+        """Turns a t-string into SQL with numbered parameters, and their values."""
+        if not isinstance(node, ast.TemplateStr):
+            raise self.error(node, 'a query must be a t-string, like t"select * from users where id = {id}"')
+
+        sql, args, rest = "", [], None
+        for part in node.values:
+            if isinstance(part, ast.Constant):
+                try:
+                    rest = skip_quoted(part.value, rest)
+                except ValueError as e:
+                    raise self.error(node, str(e)) from None
+                sql += part.value
+                continue
+            if part.conversion != -1 or part.format_spec:
+                raise self.error(node, "`!r` and `:format` do not work in a query")
+            if rest is not None:
+                name = ast.unparse(part.value)
+                raise self.error(node, f"`{{{name}}}` is inside quotes or a comment, so it is not a value: write `'%' || {{{name}}} || '%'`, not `'%{{{name}}}%'`")
+            value = self.infer(part.value)
+            if not ({"input", "lit"} & value.ir.keys()) or value.type is NoneType:
+                raise self.error(node, f"`{ast.unparse(part.value)}` in a query must be an input or a constant: compute it in SQL")
+            args.append({"value": value.ir, "type": self.types.type(value.type)})
+            sql += f"${len(args)}"
+        return sql, args
 
     def if_statement(self, node) -> list:
         test = self.condition(node.test)
+        in_branch, self.in_branch = self.in_branch, True
         with self.knowing(test.when_true):
             then = self.block(node.body)
             after_then = self.scope
         with self.knowing(test.when_false):
             otherwise = self.block(node.orelse)
             after_else = self.scope
+        self.in_branch = in_branch
         self.scope = self.merge(node, after_then, after_else)
 
         if after_then is None:

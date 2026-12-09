@@ -4,14 +4,14 @@ import sys
 FORK = """
 import os
 import sys
-from another import Another, Response
+from another import Another
 from another.testclient import TestClient
 
 app = Another()
 
 @app.get("/")
-def handler(req):
-    return Response({"ok": True})
+def handler() -> bool:
+    return True
 
 client = TestClient(app)
 if os.fork() == 0:
@@ -26,4 +26,4 @@ def test_forked_child_exits_quietly(tmp_path):
 
     result = subprocess.run([sys.executable, "-W", "ignore", file], capture_output=True, text=True, timeout=30)
 
-    assert (result.stdout, result.stderr) == ("0 {'ok': True}\n", "")
+    assert (result.stdout, result.stderr) == ("0 True\n", "")

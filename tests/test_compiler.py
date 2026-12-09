@@ -597,7 +597,7 @@ def test_legacy_handlers_take_no_route_options():
         return Response({})
 
     with pytest.raises(CompileError, match="need a handler with a return type"):
-        Another().get("/", status=201)(handler)
+        Another().post("/", status=201)(handler)
 
 
 def test_abort_needs_the_engine():

@@ -1,85 +1,117 @@
 ---
 title: Postgres
-description: Connect an app to Postgres and query it with db.one and db.all.
+description: Connect an app to Postgres and read rows with one, maybe and many.
 ---
 
-Postgres is a connector: an app works without it, and uses it through `db`. It is built in, and it is the only connector so far. Set `DATABASE_URL` before starting the server.
+Postgres is a connector: an app works without it. It is built in, and it is the only connector so far. Set `DATABASE_URL` before starting the server.
 
 ```python title="main.py"
-from another import Another, HTTPException, Response, db
+from dataclasses import dataclass
+
+from another import Another, many, one
 
 app = Another()
 
+@dataclass
+class Author:
+    id: int
+    name: str
+
+@dataclass
+class Post:
+    id: int
+    title: str
+
+@dataclass
+class AuthorPage:
+    author: Author
+    posts: list[Post]
+
 @app.get("/authors/{id}")
-def get_author(req, id: int):
-    author = db.one("SELECT id, name FROM authors WHERE id = $1", id)
-    posts = db.all("SELECT id, title FROM posts WHERE author_id = $1 ORDER BY id", id)
-    if author is None:
-        raise HTTPException(404, "Author not found")
-    return Response({"author": author, "posts": posts})
+def get_author(id: int) -> AuthorPage:
+    author = one(Author, t"select id, name from authors where id = {id}")
+    posts = many(Post, t"select id, title from posts where author_id = {id} order by id")
+    return AuthorPage(author, posts)
 ```
 
 ```console
 $ curl localhost:8000/authors/1
 {"author":{"id":1,"name":"Ada"},"posts":[{"id":1,"title":"Hello, engine"},{"id":2,"title":"Why 100% compiled?"}]}
+$ curl localhost:8000/authors/9
+{"error":"Author not found"}
 ```
-
-:::caution[This will change]
-A handler with queries takes the request as `req` and returns a `Response`, as in 0.4. A later step of 0.5 replaces this with [typed output](/another/reference/python/#output) and typed queries.
-:::
 
 The examples on this page use the tables from the [blog tutorial](/another/connectors/blog/setup/).
 
-- `db.one` gives the first row, or `None`.
-- `db.all` gives a list of rows, which may be empty.
+## Queries
+
+| Call | Gives | When there is no row |
+|---|---|---|
+| `one(T, t"...")` | `T` | `404` with `{"error":"T not found"}`, such as `Author not found` |
+| `maybe(T, t"...")` | `T \| None` | `None` |
+| `many(T, t"...")` | `list[T]` | `[]` |
+
+`T` is a dataclass, whose fields read the columns of the same name, or `str`, `int` or `bool` for a single column: `one(int, t"select count(*) from posts")`. Columns that `T` doesn't have are ignored. More than one row for `one` or `maybe` is an error, so write `limit 1` if you want the first.
+
+`or abort(...)` chooses your own answer for a missing row:
+
+```python
+post = maybe(Post, t"select id, title from posts where id = {id}") or abort(404, "No such post")
+```
+
+## Values in SQL
+
+A query is a [t-string](https://docs.python.org/3.14/library/string.templatelib.html), so `{id}` is never pasted into the SQL. Each `{...}` is sent to Postgres separately, as `$1`, `$2` and so on, and a search for `'; drop table posts` is only a strange search. An f-string doesn't compile.
+
+- A value is an input, such as `{id}` or `{body.title}`, or a constant from the module. Compute anything else in SQL: `limit least({limit}, 100)`, not `{min(limit, 100)}`.
+- `{...}` inside quotes or a comment is refused, because Postgres would read it as text. Write `'%' || {search} || '%'`, not `'%{search}%'`.
+- `{tag} is null` works for an optional input, so a filter can be left out: `where {tag} is null or tag = {tag}`.
 
 ## Rules
 
-- Queries come first in the handler, before any `if`.
-- SQL is a literal string. Arguments are inputs, `req.params["name"]` or string literals.
+- A query stands alone after `name =` or `return`, at the top of the handler and not inside an `if`.
 - One query can't use the result of another. Use a join or a subquery instead.
-- A result can only be used whole. To return fewer fields, select fewer columns.
+- Queries only work in GET handlers. For writes, see [below](#writes).
 
-Instead of `author["name"]`, write `SELECT name FROM authors ...` and use `author`.
+These go away in later steps of 0.5. Until then, the engine sends all queries of a request before the handler runs, and each answer is used where its query stands. A `404` or `abort` before a query still wins, although the query was sent.
 
 ## Types
 
-Columns and arguments can be `bool`, `int2`, `int4`, `int8`, `text` or `varchar`. Cast anything else, for example `created_at::text`.
-
-| Input | Can be used as |
+| Field | Column |
 |---|---|
 | `int` | `int2`, `int4` or `int8` |
+| `str` | `text` or `varchar` |
 | `bool` | `bool` |
-| `str` and `req.params["name"]` | Any of the types. The text is converted |
 
-A value that doesn't convert, such as a number too big for an `int4` column, is answered with `{"error":"Invalid parameter"}`. The status is `422`.
+A field that can be null needs `| None`. A `null` in any other field is an error that is logged and answered with `500`. Cast other types to one of these, for example `created_at::text`.
 
 ## Checked at startup
 
-The engine prepares every query when it starts. Wrong SQL, an unknown column, a wrong number of arguments or an unsupported type stops the server:
+The engine prepares every query when it starts. Wrong SQL, an unknown column, a column of another type or a wrong number of columns stops the server:
 
 ```python title="main.py"
-from another import Another, Response, db
-
-app = Another()
-
 @app.get("/authors")
-def list_authors(req):
-    authors = db.all("SELECT id, nmae FROM authors")
-    return Response({"authors": authors})
+def list_authors() -> list[Author]:
+    return many(Author, t"select id, nmae from authors")
 ```
 
 ```text
 Cannot serve main:app
-GET /authors: ERROR: column "nmae" does not exist
-HINT: Perhaps you meant to reference the column "authors.name". in "SELECT id, nmae FROM authors"
+/app/main.py:30: ERROR: column "nmae" does not exist
+HINT: Perhaps you meant to reference the column "authors.name". in "select id, nmae from authors"
+```
+
+A field without `| None` that reads a column without `not null` is only a warning, because a query such as `where bio is not null` makes it safe:
+
+```text
+/app/main.py:30: warning: Author.bio is not optional, but column "bio" can be null
 ```
 
 This also means the database must be reachable when the server starts.
 
 ## Writes
 
-0.4 is made for reading, but `INSERT`, `UPDATE` and `DELETE` with `RETURNING` work:
+Writes come in a later step of 0.5. Until then, a handler that is not GET can still use the 0.4 syntax, with `req`, `db` and `Response`. `INSERT`, `UPDATE` and `DELETE` with `RETURNING` work:
 
 ```python title="main.py"
 from dataclasses import dataclass
@@ -99,6 +131,8 @@ def set_bio(req, id: int, body: Bio):
         raise HTTPException(404, "Author not found")
     return Response(author)
 ```
+
+`db.one` gives the row or `None`, and `db.all` a list of rows. Their arguments fill in `$1`, `$2` and so on, and they must come first in the handler.
 
 ```console
 $ curl -X PUT localhost:8000/authors/2/bio -H "content-type: application/json" -d '{"text": "Likes kernels."}'
