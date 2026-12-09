@@ -33,6 +33,8 @@ class Route:
             check_path(path, self.param_names)
             self.is_legacy = is_legacy(handler, signature)
             if self.is_legacy:
+                if method == "GET":
+                    raise SignatureError("a GET handler takes typed inputs and has a return type, without `req` and `Response`")
                 if status is not None or headers is not None:
                     raise SignatureError("`status=` and `headers=` on the route need a handler with a return type")
                 parameters = [parameter for parameter in parameters[1:] if not is_ignored(parameter)]

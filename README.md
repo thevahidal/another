@@ -51,7 +51,7 @@ The [tutorial](https://thevahidal.github.io/another/tutorial/menu/) builds a sma
 
 ## Before you use it
 
-This is an early version, and the way handlers query the database will still change in 0.5. Only a small subset of Python compiles, and there are no transactions, authentication or TLS yet. See the [limits](https://thevahidal.github.io/another/reference/limits/).
+This is an early version, and the way handlers write to the database will still change in 0.5. Only a small subset of Python compiles, and there are no transactions, authentication or TLS yet. See the [limits](https://thevahidal.github.io/another/reference/limits/).
 
 ## Other servers
 

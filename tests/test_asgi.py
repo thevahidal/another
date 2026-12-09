@@ -15,12 +15,18 @@ class Note:
     text: str
 
 
+@dataclass
+class Hello:
+    name: str
+    page: int
+
+
 def build_app():
     app = Another()
 
-    @app.get("/hello/{name}")
-    def hello(req, name: str, page: int = 1):
-        return Response({"name": name, "page": page}, headers={"X-Version": 2})
+    @app.get("/hello/{name}", headers={"X-Version": 2})
+    def hello(name: str, page: int = 1) -> Hello:
+        return Hello(name, page)
 
     @app.post("/notes")
     def create_note(req, note: Note):
@@ -146,7 +152,7 @@ def test_compile_error_stops_the_startup():
     app = Another()
 
     @app.get("/")
-    def handler(req):
+    def handler() -> int:
         return {}
 
     sent = []
@@ -160,4 +166,4 @@ def test_compile_error_stops_the_startup():
     asyncio.run(app({"type": "lifespan"}, receive, send))
 
     assert [message["type"] for message in sent] == ["lifespan.startup.failed"]
-    assert f"{__file__}:{handler.__code__.co_firstlineno + 2}: handler must return" in sent[0]["message"]
+    assert f"{__file__}:{handler.__code__.co_firstlineno + 2}: a dict has no type" in sent[0]["message"]

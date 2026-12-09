@@ -1,4 +1,4 @@
-from another import Another, Request, Response, Status
+from another import Another, Status
 from another.testclient import TestClient
 
 
@@ -7,12 +7,12 @@ def test_two_apps_do_not_share_routes():
     app_two = Another()
 
     @app_one.get("/only-on-one")
-    def handler_one(req: Request):
-        return Response({"app": "one"}, status=Status.HTTP_200_OK)
+    def handler_one() -> str:
+        return "one"
 
     @app_two.get("/only-on-two")
-    def handler_two(req: Request):
-        return Response({"app": "two"}, status=Status.HTTP_200_OK)
+    def handler_two() -> str:
+        return "two"
 
     client_one = TestClient(app_one)
     client_two = TestClient(app_two)
