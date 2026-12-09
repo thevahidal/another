@@ -432,6 +432,14 @@ impl<'a> FunctionCompiler<'a> {
                 let literal: &'static Literal = Box::leak(Box::new(literal.clone()));
                 Ok(self.constant(literal.scalar()))
             }
+            Expression::Equal(_)
+            | Expression::NotEqual(_)
+            | Expression::Not(_)
+            | Expression::IsNone(_) => {
+                let holds = self.condition(value)?;
+                let [yes, no] = [true, false].map(|value| self.constant(Scalar::Bool(value)));
+                Ok(self.builder.ins().select(holds, yes, no))
+            }
             _ => Err("unsupported value".to_string()),
         }
     }
