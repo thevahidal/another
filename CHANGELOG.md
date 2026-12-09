@@ -1,5 +1,71 @@
 # Changelog
 
+## [0.5.0](https://github.com/thevahidal/another/compare/v0.4.2...v0.5.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* add execute and remove the 0.4 handler syntax
+* return typed values from handlers
+* run every handler on the engine
+
+### Features
+
+* add execute and remove the 0.4 handler syntax ([e59d30c](https://github.com/thevahidal/another/commit/e59d30c80666f11b34a8dee010fb8b9dd005db6d))
+* add float, Decimal, date, datetime, UUID, Literal and arrays ([ce94e6f](https://github.com/thevahidal/another/commit/ce94e6fe10a60841d67f4e3b07163db5f0c2252e))
+* answer missing when execute changes no rows ([61e3e83](https://github.com/thevahidal/another/commit/61e3e83ae9034604b30da4c74823b8e2a8cc15c1))
+* answer requests in the same process with Engine ([805ad8d](https://github.com/thevahidal/another/commit/805ad8df233f48662d49316c86c9e500cb330665))
+* compile expressions, names and constants ([2e217e5](https://github.com/thevahidal/another/commit/2e217e5f6f69411e0b38b5ed37769ffcbc24a139))
+* compile typed output from IR version 5 ([2298f3e](https://github.com/thevahidal/another/commit/2298f3ebe3c2e4eb101f5fbf166e86bf783f0a69))
+* compute expressions and keep locals ([6df3d77](https://github.com/thevahidal/another/commit/6df3d775001fb1dfdfa0620cf44225e82fbaa448))
+* execute once for each item of a list ([10aa50f](https://github.com/thevahidal/another/commit/10aa50f9f7a5e349f76d22f149bb371151ea347f))
+* fill missing nested fields from their defaults ([dccd16d](https://github.com/thevahidal/another/commit/dccd16df605b358be48486d6dac669a1126c24d8))
+* float type in inputs, rows, outputs and expressions ([3dcff9e](https://github.com/thevahidal/another/commit/3dcff9ea313d7b2cbe7feb4a4d7896ee23375ee3))
+* read and write dates, times, UUID and Decimal in the engine ([9dfe619](https://github.com/thevahidal/another/commit/9dfe619962eb998faefe08a6688b7d8dd71dbb27))
+* read nested dataclasses and lists from the body ([6151325](https://github.com/thevahidal/another/commit/6151325f4aadcd46b45186c420dd7cc3e773f48e))
+* read nested dataclasses and lists from the body ([8706037](https://github.com/thevahidal/another/commit/8706037476503fb413d64fa581193533b6408498))
+* read rows with one, maybe and many ([e8728e3](https://github.com/thevahidal/another/commit/e8728e398e626bb9ee4230dd27d6967ba076bb3d))
+* read typed rows with fetch ([31760da](https://github.com/thevahidal/another/commit/31760da2ca5f65508c1c3c0581b62005ece32cd9))
+* resume handlers after dependent queries ([294ee9d](https://github.com/thevahidal/another/commit/294ee9da8b31b70a795e319648675248b8a119e9))
+* return typed values from handlers ([25e3163](https://github.com/thevahidal/another/commit/25e316343fed054a774325e5d1ebfdec4846cccc))
+* roll back everything in rollback mode ([ef5f4bf](https://github.com/thevahidal/another/commit/ef5f4bf60aaeb69fedd436e0b57352b8f501f3fe))
+* run dependent queries, together where they can be ([d1027dd](https://github.com/thevahidal/another/commit/d1027dd8c31c86ac696f4c4ab906627e4ddc892d))
+* run each write handler as one transaction ([5c73d70](https://github.com/thevahidal/another/commit/5c73d700d1df5a621a65cd8fefa57f95ade1dcf1))
+* run every handler on the engine ([6c6129b](https://github.com/thevahidal/another/commit/6c6129b0694aa00b98a8dc85584dd3480b1a3d41))
+* run execute over a list and roll back TestClient's writes ([8adefd4](https://github.com/thevahidal/another/commit/8adefd4587b32da801fea90b98c105876cfa1a61))
+* ship type hints with the package ([3a93002](https://github.com/thevahidal/another/commit/3a930028a5740770cf8e9d2c6c6d507fd4089dd9))
+* write conditions as values ([957b291](https://github.com/thevahidal/another/commit/957b291f6c3734783873efbb8afa167a1bc0448c))
+* write list values ([ca195fc](https://github.com/thevahidal/another/commit/ca195fc8a03fb3880daffa8c12b1a8f010bed167))
+
+
+### Bug Fixes
+
+* allow closing the engine from its own thread ([5d723a1](https://github.com/thevahidal/another/commit/5d723a16961e182aeb593d4655db268d02a1eddf))
+* answer query failures in source order ([978a1f0](https://github.com/thevahidal/another/commit/978a1f072a52f468c46366ce605b94a32d14a3b8))
+* close gaps in hints, dataclasses and floats ([101d40f](https://github.com/thevahidal/another/commit/101d40f311adcc1537cef4591571526a11c08b4f))
+* close gaps in hints, dataclasses and floats ([d2d751e](https://github.com/thevahidal/another/commit/d2d751e962c556162e3b182e2f0583730e26b054))
+* compare Decimal only for equality, as the engine does ([2d2adf2](https://github.com/thevahidal/another/commit/2d2adf2e63de25247ad14552b8f084ede658bb73))
+* keep legal path characters and let forked children exit quietly ([a2c1561](https://github.com/thevahidal/another/commit/a2c15615326574e782a365e9b4f89f5d4929cc21))
+* leave the engine alone in a forked child ([b6bbbb1](https://github.com/thevahidal/another/commit/b6bbbb1c3b160e28c1e623082819c03f6c268b63))
+* leave the SQL out of startup errors that name a line ([cc37d48](https://github.com/thevahidal/another/commit/cc37d485adeb93c5d1add601a7907b2314df6288))
+* make HEAD read-only like GET and correct the step 6 docs ([28077ba](https://github.com/thevahidal/another/commit/28077ba2a0a24f7c33de9aaebb3381788c7b5f77))
+* never commit a stale transaction and send BEGIN with the first query ([496598f](https://github.com/thevahidal/another/commit/496598f2c6241e5371aa0cbab3344231a4a356dc))
+* never group a query with one in the other if branch ([5bd98cb](https://github.com/thevahidal/another/commit/5bd98cbe318984e169c90c8c88d8e53d0d339dc7))
+* refuse body input nested over 32 levels and document input limits ([9cee54d](https://github.com/thevahidal/another/commit/9cee54da83f96c19b8c206c3fb1e35ceb3d0ffb7))
+* refuse changed constants and allow a new type after a return ([617da1a](https://github.com/thevahidal/another/commit/617da1acc542ecc2c3d780ae2b18f2a1ffa66681))
+* refuse changed constants and allow a new type after a return ([4846388](https://github.com/thevahidal/another/commit/4846388183a392c0b1cc276371d729ed768a840e))
+* refuse or after one, nest SQL comments and allow $ in names ([0646462](https://github.com/thevahidal/another/commit/0646462841be0796f72fcd194b5643390c70f60f))
+* treat a count of 0 as missing only for execute ([c1ca763](https://github.com/thevahidal/another/commit/c1ca76392fb6f2804a1df471df19d8c63058fad0))
+
+
+### Documentation
+
+* deferred constraints stay deferred in tests ([dfa3910](https://github.com/thevahidal/another/commit/dfa3910ab07aad0d08c8a4514a6b5a09b1856383))
+* describe execute over a list ([26706b0](https://github.com/thevahidal/another/commit/26706b0b11353c24645561dbff18110aca2f61c3))
+* explain the in-process engine ([9a6f337](https://github.com/thevahidal/another/commit/9a6f3370fa59d161eb6284930637d070f538fb39))
+* plan the rest of 0.5 and later milestones ([28b6d2a](https://github.com/thevahidal/another/commit/28b6d2afb3d3e2b0ec275bf913096531a1171918))
+* update benchmark numbers and drop the Postgres CPU claim ([1a56b4c](https://github.com/thevahidal/another/commit/1a56b4c37471dc762934971165bcb8cf83f4d697))
+
 ## [0.4.2](https://github.com/thevahidal/another/compare/v0.4.1...v0.4.2) (2026-12-09)
 
 
