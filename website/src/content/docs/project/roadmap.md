@@ -8,14 +8,14 @@ No one has to use this, but it should be significant. The goal is to contain wha
 | Version | Status | Contents |
 |---|---|---|
 | 0.4 Read | **Built** | Routing, typed input, Postgres reads, releases |
-| 0.5 Write | Planned | Transactions, lists and nested data, comparisons and arithmetic, typed queries checked at startup |
+| 0.5 Write | **In progress** | Typed handlers and queries checked at startup, comparisons and arithmetic, writes in transactions. Still to come: lists and nested data in the input, more column types |
 | 0.6 Protect | Planned | Auth, rate limits, CORS, timeouts |
 | 0.7 Operate | Planned | Logs, metrics, health checks, `another describe` and `another check` |
 | 1.0 Connect | Planned | Outbound HTTP, background jobs, a plugin interface in native Rust |
 
 Planned means it does not work yet. There are no dates.
 
-The way handlers are written will also be redesigned in 0.5, so code for 0.4 will need changes.
+0.5 replaces the way handlers are written: `req`, `Response`, `HTTPException` and `db` are gone. Code for 0.4 needs to be rewritten in the [new syntax](/another/reference/python/).
 
 ## Ideas for after 1.0
 

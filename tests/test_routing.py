@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from another import Another, Status
+from another import Another
 from another.testclient import TestClient
 
 
@@ -28,7 +28,7 @@ def test_path_param_is_captured():
     client = TestClient(build_app())
     response = client.get("/users/42")
 
-    assert response.status_code == Status.HTTP_200_OK
+    assert response.status_code == 200
     assert response.json() == "42"
 
 
@@ -36,7 +36,7 @@ def test_multiple_path_params_are_captured():
     client = TestClient(build_app())
     response = client.get("/users/7/posts/99")
 
-    assert response.status_code == Status.HTTP_200_OK
+    assert response.status_code == 200
     assert response.json() == {"user_id": "7", "post_id": "99"}
 
 
@@ -44,14 +44,14 @@ def test_unknown_route_returns_404():
     client = TestClient(build_app())
     response = client.get("/does-not-exist")
 
-    assert response.status_code == Status.HTTP_404_NOT_FOUND
+    assert response.status_code == 404
 
 
 def test_known_path_wrong_method_returns_405():
     client = TestClient(build_app())
     response = client.post("/users/42")
 
-    assert response.status_code == Status.HTTP_405_METHOD_NOT_ALLOWED
+    assert response.status_code == 405
 
 
 def test_trailing_newline_does_not_match():
@@ -61,4 +61,4 @@ def test_trailing_newline_does_not_match():
     def hello() -> None:
         return
 
-    assert TestClient(app).get("/hello\n").status_code == Status.HTTP_404_NOT_FOUND
+    assert TestClient(app).get("/hello\n").status_code == 404

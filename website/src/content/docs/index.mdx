@@ -50,6 +50,6 @@ These are medians of 5 runs against a plain ASGI app on a busy laptop, so read t
 
 ## It's early, and it says so.
 
-The way handlers query the database will still change in 0.5. What works today: routing, typed input and Postgres queries. There are no transactions, authentication, CORS or TLS yet. Check the [limits](/another/reference/limits/) before you depend on it and the [roadmap](/another/project/roadmap/) for what is planned.
+What works today: routing, typed input and output, and Postgres reads and writes in transactions. There is no authentication, CORS or TLS yet, and lists in the input come later in 0.5. Check the [limits](/another/reference/limits/) before you depend on it and the [roadmap](/another/project/roadmap/) for what is planned.
 
 Already deploy with Uvicorn or Granian? The app [runs there too](/another/guides/asgi/), with the same compiled handlers.

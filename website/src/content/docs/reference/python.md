@@ -136,11 +136,7 @@ A value that can be `None` must be checked before you calculate with it or order
 
 ## Queries
 
-`name = one(T, t"...")`, `maybe` and `many`, or the same after `return`. `or abort(...)` may follow `maybe` and `many`. Each `{...}` in it is a `str`, `int` or `bool`, and may use an earlier row, as in `{user.id}`. [Postgres](/another/connectors/postgres/) has the details.
-
-## Handlers of 0.4
-
-A handler that is not GET can still take the request as `req` and answer with `Response` or `HTTPException`, with queries from `db.one` and `db.all` first. It is for writes, until they come to the new syntax later in 0.5. See [Postgres](/another/connectors/postgres/#writes).
+`name = one(T, t"...")`, `maybe` and `many`, or the same after `return`. `execute(t"...")` may also stand alone, outside GET handlers. `or abort(...)` may follow `maybe`, `many` and `execute`. Each `{...}` is a `str`, `int` or `bool`, and may use an earlier row, as in `{user.id}`. [Postgres](/another/connectors/postgres/) has the details.
 
 ## What is refused
 

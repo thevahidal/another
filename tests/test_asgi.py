@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from another import Another, Response
+from another import Another
 
 JSON = (b"content-type", b"application/json")
 
@@ -28,9 +28,9 @@ def build_app():
     def hello(name: str, page: int = 1) -> Hello:
         return Hello(name, page)
 
-    @app.post("/notes")
-    def create_note(req, note: Note):
-        return Response({"text": note.text}, status=201)
+    @app.post("/notes", status=201)
+    def create_note(note: Note) -> Note:
+        return note
 
     return app
 

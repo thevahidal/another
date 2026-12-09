@@ -1,6 +1,6 @@
 ---
 title: 2. List the posts
-description: Return rows from Postgres with db.all.
+description: Return rows from Postgres with many.
 ---
 
 Add a route to `app.py` that returns every published post:

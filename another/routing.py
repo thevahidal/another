@@ -5,8 +5,6 @@ from types import NoneType
 
 from .exceptions import error_at
 from .inputs import Inputs, resolve_hint
-from .request import Request
-from .response import Response
 from .types import SignatureError, check_type, is_valid_unicode
 
 PARAM_PATTERN = re.compile(r"\{(\w+)\}")
@@ -28,22 +26,13 @@ class Route:
         # Hints that do not resolve only matter on inputs.
         signature = inspect.signature(handler, follow_wrapped=False, annotation_format=Format.FORWARDREF)
         parameters = list(signature.parameters.values())
-        self.returns = None
         try:
             check_path(path, self.param_names)
-            self.is_legacy = is_legacy(handler, signature)
-            if self.is_legacy:
-                if method == "GET":
-                    raise SignatureError("a GET handler takes typed inputs and has a return type, without `req` and `Response`")
-                if status is not None or headers is not None:
-                    raise SignatureError("`status=` and `headers=` on the route need a handler with a return type")
-                parameters = [parameter for parameter in parameters[1:] if not is_ignored(parameter)]
-            else:
-                self.returns = read_return(handler, signature)
-                self.status = read_status(status, self.returns)
-                self.headers = read_headers(headers or {})
-                if self.returns is not NoneType and "content-type" not in [name.lower() for name, _ in self.headers]:
-                    self.headers.insert(0, ["content-type", "application/json"])
+            self.returns = read_return(handler, signature)
+            self.status = read_status(status, self.returns)
+            self.headers = read_headers(headers or {})
+            if self.returns is not NoneType and "content-type" not in [name.lower() for name, _ in self.headers]:
+                self.headers.insert(0, ["content-type", "application/json"])
             self.inputs = Inputs(handler, parameters, self.param_names)
         except SignatureError as e:
             raise error_at(handler, str(e)) from None
@@ -62,21 +51,6 @@ def check_path(path: str, param_names: list) -> None:
     for segment in path.split("/"):
         if ("{" in segment or "}" in segment) and not PARAM_PATTERN.fullmatch(segment):
             raise SignatureError(f"path {path!r} has a parameter that is not a whole segment, like '/{{name}}'")
-
-
-def is_legacy(handler, signature) -> bool:
-    """Whether the handler takes the request and returns a Response, as in 0.4."""
-    if resolve_hint(handler, signature.return_annotation, "return") not in (signature.empty, Response):
-        return False
-    first = next(iter(signature.parameters.values()), None)
-    if first is None:
-        return False
-    return first.name == "req" or resolve_hint(handler, first.annotation, first.name) in (first.empty, Request)
-
-
-def is_ignored(parameter) -> bool:
-    is_variadic = parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD)
-    return is_variadic or (parameter.annotation is parameter.empty and parameter.default is not parameter.empty)
 
 
 def read_return(handler, signature):

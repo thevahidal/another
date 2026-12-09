@@ -22,3 +22,8 @@ def maybe[T](row: type[T], query: Template) -> T | None:
 
 def many[T](row: type[T], query: Template) -> list[T]:
     raise RuntimeError(f"many {NOT_IN_PYTHON}")
+
+
+def execute(query: Template) -> int:
+    """Returns the number of rows the statement changed."""
+    raise RuntimeError(f"execute {NOT_IN_PYTHON}")

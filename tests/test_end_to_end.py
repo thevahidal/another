@@ -134,3 +134,22 @@ def test_blog_example(blog_port, path, status, data):
         response = client.request(get(path))
 
     assert (response[0], response[2]) == (status, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+
+
+def test_blog_writes(blog_port):
+    def ask(method, path, body=None):
+        data = json.dumps(body).encode() if body is not None else b""
+        request = (
+            f"{method} {path} HTTP/1.1\r\nHost: a\r\ncontent-type: application/json\r\n"
+            f"content-length: {len(data)}\r\n\r\n"
+        ).encode() + data
+        with Client(blog_port) as client:
+            status, _, body = client.request(request)
+        return status, json.loads(body) if body else None
+
+    status, comment = ask("POST", "/posts/3/comments", {"name": "Edsger", "content": "Go to considered harmful?"})
+    assert (status, comment["name"], comment["content"]) == (201, "Edsger", "Go to considered harmful?")
+    assert ask("POST", "/posts/4/comments", {"name": "Edsger", "content": "Hi"}) == (404, {"error": "Post not found"})
+    assert ask("POST", "/posts/3/comments", {"name": "Edsger", "content": ""}) == (422, {"error": "Invalid input"})
+    assert ask("DELETE", f"/comments/{comment['id']}") == (204, None)
+    assert ask("DELETE", f"/comments/{comment['id']}") == (404, {"error": "Comment not found"})
