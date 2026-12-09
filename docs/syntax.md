@@ -1,6 +1,6 @@
 # Syntax for 0.5
 
-Steps 1 to 5 of the [plan](#steps) are built, and step 6 is in progress. It replaces the handler syntax of 0.4 and needs Python 3.14.
+Steps 1 to 6 of the [plan](#steps) are built, and step 7 is in progress. It replaces the handler syntax of 0.4 and needs Python 3.14.
 
 ```python
 from dataclasses import dataclass
@@ -358,7 +358,8 @@ Values become expression trees, and rows have types.
 
 - Types and fields are referred to by number, because two modules can both have a `User`.
 - Statements: `fetch`, `let`, `if` with `condition`, `then` and `else`, `return` and `abort`. `{"return": null}` has no body.
-- An input without `default` is required.
+- An input without `default` is required. A body input's type may be any type tree. A field of a type may have a
+  default as a third element, like `["quantity", "int", 1]`, which the engine uses when the key is missing from a body.
 - Values: `input`, `lit`, `new`, `list`, `local`, `{"field": [value, number]}`, `not`, `is_none` and `len`, and with two
   operands, like `{"==": [a, b]}`: `==`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `+`, `-`, `*`, `//`, `%`, `min` and `max`.
 - `{"if": [condition, a, b]}` is `a if condition else b`. Like `and` and `or`, it only computes what Python computes.

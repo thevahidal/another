@@ -42,6 +42,8 @@ inputs, each in declared order.
 |---|---|
 | Malformed JSON, including `NaN` and `Infinity` (handlers with a body input only) | 400 `{"error": "Invalid JSON body"}` |
 | JSON body is not an object | 422 `{"error": "body: expected object"}` |
+| A nested value of the wrong kind | 422 `{"error": "body.lines[2].quantity: expected int"}`, or `expected object`, `expected list` |
+| A list with more than 10,000 items | 422 `{"error": "body.lines: at most 10000 items"}` |
 | Missing value | 422 `{"error": "query.page: required"}` |
 | Wrong type or out of range | 422 `{"error": "body.title: expected str"}` |
 

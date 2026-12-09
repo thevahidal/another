@@ -41,8 +41,22 @@ class Comment:
 
 @dataclass
 class NewComment:
-    name: str
     content: str
+    name: str = "Anonymous"
+
+
+@dataclass
+class NewPost:
+    author_id: int
+    title: str
+    content: str
+    comments: list[NewComment]
+
+
+@dataclass
+class Created:
+    id: int
+    comments: int
 
 
 @dataclass
@@ -104,6 +118,20 @@ def get_author(id: int) -> AuthorPage:
         order by published_on desc, id desc
         """)
     return AuthorPage(author, posts)
+
+
+@app.post("/posts", status=201)
+def create_post(post: NewPost) -> Created:
+    id = one(int, t"""
+        insert into posts (author_id, title, content, published_on)
+        values ({post.author_id}, {post.title}, {post.content}, current_date)
+        returning id
+        """)
+    comments = execute(
+        t"insert into comments (post_id, name, content) values ({id}, {comment.name}, {comment.content})"
+        for comment in post.comments
+    )
+    return Created(id, comments)
 
 
 @app.post("/posts/{id}/comments", status=201)

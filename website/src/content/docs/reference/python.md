@@ -156,7 +156,7 @@ Everything else. These are the things people reach for first, with what to do to
 | `float`, `list`, `dict` and `datetime` inputs | `str` and a cast in SQL, such as `{day}::date`. Text that does not convert is answered with `500` |
 | Lambdas and callable objects as handlers | Plain functions |
 
-Lists and nested data as input are [planned for 0.5](/another/project/roadmap/).
+Body fields can be dataclasses, lists and `T | None` of these. See [Typed inputs](/another/guides/inputs/#nested-data).
 
 ## Reading the error
 

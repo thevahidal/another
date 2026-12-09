@@ -50,7 +50,7 @@ $ curl "localhost:8000/users/7/posts" -H "content-type: application/json" -d '{"
 
 ## Types
 
-The types are `str`, `int` and `bool`. Lists and nested objects in the input are [planned for 0.5](/another/project/roadmap/). Floats and custom validation are not supported.
+The types are `str`, `int` and `bool`. Floats and custom validation are not supported.
 
 | Type | In the path or query | In JSON |
 |---|---|---|
@@ -60,6 +60,33 @@ The types are `str`, `int` and `bool`. Lists and nested objects in the input are
 | `T \| None` | Left out | Left out if it has a default, or `null` |
 
 If a query parameter is repeated, the last one wins. Unknown JSON fields are ignored.
+
+## Nested data
+
+Fields of the body can also be dataclasses, lists, and `None` of these, nested as deep as you like:
+
+```python
+@dataclass
+class Line:
+    product: int
+    quantity: int = 1
+
+@dataclass
+class NewOrder:
+    customer: str
+    lines: list[Line]
+
+@app.post("/orders", status=201)
+def create_order(order: NewOrder) -> int:
+    return len(order.lines)
+```
+
+```console
+$ curl localhost:8000/orders -H "content-type: application/json" -d '{"customer": "Ada", "lines": [{"product": 1}, {"product": "x"}]}'
+{"error":"body.lines[1].product: expected int"}
+```
+
+A list has at most 10,000 items. A dataclass that contains itself is refused, and lists in the path or query are not supported. To save each item, see [`execute` over a list](/another/connectors/postgres/#writes).
 
 The body class must be a plain dataclass. `__post_init__`, a custom `__init__` and `default_factory` are refused, because the engine would not run them.
 
@@ -71,6 +98,8 @@ Input is checked before any query runs. The first problem is the response:
 |---|---|
 | Malformed JSON | `400` `{"error":"Invalid JSON body"}` |
 | JSON that is not an object | `422` `{"error":"body: expected object"}` |
+| A nested value of the wrong kind | `422` `{"error":"body.lines: expected list"}` |
+| A list with more than 10,000 items | `422` `{"error":"body.lines: at most 10000 items"}` |
 | A missing value | `422` `{"error":"query.page: required"}` |
 | A wrong type, or a number that doesn't fit | `422` `{"error":"path.id: expected int"}` |
 
