@@ -136,7 +136,7 @@ A value that can be `None` must be checked before you calculate with it or order
 
 ## Queries
 
-`name = one(T, t"...")`, `maybe` and `many`, or the same after `return`. `or abort(...)` may follow `maybe` and `many`. A query stands at the top of the handler, not inside an `if`, and each `{...}` in it is an input or a constant. [Postgres](/another/connectors/postgres/) has the details.
+`name = one(T, t"...")`, `maybe` and `many`, or the same after `return`. `or abort(...)` may follow `maybe` and `many`. Each `{...}` in it is a `str`, `int` or `bool`, and may use an earlier row, as in `{user.id}`. [Postgres](/another/connectors/postgres/) has the details.
 
 ## Handlers of 0.4
 
@@ -158,7 +158,6 @@ Everything else. These are the things people reach for first, with what to do to
 | `for`, `while`, `try`, `with`, comprehensions | `if` statements, and lists from `many` |
 | A dict as output | A dataclass |
 | `float`, `list`, `dict` and `datetime` inputs | `str` and a cast in SQL, such as `{day}::date`. Text that does not convert is answered with `500` |
-| A query inside an `if`, or one that uses another's result | A join or subquery |
 | Lambdas and callable objects as handlers | Plain functions |
 
 Lists and nested data as input are [planned for 0.5](/another/project/roadmap/).

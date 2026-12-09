@@ -1,6 +1,6 @@
 # Syntax for 0.5
 
-Steps 1 to 4 of the [plan](#steps) are built. It replaces the handler syntax of 0.4 and needs Python 3.14.
+Steps 1 to 5 of the [plan](#steps) are built. It replaces the handler syntax of 0.4 and needs Python 3.14.
 
 ```python
 from dataclasses import dataclass
@@ -362,8 +362,11 @@ Values become expression trees, and rows have types.
 - `{"if": [condition, a, b]}` is `a if condition else b`. Like `and` and `or`, it only computes what Python computes.
 - `{"let": {"local": 0, "value": v}}` gives a name its value. The route's `locals` is the number of names.
 - Constants are sent as `lit`. `-x` is `0 - x`, and `a < b < c` is `a < b and b < c`.
-- In step 4 a `fetch` has one query, stands at the top level of a GET handler, and its arguments are only `input` or
-  `lit`, so the engine still sends all queries before the code. `one` is a `maybe` followed by an `if` and an `abort`.
+- A query in a `fetch` may have `"missing": {"status": 404, "message": "User not found"}`, for `one` and for
+  `or abort(...)`. After a group's answers arrive, the engine goes through its queries in source order: a failure is a
+  500, and a query with `missing` and no row answers with it. So the first query in the code that failed or has no row
+  decides, also within a group. Only then are the locals set.
+  The compiler only groups queries whose arguments cannot fail, so a 500 from an argument cannot overtake a 404.
 - Until step 6, 0.4 handlers outside GET use the same IR with `queries` on the route, the statement `respond`, and the values
   `query` and `json`. `req.params["id"]` is a `str` path input. Their JSON is compact too, and `None` and `[]` are no
   longer written as `{}`.

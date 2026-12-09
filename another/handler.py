@@ -3,13 +3,14 @@ from dataclasses import is_dataclass, replace
 from http import HTTPStatus
 from types import NoneType
 
-from .expressions import ExpressionCompiler, Scope, Types, Value, can_join
+from .expressions import ARITHMETIC, ExpressionCompiler, Scope, Types, Value, can_join
 from .language import abort, many, maybe, one
 from .source import find_function, find_global, statements
 from .sql import skip_quoted
-from .types import SCALARS, SignatureError, check_type, type_name
+from .types import SCALARS, SignatureError, check_type, type_name, without_none
 
 QUERIES = (one, maybe, many)
+MAX_QUERIES = 16  # The engine's limit for one handler.
 
 
 class HandlerCompiler(ExpressionCompiler):
@@ -20,9 +21,11 @@ class HandlerCompiler(ExpressionCompiler):
         self.route = route
         self.returns = route.returns
         self.local_count = 0
+        self.query_count = 0
         # The local and type of each name.
         self.locals = {}
-        self.in_branch = False
+        # The last fetch statement, while more queries can join it.
+        self.group = None
 
     def compile(self) -> dict:
         function = find_function(self.handler)
@@ -44,6 +47,7 @@ class HandlerCompiler(ExpressionCompiler):
         for node in nodes:
             if self.scope is None:
                 raise self.error(node, "this code can never run")
+            self.joinable, self.group = self.group, None
             code += self.statement(node)
         return code
 
@@ -105,8 +109,9 @@ class HandlerCompiler(ExpressionCompiler):
         function = find_global(self.handler, call.func)
         if self.route.method != "GET":
             raise self.error(node, "queries only work in GET handlers until writes come in 0.5")
-        if self.in_branch:
-            raise self.error(node, "a query inside `if` is not supported yet: move it before the `if`")
+        self.query_count += 1
+        if self.query_count > MAX_QUERIES:
+            raise self.error(node, f"more than {MAX_QUERIES} queries in one handler")
 
         arguments = self.bind(call, function)
         row = find_global(self.handler, arguments["row"])
@@ -132,19 +137,23 @@ class HandlerCompiler(ExpressionCompiler):
                 raise self.error(node, "`one` answers 404 by itself, so `or` never applies: write `maybe(...) or abort(...)`")
             if function is maybe and row in SCALARS:
                 raise self.error(node, f"a {row.__name__} that is stored as {row()!r} would be false: check `is None` instead")
-            missing = self.abort(fallback)
+            fetch["missing"] = self.abort(fallback)["abort"]
         elif function is one:
             message = f"{row.__name__} not found" if is_dataclass(row) else "Not Found"
-            missing = {"abort": {"status": 404, "message": message}}
-        else:
-            missing = None
-            hint = hint if function is many else row | None
+            fetch["missing"] = {"status": 404, "message": message}
+        elif function is maybe:
+            hint = row | None
         self.scope = before
 
-        code = [{"fetch": [fetch]}]
-        if missing:
-            test = {"not": local} if function is many else {"is_none": local}
-            code.append({"if": {"condition": test, "then": [missing], "else": []}})
+        group = self.joinable
+        if group and not reads_locals(args, group["fetch"]) and not can_fail(args):
+            # Sent together with the queries before it.
+            group["fetch"].append(fetch)
+            code = []
+        else:
+            group = {"fetch": [fetch]}
+            code = [group]
+        self.group = group
         return code, Value(local, hint)
 
     def sql(self, node) -> tuple:
@@ -167,22 +176,21 @@ class HandlerCompiler(ExpressionCompiler):
                 name = ast.unparse(part.value)
                 raise self.error(node, f"`{{{name}}}` is inside quotes or a comment, so it is not a value: write `'%' || {{{name}}} || '%'`, not `'%{{{name}}}%'`")
             value = self.infer(part.value)
-            if not ({"input", "lit"} & value.ir.keys()) or value.type is NoneType:
-                raise self.error(node, f"`{ast.unparse(part.value)}` in a query must be an input or a constant: compute it in SQL")
+            if without_none(value.type) not in SCALARS:
+                raise self.error(node, f"`{ast.unparse(part.value)}` in a query must be a str, int or bool")
             args.append({"value": value.ir, "type": self.types.type(value.type)})
             sql += f"${len(args)}"
         return sql, args
 
     def if_statement(self, node) -> list:
         test = self.condition(node.test)
-        in_branch, self.in_branch = self.in_branch, True
         with self.knowing(test.when_true):
             then = self.block(node.body)
             after_then = self.scope
         with self.knowing(test.when_false):
             otherwise = self.block(node.orelse)
             after_else = self.scope
-        self.in_branch = in_branch
+        self.group = None
         self.scope = self.merge(node, after_then, after_else)
 
         if after_then is None:
@@ -228,3 +236,22 @@ class HandlerCompiler(ExpressionCompiler):
 
         self.scope = None
         return {"abort": {"status": status, "message": message}}
+
+
+def parts(ir):
+    """Returns every node of an IR tree."""
+    if isinstance(ir, dict):
+        yield ir
+        ir = list(ir.values())
+    if isinstance(ir, list):
+        for item in ir:
+            yield from parts(item)
+
+
+def reads_locals(args: list, queries: list) -> bool:
+    locals = {query["local"] for query in queries}
+    return any(node.get("local") in locals for node in parts(args))
+
+
+def can_fail(args: list) -> bool:
+    return any(node.keys() & set(ARITHMETIC.values()) for node in parts(args))

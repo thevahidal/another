@@ -7,7 +7,7 @@ import math
 from . import db
 from .exceptions import HTTPException
 from .expressions import Value
-from .handler import HandlerCompiler
+from .handler import MAX_QUERIES, HandlerCompiler
 from .inputs import MAX_INPUTS, Input
 from .response import Response
 from .routing import read_headers
@@ -15,7 +15,6 @@ from .source import find_function, find_global, statements
 from .status import Status
 from .types import SignatureError, is_valid_unicode
 
-MAX_QUERIES = 16  # The engine's limit for one handler.
 REQUEST_HINTS = {
     "query": "add a typed argument to the handler, like `page: int = 1`",
     "body": "add an argument to the handler whose type is a dataclass, like `body: NewPost`",

@@ -55,14 +55,18 @@ The second query doesn't need the first, so the engine sends both at once. The c
 
 ## The whole app
 
-One more route for authors, and the blog is done. `one` answers `404` with `{"error":"Author not found"}` by itself when there is no row:
+One more route, for an author and their posts, and the blog is done:
 
 <Code code={app} lang="python" title="app.py" />
 
 ```console
 $ curl localhost:8000/authors/2
-{"id":2,"name":"Linus","bio":null}
+{"author":{"id":2,"name":"Linus","bio":null},"posts":[{"id":3,"author_id":2,"title":"Reading from Postgres","published_on":"2026-03-15"}]}
+$ curl localhost:8000/authors/9
+{"error":"Author not found"}
 ```
+
+`one` answers `404` with `Author not found` by itself when there is no row. The second query uses `{author.id}`, so it waits for the first. Here `{id}` would do the same and save a round trip to Postgres, but a field of a row is how you follow a link the path doesn't have.
 
 ## Where to go from here
 

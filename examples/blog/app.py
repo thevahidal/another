@@ -52,6 +52,12 @@ class Author:
     bio: str | None
 
 
+@dataclass
+class AuthorPage:
+    author: Author
+    posts: list[Summary]
+
+
 @app.get("/health")
 def health() -> str:
     return "ok"
@@ -83,5 +89,12 @@ def get_post(id: int) -> PostPage:
 
 
 @app.get("/authors/{id}")
-def get_author(id: int) -> Author:
-    return one(Author, t"select id, name, bio from authors where id = {id}")
+def get_author(id: int) -> AuthorPage:
+    author = one(Author, t"select id, name, bio from authors where id = {id}")
+    posts = many(Summary, t"""
+        select id, author_id, title, published_on::text
+        from posts
+        where author_id = {author.id} and published_on is not null
+        order by published_on desc, id desc
+        """)
+    return AuthorPage(author, posts)

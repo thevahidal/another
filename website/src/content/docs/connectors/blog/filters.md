@@ -41,6 +41,6 @@ Three things are going on:
 
 - **`{author}` is a value, not text.** The query is a t-string, so each `{...}` is sent to Postgres separately and never pasted into the SQL. A search for `'; drop table posts` is only a strange search.
 - **A missing filter is `null`.** `author` is `int | None`, and `{author} is null or ...` makes the condition true when it is not given.
-- **The limit is capped in SQL.** A value in a query is an input or a constant such as `MAX_LIMIT`, and Postgres does the rest: `least(greatest({limit}, 0), {MAX_LIMIT})` keeps it between 0 and 100. The response still shows the limit that was asked for.
+- **The limit is capped in SQL.** `least(greatest({limit}, 0), {MAX_LIMIT})` keeps it between 0 and 100, and the response still shows the limit that was asked for. `{min(max(limit, 0), MAX_LIMIT)}` would do the same in the handler.
 
 Next: [one post and its comments](/another/connectors/blog/one-post/).

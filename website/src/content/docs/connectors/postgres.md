@@ -63,17 +63,27 @@ post = maybe(Post, t"select id, title from posts where id = {id}") or abort(404,
 
 A query is a [t-string](https://docs.python.org/3.14/library/string.templatelib.html), so `{id}` is never pasted into the SQL. Each `{...}` is sent to Postgres separately, as `$1`, `$2` and so on, and a search for `'; drop table posts` is only a strange search. An f-string doesn't compile.
 
-- A value is an input, such as `{id}` or `{body.title}`, or a constant from the module. Compute anything else in SQL: `limit least({limit}, 100)`, not `{min(limit, 100)}`.
+- A value is any `str`, `int` or `bool` the handler has: an input, a constant, a field of an earlier row, or a calculation such as `{min(limit, 100)}`.
 - `{...}` inside quotes or a comment is refused, because Postgres would read it as text. Write `'%' || {search} || '%'`, not `'%{search}%'`.
 - `{tag} is null` works for an optional input, so a filter can be left out: `where {tag} is null or tag = {tag}`.
 
 ## Rules
 
-- A query stands alone after `name =` or `return`, at the top of the handler and not inside an `if`.
-- One query can't use the result of another. Use a join or a subquery instead.
+- A query stands alone after `name =` or `return`. It may be inside an `if`, and it only runs when the code gets there.
 - Queries only work in GET handlers. For writes, see [below](#writes).
 
-These go away in later steps of 0.5. Until then, the engine sends all queries of a request before the handler runs, and each answer is used where its query stands. A `404` or `abort` before a query still wins, although the query was sent.
+## Round trips
+
+A handler waits for Postgres at each query. Queries that follow each other directly are sent together and cost one wait, if none of them uses another's result:
+
+```python
+user = one(User, t"select id, name from users where id = {id}")
+posts = many(Post, t"select id, title from posts where author_id = {id}")
+```
+
+With `{user.id}` instead of `{id}`, `posts` has to wait for `user`, and the handler waits twice. A query also starts a new wait after any other statement, or when one of its values is calculated, as in `{id + 1}`.
+
+Queries sent together still answer in the order of the code, as in Python: the first one that has no row or fails decides, even if a later one failed too. The later ones were sent anyway, and their rows are not used.
 
 ## Types
 
@@ -84,6 +94,8 @@ These go away in later steps of 0.5. Until then, the engine sends all queries of
 | `bool` | `bool` |
 
 A field that can be null needs `| None`. A `null` in any other field is an error that is logged and answered with `500`. Cast other types to one of these, for example `created_at::text`.
+
+A value in a query that doesn't fit where Postgres uses it, such as `99999999999` for an `int4` column, is answered with `422` and `{"error":"Invalid parameter"}`.
 
 ## Checked at startup
 
@@ -98,7 +110,7 @@ def list_authors() -> list[Author]:
 ```text
 Cannot serve main:app
 /app/main.py:30: ERROR: column "nmae" does not exist
-HINT: Perhaps you meant to reference the column "authors.name". in "select id, nmae from authors"
+HINT: Perhaps you meant to reference the column "authors.name".
 ```
 
 A field without `| None` that reads a column without `not null` is only a warning, because a query such as `where bio is not null` makes it safe:
@@ -132,7 +144,7 @@ def set_bio(req, id: int, body: Bio):
     return Response(author)
 ```
 
-`db.one` gives the row or `None`, and `db.all` a list of rows. Their arguments fill in `$1`, `$2` and so on, and they must come first in the handler.
+`db.one` gives the first row or `None`, and `db.all` a list of rows. Their arguments fill in `$1`, `$2` and so on, and they must come first in the handler.
 
 ```console
 $ curl -X PUT localhost:8000/authors/2/bio -H "content-type: application/json" -d '{"text": "Likes kernels."}'

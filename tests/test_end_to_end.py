@@ -75,6 +75,13 @@ NAME = USERS[0]["name"]
     ("/first/9", 404, {"error": "Not Found"}),
     ("/first/-1", 422, {"error": "id must not be negative"}),
     ("/any", 500, {"error": "Internal Server Error"}),
+    ("/after/1", 200, [3]),
+    ("/after/2", 200, [1]),
+    ("/after/3", 200, []),
+    ("/after/9", 404, {"error": "User not found"}),
+    ("/missing-first/9", 404, {"error": "Not Found"}),
+    ("/missing-first/1", 500, {"error": "Internal Server Error"}),
+    ("/failure-first/9", 500, {"error": "Internal Server Error"}),
 ])
 def test_handlers_with_queries(port, path, status, data):
     with Client(port) as client:
@@ -119,7 +126,7 @@ POSTS = [
     ("/posts/4", 404, {"error": "Post not found"}),
     ("/posts/abc", 422, {"error": "path.id: expected int"}),
     ("/posts/9999999999", 422, {"error": "Invalid parameter"}),
-    ("/authors/2", 200, {"id": 2, "name": "Linus", "bio": None}),
+    ("/authors/2", 200, {"author": {"id": 2, "name": "Linus", "bio": None}, "posts": POSTS[:1]}),
     ("/authors/9", 404, {"error": "Author not found"}),
 ])
 def test_blog_example(blog_port, path, status, data):

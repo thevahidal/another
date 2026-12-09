@@ -56,6 +56,29 @@ def first(id: int) -> str:
     return name if len(name) > 0 else "empty"
 
 
+@app.get("/after/{id}")
+def after(id: int) -> list[int]:
+    user = one(User, t"select id, name, active from users where id = {id}")
+    if user.active is None:
+        first = one(int, t"select min(id) from users where id <> {user.id}")
+        return [first]
+    return many(int, t"select id from users where id > {user.id} and active = {not user.active} order by id")
+
+
+@app.get("/missing-first/{id}")
+def missing_first(id: int) -> int:
+    found = one(int, t"select id from users where id = {id}")
+    broken = one(int, t"select id / 0 from users limit 1")
+    return found + broken
+
+
+@app.get("/failure-first/{id}")
+def failure_first(id: int) -> int:
+    broken = one(int, t"select id / 0 from users limit 1")
+    found = one(int, t"select id from users where id = {id}")
+    return found + broken
+
+
 @app.get("/any")
 def any_user() -> int | None:
     return maybe(int, t"select id from users")
