@@ -8,7 +8,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-BIN = Path(os.environ.get("PG_BIN", "/opt/homebrew/opt/postgresql@17/bin"))
+BIN = Path(os.environ.get("PG_BIN", ""))
 SCHEMA = Path(__file__).with_name("schema.sql")
 
 
