@@ -11,6 +11,7 @@ from another.compiler import compile_app
 from another.testclient import TestClient
 
 LIMIT = 10
+RATIO = 1.5
 
 
 @dataclass
@@ -218,6 +219,7 @@ def test_ir():
                 {"in": "query", "name": "note", "type": {"optional": "str"}, "default": None},
                 {"in": "query", "name": "open", "type": "bool", "default": True},
             ],
+            "locals": 0,
             "code": [
                 {"if": {
                     "condition": {"==": [{"input": 0}, {"lit": "cola"}]},
@@ -323,18 +325,53 @@ def rejected_handlers():
     def raised() -> int:
         raise ValueError("no")
 
-    def assignment() -> int:
+    def float_constant() -> int:
+        return RATIO
+
+    def assigned_twice() -> int:
         page = 1
+        page = 2
         return page
 
-    def constant() -> int:
-        return LIMIT
+    def assigned_input(page: int) -> int:
+        page = max(page, 1)
+        return page
+
+    def augmented(page: int) -> int:
+        page += 1
+        return page
+
+    def two_targets() -> int:
+        a = b = 1
+        return a
+
+    def assigned_on_one_path(flag: bool) -> int:
+        if flag:
+            page = 1
+        return page
+
+    def two_types(flag: bool) -> int:
+        if flag:
+            page = 1
+        else:
+            page = "1"
+        return 1
+
+    def optional_object(flag: bool) -> str:
+        drink = Drink("tea") if flag else None
+        return drink.name
+
+    def used_before_assignment() -> int:
+        if LATER == 1:
+            return 1
+        LATER = 1
+        return LATER
 
     def unknown_field(drink: Drink) -> str:
         return drink.size
 
-    def truthy_int(page: int) -> int:
-        if page:
+    def truthy_object(drink: Drink) -> int:
+        if drink:
             return 1
         return 2
 
@@ -358,17 +395,67 @@ def rejected_handlers():
     def is_itself(page: int) -> bool:
         return page is page
 
-    def less_than(page: int) -> bool:
+    def ordered_bools(a: bool, b: bool) -> bool:
+        return a < b
+
+    def ordered_none(page: int | None = None) -> bool:
         return page < 1
 
-    def both(a: bool, b: bool) -> bool:
-        return a and b
+    def checked_too_late(page: int | None = None) -> bool:
+        return page > 1 and page is not None
 
-    def arithmetic(page: int) -> int:
+    def checked_on_one_side(page: int | None = None) -> bool:
+        return page is not None or page > 1
+
+    def checked_result(a: int | None = None, b: int | None = None) -> int:
+        if (a and b) is not None:
+            return b + 1
+        return 0
+
+    def contains(name: str) -> bool:
+        return "a" in name
+
+    def mixed_or(page: int) -> int:
+        return page or "none"
+
+    def mixed_choice(flag: bool) -> int:
+        return (1 if flag else "1") + 1
+
+    def none_arithmetic(page: int | None = None) -> int:
         return page * 2
 
-    def negative(page: int) -> int:
-        return -page
+    def bool_arithmetic(flag: bool) -> int:
+        return flag + 1
+
+    def negative_bool() -> int:
+        return -True
+
+    def joined_strings(name: str) -> str:
+        return "Hello " + name
+
+    def repeated_string(name: str) -> str:
+        return name * 2
+
+    def division(page: int) -> int:
+        return page / 2
+
+    def power(page: int) -> int:
+        return page ** 2
+
+    def smallest_of_one(page: int) -> int:
+        return min(page)
+
+    def smallest_of_two_types(page: int) -> int:
+        return min(page, "1")
+
+    def smallest_with_key(page: int) -> int:
+        return min(page, 1, key=abs)
+
+    def length_of_int(page: int) -> int:
+        return len(page)
+
+    def other_builtin(page: int) -> int:
+        return abs(page)
 
     def f_string(name: str) -> str:
         return f"Hello {name}"
@@ -417,20 +504,43 @@ def rejected_handlers():
         (missing_return, "every path"),
         (unreachable, "never run"),
         (raised, "write `abort"),
-        (assignment, "may only contain"),
-        (constant, "'LIMIT' is not an input"),
+        (float_constant, "'RATIO' is not an input"),
+        (assigned_twice, "'page' already has a value"),
+        (assigned_input, "'page' already has a value"),
+        (augmented, "with a new name"),
+        (two_targets, "must look like"),
+        (assigned_on_one_path, "'page' does not have a value on every path"),
+        (two_types, "can be int or str"),
+        (optional_object, "`drink` can be None here"),
+        (used_before_assignment, "'LATER' is not an input"),
         (unknown_field, "Drink has no field 'size'"),
-        (truthy_int, "must be a bool, not int"),
+        (truthy_object, "Drink is always true here"),
         (mixed_comparison, "cannot compare int with str"),
         (compared_objects, "cannot compare Drink with Drink"),
         (equals_none, "using `is None`"),
         (never_none, "never None"),
         (never_none_twice, "never None"),
         (is_itself, "use `==`"),
-        (less_than, "`page < 1` is valid Python, but this comparison is not supported yet"),
-        (both, "`a and b` is valid Python"),
-        (arithmetic, "`page \\* 2` is valid Python, but arithmetic is not supported yet"),
-        (negative, "`-page` is valid Python"),
+        (ordered_bools, "`a < b` does not work with bool and bool"),
+        (ordered_none, "can be None here"),
+        (checked_too_late, "can be None here"),
+        (checked_on_one_side, "can be None here"),
+        (checked_result, "can be None here"),
+        (contains, "`in` is not supported yet"),
+        (mixed_or, "can be int or str"),
+        (mixed_choice, "can be int or str"),
+        (none_arithmetic, "can be None here"),
+        (bool_arithmetic, "does not work with bool and int"),
+        (negative_bool, "does not work with int and bool"),
+        (joined_strings, "joining strings is not supported yet"),
+        (repeated_string, "does not work with str and int"),
+        (division, "use `//`"),
+        (power, "cannot be compiled"),
+        (smallest_of_one, "at least two"),
+        (smallest_of_two_types, "does not work with int and str"),
+        (smallest_with_key, "plain arguments"),
+        (length_of_int, "does not work with int"),
+        (other_builtin, "`abs` cannot be called here"),
         (f_string, "f-strings are not supported yet"),
         (method_call, "`name.upper` cannot be called here"),
         (float_literal, "`1.5` cannot be compiled"),
@@ -438,7 +548,7 @@ def rejected_handlers():
         (surrogate, "Unicode"),
         (abort_success, "from 400 to 599"),
         (abort_unknown_status, "needs a message"),
-        (abort_input, "string literal"),
+        (abort_input, "constant string"),
         (abort_without_status, "missing a required argument: 'status'"),
         (abort_as_value, "`abort` cannot be called here"),
     ]

@@ -98,4 +98,4 @@ def has_custom_code(cls) -> bool:
         is_generated = getattr(getattr(method, "__code__", None), "co_filename", None) == "<string>"
         if method is not getattr(object, name) and not is_generated:
             return True
-    return hasattr(cls, "__post_init__")
+    return any(hasattr(cls, name) for name in ("__post_init__", "__bool__", "__len__"))

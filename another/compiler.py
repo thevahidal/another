@@ -1,7 +1,8 @@
 import json
 
 from .exceptions import error_at
-from .handler import HandlerCompiler, Types
+from .expressions import Types
+from .handler import HandlerCompiler
 from .legacy import LegacyCompiler
 
 MAX_DEPTH = 125  # The engine reads 127 levels of JSON, and a route is inside two.

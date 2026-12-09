@@ -49,12 +49,6 @@ class Inputs:
                 raise SignatureError(f"query input {name!r} can only be None if its default is None")
             self.items.append(item)
 
-    def index(self, name: str, in_body: bool) -> int | None:
-        for index, item in enumerate(self.items):
-            if item.name == name and (item.source == "body") == in_body:
-                return index
-        return None
-
 
 def read_hint(handler, parameter):
     if parameter.annotation is parameter.empty:

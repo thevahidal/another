@@ -1,6 +1,6 @@
 # Syntax for 0.5
 
-Steps 1 and 2 of the [plan](#steps) are built. It replaces the handler syntax of 0.4 and needs Python 3.14.
+Steps 1 to 3 of the [plan](#steps) are built. It replaces the handler syntax of 0.4 and needs Python 3.14.
 
 ```python
 from dataclasses import dataclass
@@ -357,7 +357,11 @@ Values become expression trees, and rows have types.
 - Types and fields are referred to by number, because two modules can both have a `User`.
 - Statements: `fetch`, `let`, `if` with `condition`, `then` and `else`, `return` and `abort`. `{"return": null}` has no body.
 - An input without `default` is required.
-- Built in step 2: `input`, `lit`, `new`, `list`, `==`, `!=`, `not` and `is_none`, written like `{"==": [a, b]}`.
+- Values: `input`, `lit`, `new`, `list`, `local`, `{"field": [value, number]}`, `not`, `is_none` and `len`, and with two
+  operands, like `{"==": [a, b]}`: `==`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `+`, `-`, `*`, `//`, `%`, `min` and `max`.
+- `{"if": [condition, a, b]}` is `a if condition else b`. Like `and` and `or`, it only computes what Python computes.
+- `{"let": {"local": 0, "value": v}}` gives a name its value. The route's `locals` is the number of names.
+- Constants are sent as `lit`. `-x` is `0 - x`, and `a < b < c` is `a < b and b < c`.
 - Until steps 4 and 6, 0.4 handlers use the same IR with `queries` on the route, the statement `respond`, and the values
   `query` and `json`. `req.params["id"]` is a `str` path input. Their JSON is compact too, and `None` and `[]` are no
   longer written as `{}`.

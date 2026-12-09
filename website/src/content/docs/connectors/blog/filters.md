@@ -36,6 +36,6 @@ Three things are going on:
 
 - **The arguments after the SQL fill in `$1`, `$2` and so on.** They are sent to Postgres separately and never pasted into the SQL, so a search for `'; DROP TABLE posts` is only a strange search.
 - **A missing filter is `NULL`.** `author` is `int | None`, and `$1::int8 IS NULL OR ...` makes the condition true when it is not given. The query is a constant, so this is how a filter becomes optional.
-- **The limit is capped in SQL.** Handlers can't compare with `<` yet, but Postgres can: `least(greatest($3::int8, 0), 100)` keeps it between 0 and 100. The response still shows the limit that was asked for.
+- **The limit is capped in SQL.** A query argument can't be computed in the handler yet, but Postgres can do it: `least(greatest($3::int8, 0), 100)` keeps it between 0 and 100. The response still shows the limit that was asked for.
 
 Next: [one post and its comments](/another/connectors/blog/one-post/).

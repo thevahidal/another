@@ -1,6 +1,7 @@
 """Finds a handler's syntax tree and the objects its names refer to."""
 
 import ast
+import builtins
 import linecache
 from functools import lru_cache
 
@@ -38,8 +39,8 @@ def statements(function: ast.FunctionDef) -> list:
 
 
 def find_global(handler, node):
-    """Returns the module-level object a name refers to, or None."""
+    """Returns the module-level object or builtin a name refers to, or None."""
     code = handler.__code__
     if not isinstance(node, ast.Name) or node.id in code.co_varnames + code.co_freevars:
         return None
-    return handler.__globals__.get(node.id)
+    return handler.__globals__.get(node.id, getattr(builtins, node.id, None))

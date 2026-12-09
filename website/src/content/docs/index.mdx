@@ -21,23 +21,23 @@ import Stages from '../../components/Stages.astro';
 
 ## If it can't compile it, it won't start.
 
-Only a small subset of Python compiles, and there is no slow path to fall back to. There is nothing wrong with this handler, but arithmetic is [planned for 0.5](/another/project/roadmap/):
+Only a small subset of Python compiles, and there is no slow path to fall back to. This handler is fine Python, but string methods don't compile:
 
 ```python title="main.py" {7}
 from another import Another
 
 app = Another()
 
-@app.get("/double")
-def double(n: int) -> int:
-    return n * 2
+@app.get("/shout")
+def shout(text: str) -> str:
+    return text.upper()
 ```
 
 So the server says so and stops before it opens a port:
 
 ```text title="python -m another run main:app"
 Cannot compile main:app
-/app/main.py:7: `n * 2` is valid Python, but arithmetic is not supported yet
+/app/main.py:7: `text.upper` cannot be called here: only min, max, len and module-level dataclasses can
 ```
 
 SQL gets the same treatment: every query is prepared against your database at startup, so a misspelled column stops the server, not a request.
