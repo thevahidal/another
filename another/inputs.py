@@ -2,7 +2,7 @@ import dataclasses
 import typing
 from dataclasses import dataclass
 
-from .types import NO_DEFAULT, SCALARS, Field, SignatureError, check_type, fields_of, is_optional, without_none
+from .types import NO_DEFAULT, Field, SignatureError, check_type, fields_of, is_optional, is_scalar, without_none
 
 MAX_INPUTS = 32
 MAX_DEPTH = 32  # Same as MAX_DEPTH in engine/src/inputs.rs.
@@ -17,8 +17,10 @@ class Input(Field):
             check_type(self.type)
             if depth(self.type) > MAX_DEPTH:
                 raise SignatureError(f"body input {self.name!r} is nested more than {MAX_DEPTH} levels deep")
-        elif without_none(self.type) not in SCALARS:
-            raise SignatureError(f"{self.source} input {self.name!r} must be a str, int or bool")
+        elif not is_scalar(without_none(self.type)):
+            raise SignatureError(f"{self.source} input {self.name!r} must be one value, like a str, int or date, not a list or dataclass")
+        else:
+            check_type(self.type)
         super().__post_init__()
 
 

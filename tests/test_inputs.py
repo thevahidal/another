@@ -199,7 +199,7 @@ class Order:
 
 @dataclass
 class Wrapper:
-    price: float
+    price: complex
 
 
 def test_nested_input_ir():
@@ -313,7 +313,7 @@ def rejected_handlers():
     def unknown_hint(page: "Nope") -> None:
         return
 
-    def float_input(page: float) -> None:
+    def complex_input(page: complex) -> None:
         return
 
     def list_input(page: list[int]) -> None:
@@ -355,7 +355,7 @@ def rejected_handlers():
     def nested(body: Nested) -> None:
         return
 
-    def nested_float(body: Wrapper) -> None:
+    def nested_complex(body: Wrapper) -> None:
         return
 
     def factory(body: Factory) -> None:
@@ -391,9 +391,9 @@ def rejected_handlers():
     signature_errors = [
         (no_hint, "type hint"),
         (unknown_hint, "type hint"),
-        (float_input, "str, int or bool"),
-        (list_input, "str, int or bool"),
-        (union, "str, int or bool"),
+        (complex_input, "must be one value"),
+        (list_input, "must be one value"),
+        (union, "must be one value"),
         (wrong_default, "does not match"),
         (none_default, "does not match"),
         (big_default, "does not match"),
@@ -405,7 +405,7 @@ def rejected_handlers():
         (positional_only, "positional-only"),
         (empty, "plain dataclass"),
         (nested, "cannot read the type hints|cannot contain itself"),
-        (nested_float, "float is not supported"),
+        (nested_complex, "complex is not supported"),
         (factory, "default_factory"),
         (post_init, "plain dataclass"),
         (custom_init, "plain dataclass"),

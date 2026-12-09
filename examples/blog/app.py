@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import date
 
 from another import Another, abort, execute, many, maybe, one
 
@@ -12,7 +13,7 @@ class Summary:
     id: int
     author_id: int
     title: str
-    published_on: str
+    published_on: date
 
 
 @dataclass
@@ -27,7 +28,7 @@ class Post:
     id: int
     title: str
     content: str
-    published_on: str
+    published_on: date
     author_id: int
     author_name: str
 
@@ -84,13 +85,16 @@ def health() -> str:
 
 
 @app.get("/posts")
-def list_posts(author: int | None = None, search: str | None = None, limit: int = 20, offset: int = 0) -> Posts:
+def list_posts(
+    author: int | None = None, search: str | None = None, since: date | None = None, limit: int = 20, offset: int = 0,
+) -> Posts:
     posts = many(Summary, t"""
-        select id, author_id, title, published_on::text
+        select id, author_id, title, published_on
         from posts
         where published_on is not null
           and ({author} is null or author_id = {author})
           and ({search} is null or strpos(lower(title), lower({search})) > 0)
+          and ({since} is null or published_on >= {since})
         order by published_on desc, id desc
         limit least(greatest({limit}, 0), {MAX_LIMIT}) offset greatest({offset}, 0)
         """)
@@ -100,7 +104,7 @@ def list_posts(author: int | None = None, search: str | None = None, limit: int 
 @app.get("/posts/{id}")
 def get_post(id: int) -> PostPage:
     post = maybe(Post, t"""
-        select posts.id, title, content, published_on::text, author_id, authors.name as author_name
+        select posts.id, title, content, published_on, author_id, authors.name as author_name
         from posts join authors on authors.id = author_id
         where posts.id = {id} and published_on is not null
         """) or abort(404, "Post not found")
@@ -112,7 +116,7 @@ def get_post(id: int) -> PostPage:
 def get_author(id: int) -> AuthorPage:
     author = one(Author, t"select id, name, bio from authors where id = {id}")
     posts = many(Summary, t"""
-        select id, author_id, title, published_on::text
+        select id, author_id, title, published_on
         from posts
         where author_id = {author.id} and published_on is not null
         order by published_on desc, id desc

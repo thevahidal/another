@@ -1,11 +1,16 @@
 import dataclasses
 import inspect
+import math
 import typing
 from dataclasses import MISSING, dataclass
+from datetime import date, datetime
+from decimal import Decimal
 from functools import lru_cache
 from types import NoneType, UnionType
+from uuid import UUID
 
-SCALARS = (str, int, bool)
+SCALARS = (str, int, bool, float, Decimal, date, datetime, UUID)
+NAMES = {Decimal: "decimal", UUID: "uuid"}
 NO_DEFAULT = inspect.Parameter.empty
 
 
@@ -34,7 +39,22 @@ def without_none(hint):
     return typing.Union[tuple(option for option in typing.get_args(hint) if option is not NoneType)]
 
 
+def is_literal(hint) -> bool:
+    return typing.get_origin(hint) is typing.Literal
+
+
+def is_scalar(hint) -> bool:
+    return hint in SCALARS or is_literal(hint)
+
+
+def base(hint):
+    """A Literal works as a str."""
+    return str if is_literal(hint) else hint
+
+
 def type_name(hint) -> str:
+    if is_literal(hint):
+        return f"Literal[{', '.join(map(repr, typing.get_args(hint)))}]"
     if is_optional(hint):
         return f"{type_name(without_none(hint))} | None"
     if typing.get_origin(hint) is list:
@@ -45,12 +65,17 @@ def type_name(hint) -> str:
 def is_literal_of(value, hint) -> bool:
     if value is None:
         return is_optional(hint)
+    if is_literal(without_none(hint)):
+        return type(value) is str and value in typing.get_args(without_none(hint))
     return type(value) is without_none(hint) and is_valid_literal(value)
 
 
 def is_valid_literal(value) -> bool:
+    """Only str, int, bool and float can be written in the IR."""
     if isinstance(value, str):
         return is_valid_unicode(value)
+    if isinstance(value, float):
+        return math.isfinite(value)
     return isinstance(value, int) and -2**63 <= value < 2**63
 
 
@@ -62,6 +87,10 @@ def check_type(hint, inside: tuple = ()) -> None:
     hint = without_none(hint)
     if typing.get_origin(hint) is list:
         check_type(*typing.get_args(hint), inside)
+    elif is_literal(hint):
+        members = typing.get_args(hint)
+        if not all(type(member) is str and is_valid_unicode(member) for member in members):
+            raise SignatureError(f"{type_name(hint)} is not supported: a Literal may only hold strings")
     elif hint in inside:
         raise SignatureError(f"{hint.__name__} cannot contain itself")
     elif dataclasses.is_dataclass(hint) and isinstance(hint, type):
@@ -69,7 +98,8 @@ def check_type(hint, inside: tuple = ()) -> None:
             check_type(field.type, (*inside, hint))
     elif hint not in SCALARS:
         raise SignatureError(
-            f"{type_name(hint)} is not supported: use str, int, bool, a dataclass, or `list[...]` or `... | None` of these",
+            f"{type_name(hint)} is not supported: use str, int, bool, float, Decimal, date, datetime, UUID, a Literal of strings,"
+            " a dataclass, or `list[...]` or `... | None` of these",
         )
 
 

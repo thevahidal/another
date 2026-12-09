@@ -1,6 +1,6 @@
 # Syntax for 0.5
 
-Steps 1 to 6 of the [plan](#steps) are built, and step 7 is in progress. It replaces the handler syntax of 0.4 and needs Python 3.14.
+Steps 1 to 7 of the [plan](#steps) are built, and step 8 is in progress. It replaces the handler syntax of 0.4 and needs Python 3.14.
 
 ```python
 from dataclasses import dataclass
@@ -365,7 +365,11 @@ Values become expression trees, and rows have types.
   operands, like `{"==": [a, b]}`: `==`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `+`, `-`, `*`, `//`, `%`, `min` and `max`.
 - `{"if": [condition, a, b]}` is `a if condition else b`. Like `and` and `or`, it only computes what Python computes.
 - `{"let": {"local": 0, "value": v}}` gives a name its value. The route's `locals` is the number of names.
-- Constants are sent as `lit`. `-x` is `0 - x`, and `a < b < c` is `a < b and b < c`.
+- Constants are sent as `lit`. `-x` is `0 - x`, or `-1.0 * x` for a float to keep `-0.0`, and `a < b < c` is
+  `a < b and b < c`.
+- Step 8 adds the types `"float"`, `"decimal"`, `"date"`, `"datetime"`, `"uuid"` and `{"choice": ["a", "b"]}`, and the value
+  `{"float": v}` for `float(n)`. A float `lit` is written with a `.` or an exponent. Ints and floats never meet in the IR:
+  an int literal beside a float is sent as a float when it is exact.
 - A query in a `fetch` may have `"missing": {"status": 404, "message": "User not found"}`, for `one` and for
   `or abort(...)`. After a group's answers arrive, the engine goes through its queries in source order: a failure is a
   500, and a query with `missing` and no row answers with it. So the first query in the code that failed or has no row

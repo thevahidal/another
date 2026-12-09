@@ -86,13 +86,22 @@ Queries sent together still answer in the order of the code, as in Python: the f
 
 ## Types
 
-| Field | Column |
-|---|---|
-| `int` | `int2`, `int4` or `int8` |
-| `str` | `text` or `varchar` |
-| `bool` | `bool` |
+| Field | Column | JSON |
+|---|---|---|
+| `int` | `int2`, `int4` or `int8` | number |
+| `str` | `text` or `varchar` | string |
+| `bool` | `bool` | `true` or `false` |
+| `float` | `float4` or `float8` | number, like `1.0` |
+| `Decimal` | `numeric` | string, like `"9.90"` |
+| `date` | `date` | `"2026-03-15"` |
+| `datetime` | `timestamptz` | `"2026-03-15T10:00:00Z"`, always UTC |
+| `UUID` | `uuid` | string |
+| `Literal["a", "b"]` | `text`, `varchar` or an enum | string |
+| `list[T]` of these | an array | array |
 
-A field that can be null needs `| None`. A `null` in any other field is an error that is logged and answered with `500`. Cast other types to one of these, for example `created_at::text`.
+A field that can be null needs `| None`, and so does an array item that can be null. A `null` anywhere else is an error that is logged and answered with `500`, and so is a value that JSON or Python can't hold: a float that is NaN or infinite, a `numeric` that is NaN, a date outside the years 1 to 9999, or a text that isn't one of the Literal's values. A `timestamp` without time zone stops the server at startup: use `timestamptz`. Cast other types to one of these, for example `ip::text`.
+
+A list works as a value in a query too: `where id = any({ids})`.
 
 A value in a query that doesn't fit where Postgres uses it, such as `99999999999` for an `int4` column, is answered with `422` and `{"error":"Invalid parameter"}`.
 

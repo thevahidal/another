@@ -1,6 +1,7 @@
 import dataclasses
 import json
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Optional
 
 import pytest
@@ -12,6 +13,7 @@ from another.testclient import TestClient
 
 LIMIT = 10
 RATIO = 1.5
+PRICE = Decimal("1.5")
 CHANGING = 1
 
 
@@ -246,7 +248,7 @@ def rejected_handlers():
     def no_return_type(name: str):
         return name
 
-    def float_return() -> float:
+    def complex_return() -> complex:
         return 1.5
 
     def dict_return() -> dict[str, int]:
@@ -269,7 +271,7 @@ def rejected_handlers():
 
     signature_errors = [
         (no_return_type, "needs a return type"),
-        (float_return, "float is not supported"),
+        (complex_return, "complex is not supported"),
         (dict_return, "dict\\[str, int\\] is not supported"),
         (recursive, "Node cannot contain itself"),
         (factory, "default_factory"),
@@ -330,6 +332,9 @@ def rejected_handlers():
 
     def float_constant() -> int:
         return RATIO
+
+    def decimal_constant() -> Decimal:
+        return PRICE
 
     def changed_constant() -> int:
         return CHANGING
@@ -509,7 +514,8 @@ def rejected_handlers():
         (missing_return, "every path"),
         (unreachable, "never run"),
         (raised, "write `abort"),
-        (float_constant, "'RATIO' is not an input"),
+        (float_constant, "expected int, got float"),
+        (decimal_constant, "module-level str, int, bool or float"),
         (changed_constant, "'CHANGING' is changed with `global`"),
         (assigned_twice, "'page' already has a value"),
         (assigned_input, "'page' already has a value"),
@@ -549,7 +555,7 @@ def rejected_handlers():
         (other_builtin, "`abs` cannot be called here"),
         (f_string, "f-strings are not supported yet"),
         (method_call, "`name.upper` cannot be called here"),
-        (float_literal, "`1.5` cannot be compiled"),
+        (float_literal, "expected int, got float"),
         (big_literal, "64 bits"),
         (surrogate, "Unicode"),
         (abort_success, "from 400 to 599"),

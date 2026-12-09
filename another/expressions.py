@@ -2,19 +2,26 @@ import ast
 import inspect
 from contextlib import contextmanager
 from dataclasses import dataclass, field, is_dataclass, replace
+from datetime import date, datetime
+from decimal import Decimal
 from types import NoneType
 from typing import get_args, get_origin
+from uuid import UUID
 
 from .exceptions import CompileError
 from .language import execute, many, maybe, one
 from .source import changed_globals, find_global
 from .types import (
-    NO_DEFAULT, SCALARS, SignatureError, check_type, fields_of, is_optional, is_valid_literal, type_name, without_none,
+    NAMES, NO_DEFAULT, SCALARS, SignatureError, base, check_type, fields_of, is_literal, is_optional, is_scalar,
+    is_valid_literal, type_name, without_none,
 )
 
 ARITHMETIC = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.FloorDiv: "//", ast.Mod: "%"}
 EQUALITY = {ast.Eq: "==", ast.NotEq: "!="}
 ORDER = {ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
+ORDERED = (int, str, float, date, datetime)
+# Larger ints would not compare with a float as Python compares them.
+EXACT_FLOAT = 2**53
 NOTHING = frozenset()
 
 
@@ -40,7 +47,11 @@ class Types:
             return {"optional": self.type(without_none(hint))}
         if get_origin(hint) is list:
             return {"list": self.type(*get_args(hint))}
-        return hint.__name__ if hint in SCALARS else {"type": self.number(hint)}
+        if is_literal(hint):
+            return {"choice": list(get_args(hint))}
+        if hint in SCALARS:
+            return NAMES.get(hint, hint.__name__)
+        return {"type": self.number(hint)}
 
     def new(self, cls, values: list) -> "Value":
         return Value({"new": {"type": self.number(cls), "values": values}}, cls)
@@ -104,9 +115,14 @@ class ExpressionCompiler:
         return self.expect(node, self.infer(node), expected)
 
     def expect(self, node, value: Value, expected) -> dict:
-        if value.type != expected and not (is_optional(expected) and value.type in (NoneType, without_none(expected))):
-            raise self.error(node, f"expected {type_name(expected)}, got {type_name(value.type)}")
-        return value.ir
+        given, wanted = value.type, without_none(expected)
+        if given == expected or (is_optional(expected) and given in (NoneType, wanted)):
+            return value.ir
+        if is_literal(given) and wanted is str:
+            return value.ir
+        if is_literal(wanted) and value.ir.get("lit") in get_args(wanted) and given is str:
+            return value.ir
+        raise self.error(node, f"expected {type_name(expected)}, got {type_name(given)}")
 
     def condition(self, node) -> Value:
         """Compiles an expression of which only the truth matters."""
@@ -124,13 +140,15 @@ class ExpressionCompiler:
     def check_truth(self, node, value: Value) -> None:
         if is_dataclass(value.type):
             raise self.error(node, f"{type_name(value.type)} is always true here")
+        if without_none(value.type) in (date, datetime, UUID):
+            raise self.error(node, f"say what you mean about this {type_name(without_none(value.type))}, like `is None` or `== ...`")
 
     def infer(self, node) -> Value:
         """Compiles an expression and finds its type."""
         match node:
-            case ast.Constant(value=None | str() | int() as value):
+            case ast.Constant(value=None | str() | int() | float() as value):
                 return self.literal(node, value)
-            case ast.UnaryOp(op=ast.USub(), operand=ast.Constant(value=value)) if type(value) is int:
+            case ast.UnaryOp(op=ast.USub(), operand=ast.Constant(value=value)) if type(value) in (int, float):
                 return self.literal(node, -value)
             case ast.Name():
                 return self.name(node)
@@ -139,11 +157,15 @@ class ExpressionCompiler:
             case ast.UnaryOp(op=ast.Not()):
                 return self.condition(node)
             case ast.UnaryOp(op=ast.USub(), operand=operand):
-                return self.arithmetic(node, "-", Value({"lit": 0}, int), self.infer(operand))
+                value = self.infer(operand)
+                if value.type is float:
+                    # Unlike `0.0 - x`, this keeps -0.0 as Python does.
+                    return self.arithmetic(node, "*", Value({"lit": -1.0}, float), value)
+                return self.arithmetic(node, "-", Value({"lit": 0}, int), value)
             case ast.BinOp(left=left, op=op, right=right) if type(op) in ARITHMETIC:
                 return self.arithmetic(node, ARITHMETIC[type(op)], self.infer(left), self.infer(right))
             case ast.BinOp(op=ast.Div()):
-                raise self.error(node, "`/` gives a float, which is not supported yet: use `//`")
+                raise self.error(node, "`/` is not supported yet: use `//` for ints, or `*` with a float")
             case ast.BoolOp():
                 return self.and_or(node, self.infer)
             case ast.Compare():
@@ -164,7 +186,7 @@ class ExpressionCompiler:
 
     def literal(self, node, value) -> Value:
         if value is not None and not is_valid_literal(value):
-            raise self.error(node, "string is not valid Unicode, or integer does not fit in 64 bits")
+            raise self.error(node, "string is not valid Unicode, integer does not fit in 64 bits, or float is not finite")
         return Value({"lit": value}, type(value))
 
     def name(self, node) -> Value:
@@ -177,8 +199,8 @@ class ExpressionCompiler:
         constant = find_global(self.handler, node)
         if node.id in changed_globals(self.handler):
             raise self.error(node, f"{node.id!r} is changed with `global` in its module, so it is not a constant")
-        if type(constant) not in SCALARS:
-            raise self.error(node, f"{node.id!r} is not an input, a name assigned before, or a module-level str, int or bool")
+        if type(constant) not in (str, int, bool, float):
+            raise self.error(node, f"{node.id!r} is not an input, a name assigned before, or a module-level str, int, bool or float")
         return self.literal(node, constant)
 
     def attribute(self, node) -> Value:
@@ -251,7 +273,7 @@ class ExpressionCompiler:
                     return Value(test, bool, when_false=known)
                 return Value({"not": test}, bool, when_true=known)
 
-        values = [self.infer(operand) for operand in [node.left, *node.comparators]]
+        values = floats([self.infer(operand) for operand in [node.left, *node.comparators]])
         *tests, test = [self.compare(node, op, *pair) for op, pair in zip(node.ops, zip(values, values[1:]))]
         for earlier in reversed(tests):
             test = {"and": [earlier, test]}
@@ -263,23 +285,27 @@ class ExpressionCompiler:
         if type(op) not in EQUALITY | ORDER:
             raise self.error(node, "`in` is not supported yet")
         if type(op) in ORDER:
-            self.check_operands(node, (int, str), left, right)
+            self.check_operands(node, ORDERED, left, right)
             return {ORDER[type(op)]: [left.ir, right.ir]}
 
         if NoneType in (left.type, right.type):
             raise self.error(node, "compare with None using `is None` or `is not None`")
-        if without_none(left.type) not in SCALARS or without_none(left.type) != without_none(right.type):
+        kind = base(without_none(left.type))
+        if not is_scalar(kind) or kind != base(without_none(right.type)):
             raise self.error(node, f"cannot compare {type_name(left.type)} with {type_name(right.type)}")
         return {EQUALITY[type(op)]: [left.ir, right.ir]}
 
     def arithmetic(self, node, operator: str, left: Value, right: Value) -> Value:
         if operator == "+" and str in (left.type, right.type):
             raise self.error(node, f"`{ast.unparse(node)}` is valid Python, but joining strings is not supported yet")
-        self.check_operands(node, (int,), left, right)
-        return Value({operator: [left.ir, right.ir]}, int)
+        left, right = floats([left, right])
+        if float in (left.type, right.type) and operator in ("//", "%"):
+            raise self.error(node, f"`{operator}` with a float is not supported yet")
+        self.check_operands(node, (int, float), left, right)
+        return Value({operator: [left.ir, right.ir]}, left.type)
 
     def check_operands(self, node, allowed: tuple, *values: Value) -> None:
-        types = {value.type for value in values}
+        types = {base(value.type) for value in values}
         if any(is_optional(hint) for hint in types):
             raise self.error(node, f"a value in `{ast.unparse(node)}` can be None here: check it first")
         if len(types) > 1 or not types <= set(allowed):
@@ -288,6 +314,11 @@ class ExpressionCompiler:
 
     def call(self, node) -> Value:
         function = find_global(self.handler, node.func)
+        if function is float:
+            [value] = [self.infer(arg) for arg in node.args] if len(node.args) == 1 and not node.keywords else [None]
+            if value is None or value.type is not int:
+                raise self.error(node, "`float` takes one int")
+            return Value({"float": value.ir}, float)
         if function in (min, max, len):
             if node.keywords or any(isinstance(arg, ast.Starred) for arg in node.args):
                 raise self.error(node, f"`{function.__name__}` only takes plain arguments")
@@ -298,7 +329,7 @@ class ExpressionCompiler:
         if function in (one, maybe, many, execute):
             raise self.error(node, "a query must stand alone, as in `name = one(...)` or `return many(...)`")
         raise self.error(
-            node, f"`{ast.unparse(node.func)}` cannot be called here: only min, max, len and module-level dataclasses can",
+            node, f"`{ast.unparse(node.func)}` cannot be called here: only min, max, len, float and module-level dataclasses can",
         )
 
     def length(self, node, values: list) -> Value:
@@ -312,7 +343,8 @@ class ExpressionCompiler:
     def smallest(self, node, name: str, values: list) -> Value:
         if len(values) < 2:
             raise self.error(node, f"`{name}` needs at least two arguments")
-        self.check_operands(node, (int, str), *values)
+        values = floats(values)
+        self.check_operands(node, ORDERED, *values)
         ir = values[0].ir
         for value in values[1:]:
             ir = {name: [ir, value.ir]}
@@ -338,6 +370,17 @@ class ExpressionCompiler:
             return inspect.signature(function).bind(*call.args, **{item.arg: item.value for item in call.keywords}).arguments
         except TypeError as e:
             raise self.error(call, f"{function.__name__}: {e}") from None
+
+
+def floats(values: list) -> list:
+    """Makes int literals beside a float into floats, as Python would compute with them."""
+    if not any(value.type is float for value in values):
+        return values
+    return [
+        Value({"lit": float(value.ir["lit"])}, float)
+        if value.type is int and abs(value.ir.get("lit", EXACT_FLOAT + 1)) <= EXACT_FLOAT else value
+        for value in values
+    ]
 
 
 def can_join(left, right) -> bool:

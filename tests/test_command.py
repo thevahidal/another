@@ -67,7 +67,7 @@ def test_run_reports_compile_errors(monkeypatch):
 
 def test_run_reports_unsupported_signatures(monkeypatch, tmp_path):
     (tmp_path / "bad_signature.py").write_text(
-        "from another import Another\napp = Another()\n@app.get('/')\ndef handler(page: float) -> None: pass\n"
+        "from another import Another\napp = Another()\n@app.get('/')\ndef handler(page: complex) -> None: pass\n"
     )
     monkeypatch.syspath_prepend(tmp_path)
     monkeypatch.setattr(sys, "argv", ["another", "run", "bad_signature:app"])

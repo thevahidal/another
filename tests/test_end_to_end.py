@@ -118,6 +118,8 @@ POSTS = [
     ("/posts?limit=1&offset=1", 200, {"posts": POSTS[1:2], "limit": 1, "offset": 1}),
     ("/posts?limit=-1&offset=-1", 200, {"posts": [], "limit": -1, "offset": -1}),
     ("/posts?limit=many", 422, {"error": "query.limit: expected int"}),
+    ("/posts?since=2026-02-10", 200, {"posts": POSTS[:2], "limit": 20, "offset": 0}),
+    ("/posts?since=2026-02-30", 422, {"error": "query.since: expected date"}),
     ("/posts/1", 200, {
         "post": {
             "id": 1, "title": "Hello, engine", "content": "The first post.", "published_on": "2026-01-05",
