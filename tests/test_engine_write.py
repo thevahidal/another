@@ -16,6 +16,7 @@ CREATE TABLE accounts (
 CREATE TABLE notes (
     account int NOT NULL REFERENCES accounts DEFERRABLE INITIALLY DEFERRED, text text NOT NULL
 );
+CREATE TABLE numbers (n int4 NOT NULL);
 CREATE TABLE stale (id int NOT NULL);
 INSERT INTO stale VALUES (1);
 """
@@ -25,14 +26,19 @@ NAME = typed("path", "name", {"optional": "str"})
 N = typed("query", "n", "int", default=0)
 
 
-def query(local, sql, *args, mode="execute", row=None, missing=None):
+def query(local, sql, *args, mode="execute", row=None, missing=None, kind="str"):
     fetch = {"local": local, "mode": mode, "sql": sql, "at": f"/app.py:{local}",
-             "args": [{"value": argument, "type": "str"} for argument in args]}
+             "args": [{"value": argument, "type": kind} for argument in args]}
     if row:
         fetch["row"] = row
     if missing:
         fetch["missing"] = {"status": missing[0], "message": missing[1]}
     return {"fetch": [fetch]}
+
+
+def each(statement, items, item):
+    statement["fetch"][0]["each"] = {"list": items, "local": item}
+    return statement
 
 
 def local(number):
@@ -85,6 +91,25 @@ ROUTES = [
                                    mode="maybe", row="int"),
            query(1, "INSERT INTO accounts (name) VALUES ($1) RETURNING id", value(0), mode="maybe", row="int"),
            give(local(1)), method="GET"),
+]
+NUMBERS = "SELECT n FROM generate_series(1, $1::int4) AS n"
+ROUTES += [
+    writer(
+        "/numbers", query(0, NUMBERS, value(0), mode="many", row="int"),
+        each(query(1, "INSERT INTO numbers VALUES ($1)", local(2), kind="int"), local(0), 2),
+        give(local(1)), inputs=[N],
+    ),
+    writer(
+        "/big", each(query(0, "INSERT INTO numbers VALUES ($1)", local(1), kind="int"), {"list": [lit(1), lit(2**40)]}, 1),
+        give(local(0)), inputs=(),
+    ),
+    writer(
+        "/names/{name}",
+        each(insert(name=local(1)), {"list": [lit("a"), value(0), lit("c")]}, 1),
+        give(local(0)),
+    ),
+    writer("/none", each(insert(name=local(1)), {"list": []}, 1), give(local(0)), inputs=()),
+    writer("/scalar", each(insert(name=local(1)), lit(3), 1), give(local(0)), inputs=()),
 ]
 TYPES = [{"name": "Stale", "fields": [["id", "int"]]}]
 
@@ -186,3 +211,28 @@ def test_a_handler_out_of_time_rolls_back(engine, database):  # noqa: F811
     assert time.monotonic() - start < 11
     assert ask(engine, "/accounts/y") == (200, "1")
     assert names(database) == ["y"]
+
+
+@pytest.mark.parametrize("path, status, body, count", [
+    ("/numbers?n=3", 200, "3", 3),
+    ("/numbers?n=0", 200, "0", 0),
+    ("/numbers?n=10000", 200, "10000", 10000),
+    ("/numbers?n=10001", 422, '{"error":"At most 10000 items"}', 0),
+    ("/big", 422, '{"error":"Invalid parameter"}', 0),
+])
+def test_execute_over_a_list(engine, database, path, status, body, count):  # noqa: F811
+    database.sql("TRUNCATE numbers")
+    assert ask(engine, path) == (status, body)
+    assert database.sql("SELECT count(*), coalesce(sum(n), 0) FROM numbers") == f"{count}|{count * (count + 1) // 2}\n"
+
+
+def test_a_failed_item_rolls_back_the_list(engine, database, capfd):  # noqa: F811
+    database.sql("TRUNCATE accounts RESTART IDENTITY CASCADE")
+    assert ask(engine, "/names/b") == (200, "3")
+    assert ask(engine, "/names/c") == (409, '{"error":"Conflict"}')
+    # The first item that fails decides.
+    assert ask(engine, "/names/toolongforit") == (409, '{"error":"Conflict"}')
+    assert ask(engine, "/none") == (200, "0")
+    assert names(database) == ["a", "b", "c"]
+    assert ask(engine, "/scalar") == (500, ERROR)
+    assert capfd.readouterr().err.endswith("POST /scalar: execute over a value that is not a list\n")

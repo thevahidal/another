@@ -123,7 +123,7 @@ async fn run<'a>(
     let queries = &app.queries[route.queries.clone()];
     let mut fetched = [None; MAX_QUERIES];
     let locals = arena.alloc_slice_fill_copy(route.locals, &Data::Null);
-    let mut arguments = Vec::new();
+    let mut arguments = Default::default();
     let mut resume = 0;
     let response = loop {
         let code = (route.handler)(

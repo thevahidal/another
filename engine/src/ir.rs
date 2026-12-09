@@ -119,6 +119,16 @@ pub struct Fetch {
     /// The answer when `maybe` has no row or `many` an empty list.
     #[serde(default)]
     pub missing: Option<Missing>,
+    /// Runs `execute` once for each item.
+    #[serde(default)]
+    pub each: Option<Each>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Each {
+    pub list: Expression,
+    /// Where each item is kept while its arguments are computed.
+    pub local: usize,
 }
 
 #[derive(Clone, Deserialize)]

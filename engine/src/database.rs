@@ -16,6 +16,7 @@ use tokio_postgres::error::{DbError, Severity};
 use tokio_postgres::types::{Kind as PostgresKind, Type};
 use tokio_postgres::{Client, Config, NoTls, Statement};
 
+use crate::compiler::{Arguments, MAX_ITEMS};
 use crate::data::{Data, Kind, is_supported};
 use crate::ir::{self, Dataclass, Mode};
 use crate::log;
@@ -26,6 +27,7 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(1);
 const RETRY_DELAY: Duration = Duration::from_millis(50);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+const TOO_MANY: &str = "At most 10000 items";
 /// For all queries of a request, waiting for a connection included.
 pub const HANDLER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Postgres enforces the query timeout, so this only passes when it stops answering.
@@ -43,6 +45,8 @@ pub struct Query {
     pub args: Vec<Kind>,
     /// The answer when there is no row, or an empty list.
     pub missing: Option<Response>,
+    /// An `execute` that runs once for each item of a list.
+    pub is_batch: bool,
     /// What Postgres expects for each argument, filled in at startup.
     pub types: Vec<Type>,
 }
@@ -375,16 +379,29 @@ impl Lease<'_> {
     pub async fn run(
         &mut self,
         queries: &[Query],
-        args: &[Data<'_>],
+        arguments: &Arguments<'_>,
         deadline: Instant,
     ) -> Result<Vec<Result<Rows, Response>>, Response> {
-        let mut rest = args;
-        let args: Vec<_> = queries
+        let mut values = &arguments.values[..];
+        let mut items = arguments.items.iter();
+        // The arguments of each time a query runs, or `None` for too many items.
+        let args: Vec<Option<Vec<&[Data]>>> = queries
             .iter()
             .map(|query| {
-                let (own, others) = rest.split_at(query.args.len());
-                rest = others;
-                own
+                let count = match query.is_batch {
+                    true => *items.next().expect("each batch has a count"),
+                    false => 1,
+                };
+                if count > MAX_ITEMS {
+                    return None;
+                }
+                let (own, others) = values.split_at(query.args.len() * count);
+                values = others;
+                Some(
+                    (0..count)
+                        .map(|row| &own[row * query.args.len()..][..query.args.len()])
+                        .collect(),
+                )
             })
             .collect();
 
@@ -455,7 +472,7 @@ impl Drop for Lease<'_> {
 async fn execute(
     connection: &mut Connection,
     queries: &[Query],
-    args: &[&[Data<'_>]],
+    args: &[Option<Vec<&[Data<'_>]>>],
     begin: bool,
     state: Transaction,
 ) -> Result<(Vec<Result<Rows, Response>>, bool), Elapsed> {
@@ -474,46 +491,72 @@ async fn execute(
     let prepare = async {
         let mut prepared = Vec::new();
         for (query, args) in queries.iter().zip(args) {
-            let is_valid = args
-                .iter()
-                .zip(&query.types)
-                .all(|(argument, expected)| argument.converts_to(expected));
-            prepared.push((is_valid, shared.prepare(query).await));
+            let Some(args) = args else {
+                prepared.push((Err(Response::error_message(422, TOO_MANY)), Ok(())));
+                continue;
+            };
+            let is_valid = args.iter().all(|args| {
+                let mut args = args.iter().zip(&query.types);
+                args.all(|(argument, expected)| argument.converts_to(expected))
+            });
+            let invalid = Response::error_message(422, "Invalid parameter");
+            let valid = if is_valid { Ok(()) } else { Err(invalid) };
+            prepared.push((valid, shared.prepare(query).await));
         }
         prepared
     };
     let (began, prepared) = timeout(ANSWER_TIMEOUT, join(begin, prepare)).await?;
-    for (query, (is_valid, prepared)) in queries.iter().zip(prepared) {
-        outcomes.push(Err(match (&began, is_valid, prepared) {
+    for (query, (valid, prepared)) in queries.iter().zip(prepared) {
+        outcomes.push(match (&began, valid, prepared) {
             (Some(problem), ..) => {
                 log(&query.place, problem);
-                Response::error(500)
+                Err(Response::error(500))
             }
-            (_, false, _) => Response::error_message(422, "Invalid parameter"),
+            (_, Err(response), _) => Err(response),
             (_, _, Err(problem)) => {
                 log(&query.place, &problem);
-                Response::error(500)
+                Err(Response::error(500))
             }
-            (_, true, Ok(())) => {
+            (_, Ok(()), Ok(())) => {
                 is_ready.push(outcomes.len());
-                Response::error(500)
+                Ok(Rows {
+                    rows: Vec::new(),
+                    prepared: shared.prepared.borrow()[query.id]
+                        .clone()
+                        .expect("just prepared"),
+                    changed: 0,
+                })
             }
-        }));
+        });
     }
 
     let mut running = FuturesUnordered::new();
     for &index in &is_ready {
-        let (query, args) = (&queries[index], args[index]);
-        running.push(async move { (index, shared.run(query, args).await) });
+        let query = &queries[index];
+        for (row, args) in args[index].iter().flatten().enumerate() {
+            running.push(async move { (index, row, shared.run(query, args).await) });
+        }
     }
 
     // Queries wait for the ones before them, so the limit restarts after each one.
     let mut stale = Vec::new();
-    while let Some((index, outcome)) = timeout(ANSWER_TIMEOUT, running.next()).await? {
-        match outcome {
-            Ok(rows) => outcomes[index] = Ok(rows),
-            Err(error) if is_stale(&error) => stale.push(index),
-            Err(error) => outcomes[index] = Err(failure(&queries[index].place, shared, &error)),
+    // The earliest row that failed, which decides when a batch fails.
+    let mut failed_at = vec![usize::MAX; queries.len()];
+    while let Some((index, row, outcome)) = timeout(ANSWER_TIMEOUT, running.next()).await? {
+        match (outcome, &mut outcomes[index]) {
+            (Ok(rows), Ok(total)) => {
+                total.changed += rows.changed;
+                total.rows = rows.rows;
+            }
+            (Ok(_), Err(_)) => {}
+            (Err(error), _) if is_stale(&error) => stale.push(index),
+            (Err(error), outcome) => {
+                let response = failure(&queries[index].place, shared, &error);
+                if row < failed_at[index] {
+                    failed_at[index] = row;
+                    *outcome = Err(response);
+                }
+            }
         }
     }
     drop(running);
@@ -533,7 +576,10 @@ async fn execute(
                 log(&query.place, &problem);
                 return Err(Response::error(500));
             }
-            let result = connection.run(query, args[index]).await;
+            let args = args[index]
+                .as_ref()
+                .expect("only batches can have too many");
+            let result = connection.run(query, args[0]).await;
             result.map_err(|error| failure(&query.place, connection, &error))
         };
         outcomes[index] = timeout(ANSWER_TIMEOUT, retry).await?;

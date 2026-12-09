@@ -144,9 +144,14 @@ impl Builder {
                     });
                     Ok((row, args.collect::<Result<_, String>>()?, missing))
                 });
+                let checked = checked.and_then(|parts| match (&fetch.each, fetch.mode) {
+                    (Some(_), ir::Mode::Execute) | (None, _) => Ok(parts),
+                    (Some(_), _) => Err("each is only for execute".to_string()),
+                });
                 let (row, args, missing) =
                     checked.map_err(|error| format!("{}: {error}", fetch.at))?;
                 self.add_query(&fetch.at, &fetch.sql, fetch.mode, row, args, missing);
+                self.queries.last_mut().expect("just added").is_batch = fetch.each.is_some();
             }
             group_ranges.push(start..self.queries.len() - first);
         }
@@ -179,6 +184,7 @@ impl Builder {
             row,
             args,
             missing,
+            is_batch: false,
             types: Vec::new(),
         });
     }
@@ -275,7 +281,7 @@ mod tests {
             &Bump::new(),
             &[None; _],
             [&Data::Null; 8].as_mut_ptr(),
-            &mut Vec::new(),
+            &mut Default::default(),
             0,
         );
         let response = &app.responses[response as usize];
