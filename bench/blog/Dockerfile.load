@@ -1,0 +1,4 @@
+FROM debian:stable-slim
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && curl -fsSL -o /usr/local/bin/oha "https://github.com/hatoo/oha/releases/latest/download/oha-linux-$(dpkg --print-architecture)" \
+    && chmod +x /usr/local/bin/oha && rm -rf /var/lib/apt/lists/*
