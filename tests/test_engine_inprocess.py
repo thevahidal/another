@@ -9,12 +9,11 @@ import pytest
 
 another_engine = pytest.importorskip("another_engine")
 
-from test_engine import IR, Client, handler, param, respond, start_engine
+from test_engine import IR, Client, dump, give, handler, start_engine, typed, value
 
-BODY = {"in": "body", "name": "text", "type": "str", "nullable": False, "required": True}
-APP = {"version": 4, "routes": [
+APP = {**IR, "routes": [
     *IR["routes"],
-    handler("POST", "/text", respond({"input": 0}), inputs=[BODY]),
+    handler("POST", "/text", give(value(0)), inputs=[typed("body", "text", "str")]),
 ]}
 
 
@@ -67,12 +66,12 @@ def test_answers_like_the_server(engine):
 
 def test_large_bodies(engine):
     text = "x" * 1_000_000
-    assert ask(engine, "POST", "/text", json.dumps({"text": text}).encode()) == (200, json.dumps(text))
+    assert ask(engine, "POST", "/text", json.dumps({"text": text}).encode()) == (200, dump(text))
     assert ask(engine, "POST", "/text", b"x" * 1_100_000)[0] == 413
 
 
 def test_does_not_need_connection_close(engine):
-    assert ask(engine, "GET", "/hello", headers="") == (200, '{"a": 1}')
+    assert ask(engine, "GET", "/hello", headers="") == (200, '{"a":1}')
 
 
 def test_incomplete_request_has_no_response(engine):
@@ -85,7 +84,7 @@ def test_many_threads_and_tasks(engine):
     def check(name):
         for index in range(200):
             text = f"{name}-{index}"
-            assert ask(engine, "GET", f"/echo/{text}") == (200, json.dumps(text))
+            assert ask(engine, "GET", f"/echo/{text}") == (200, dump(text))
 
     async def check_async():
         async def one(index):
@@ -114,7 +113,7 @@ def test_close():
     engine = another_engine.Engine(json.dumps(APP))
     futures = [send(engine, encode("GET", "/hello")) for _ in range(100)]
     engine.close()
-    assert all(future.done() and future.result().endswith(b'{"a": 1}') for future in futures)
+    assert all(future.done() and future.result().endswith(b'{"a":1}') for future in futures)
     engine.close()
     with pytest.raises(RuntimeError, match="closed"):
         engine.submit(encode("GET", "/hello"), print)
@@ -131,8 +130,8 @@ def test_close_from_the_engine_thread():
         closed.set_result(response)
 
     engine.submit(encode("GET", "/hello"), close)
-    assert closed.result(5).endswith(b'{"a": 1}')
-    assert all(other.result(5).endswith(b'{"a": 1}') for other in others)
+    assert closed.result(5).endswith(b'{"a":1}')
+    assert all(other.result(5).endswith(b'{"a":1}') for other in others)
     with pytest.raises(RuntimeError, match="closed"):
         engine.submit(encode("GET", "/hello"), print)
 
@@ -147,7 +146,7 @@ def test_error_in_done_does_not_stop_the_engine(engine, monkeypatch):
 
 @pytest.mark.parametrize("ir, message", [
     ("{", "invalid IR"),
-    (json.dumps({"version": 4, "routes": [handler("GET", "/{a}", respond(param("b")))]}), "unknown param"),
+    (json.dumps({**IR, "routes": [handler("GET", "/", give(value(0)))]}), "unknown input"),
 ])
 def test_invalid_ir(ir, message):
     with pytest.raises(ValueError, match=message):

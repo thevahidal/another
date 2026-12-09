@@ -69,7 +69,7 @@ impl Response {
 
     pub fn error_message(status: u16, message: &str) -> Self {
         let headers = [("content-type".to_string(), "application/json".to_string())];
-        let mut body = b"{\"error\": ".to_vec();
+        let mut body = b"{\"error\":".to_vec();
         json::write_string(&mut body, message);
         body.push(b'}');
         let body = String::from_utf8(body).expect("JSON is UTF-8");

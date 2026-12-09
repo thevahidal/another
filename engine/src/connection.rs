@@ -231,8 +231,8 @@ mod tests {
 
     /// Runs `client` against a connection, on a clock that skips ahead when idle.
     async fn with_client<F: Future>(client: impl FnOnce(DuplexStream) -> F) -> F::Output {
-        let ir = r#"{"version": 4, "routes": [{"method": "GET", "path": "/x", "inputs": [], "queries": [], "code": [
-            {"return": {"status": 200, "headers": [], "body": [{"lit": "hi"}]}}]}]}"#;
+        let ir = r#"{"version": 5, "types": [], "routes": [{"method": "GET", "path": "/x", "inputs": [],
+            "code": [{"return": {"lit": "hi"}}]}]}"#;
         let context = Context::new(Arc::new(App::from_ir(ir).unwrap()));
         let (near, far) = duplex(64 * 1024);
         LocalSet::new()
@@ -279,7 +279,7 @@ mod tests {
                 stream.write_all(&[b"2", &half[..]].concat()).await.unwrap();
                 let mut response = [0; 256];
                 let length = stream.read(&mut response).await.unwrap();
-                assert!(response[..length].ends_with(b"\r\n\r\nhi"));
+                assert!(response[..length].ends_with(b"\r\n\r\n\"hi\""));
             }
         })
         .await;
@@ -292,7 +292,7 @@ mod tests {
                 stream.write_all(GET).await.unwrap();
                 let mut response = [0; 256];
                 let length = stream.read(&mut response).await.unwrap();
-                assert!(response[..length].ends_with(b"\r\n\r\nhi"));
+                assert!(response[..length].ends_with(b"\r\n\r\n\"hi\""));
                 tokio::time::sleep(IDLE_TIMEOUT - Duration::from_secs(1)).await;
             }
         })

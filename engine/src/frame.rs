@@ -45,12 +45,14 @@ impl Frame {
             Match::NotFound => return Ok(&app.not_found),
             Match::MethodNotAllowed => return Ok(&app.method_not_allowed),
         };
-        let mut scalars = [Scalar::Null; _];
-        app.router.capture(index, &self.path, &mut scalars);
+        let mut params = [""; _];
+        app.router.capture(index, &self.path, &mut params);
 
+        let mut scalars = [Scalar::Null; _];
         let route = &app.routes[index];
         inputs::read(
             &route.inputs,
+            &params,
             &self.query,
             json,
             &mut self.scratch,

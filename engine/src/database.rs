@@ -14,7 +14,7 @@ use tokio_postgres::types::Type;
 use tokio_postgres::{Client, Config, NoTls, Row, Statement};
 
 use crate::compiler::Results;
-use crate::inputs::{MAX_PARAMS, Scalars};
+use crate::inputs::Scalars;
 use crate::ir::Mode;
 use crate::json;
 use crate::response::Response;
@@ -43,7 +43,6 @@ pub struct Query {
 }
 
 pub enum Argument {
-    Param(usize),
     Input(usize, Kind),
     Lit(Literal),
 }
@@ -51,8 +50,7 @@ pub enum Argument {
 impl Argument {
     fn scalar<'a>(&'a self, scalars: &Scalars<'a>) -> Scalar<'a> {
         match self {
-            Argument::Param(index) => scalars[*index],
-            Argument::Input(index, _) => scalars[MAX_PARAMS + index],
+            Argument::Input(index, _) => scalars[*index],
             Argument::Lit(literal) => literal.scalar(),
         }
     }
@@ -172,14 +170,12 @@ impl Pool {
         scalars: &Scalars<'_>,
         results: &mut Results,
     ) -> Result<(), Response> {
-        for query in queries {
-            for (argument, expected) in query.args.iter().zip(&query.types) {
-                if !argument.scalar(scalars).converts_to(expected) {
-                    let is_input = matches!(argument, Argument::Input(..));
-                    let status = if is_input { 422 } else { 400 };
-                    return Err(Response::error_message(status, "Invalid parameter"));
-                }
-            }
+        let is_valid = queries.iter().all(|query| {
+            let mut args = query.args.iter().zip(&query.types);
+            args.all(|(argument, expected)| argument.scalar(scalars).converts_to(expected))
+        });
+        if !is_valid {
+            return Err(Response::error_message(422, "Invalid parameter"));
         }
 
         let Some(mut leases) = self.lease(queries.len()).await else {
@@ -381,7 +377,7 @@ impl Connection {
             count += 1;
             match query.mode {
                 Mode::One if count > 1 => continue,
-                Mode::All if count > 1 => json.extend_from_slice(b", "),
+                Mode::All if count > 1 => json.push(b','),
                 _ => {}
             }
             prepared.write_row(&row, json)?;
@@ -403,7 +399,7 @@ impl Drop for Connection {
 
 struct Prepared {
     statement: Statement,
-    /// The JSON before each value, like `{"id": ` and `, "name": `.
+    /// The JSON before each value, like `{"id":` and `,"name":`.
     keys: Vec<Vec<u8>>,
 }
 
@@ -429,10 +425,10 @@ impl Prepared {
             let mut key = if index == 0 {
                 b"{".to_vec()
             } else {
-                b", ".to_vec()
+                b",".to_vec()
             };
             json::write_string(&mut key, name);
-            key.extend_from_slice(b": ");
+            key.push(b':');
             keys.push(key);
         }
         Ok(Prepared { statement, keys })

@@ -1,12 +1,13 @@
-use cranelift::codegen::ir::FuncRef;
+use cranelift::codegen::ir::{FuncRef, Inst};
 use cranelift::prelude::*;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
 
-use crate::inputs::{MAX_PARAMS, Scalars};
-use crate::ir::{Condition, Mode, Nullable, Operand, Operator, Part, Query, Statement};
+use crate::inputs::Scalars;
+use crate::ir::{Dataclass, Expression, Headers, Route, Statement};
+use crate::json;
 use crate::response::Response;
-use crate::scalar::Scalar;
+use crate::scalar::{Literal, Scalar};
 
 pub const MAX_QUERIES: usize = 16;
 
@@ -42,42 +43,24 @@ extern "C" fn write_result(body: &mut Vec<u8>, result: &Vec<u8>) {
     body.extend_from_slice(result);
 }
 
-// For a value that is the whole body, where Python's `data or {}` applies.
-extern "C" fn write_scalar_or_empty(body: &mut Vec<u8>, scalar: &Scalar) {
-    if scalar.is_falsy() {
-        body.extend_from_slice(b"{}");
-    } else {
-        scalar.write_json(body);
-    }
-}
-
-extern "C" fn write_result_or_empty(body: &mut Vec<u8>, result: &Vec<u8>) {
-    let is_empty = matches!(&result[..], b"null" | b"[]");
-    body.extend_from_slice(if is_empty { b"{}" } else { result });
-}
-
 /// The functions above, as machine code refers to them.
 #[derive(Clone, Copy, Debug)]
 enum Helper {
     Equal,
     WriteLiteral,
     WriteScalar,
-    WriteScalarOrEmpty,
     ScalarIsNone,
     WriteResult,
-    WriteResultOrEmpty,
     ResultIsNone,
 }
 
 impl Helper {
-    const ALL: [Helper; 8] = [
+    const ALL: [Helper; 6] = [
         Helper::Equal,
         Helper::WriteLiteral,
         Helper::WriteScalar,
-        Helper::WriteScalarOrEmpty,
         Helper::ScalarIsNone,
         Helper::WriteResult,
-        Helper::WriteResultOrEmpty,
         Helper::ResultIsNone,
     ];
 
@@ -87,10 +70,8 @@ impl Helper {
             Helper::Equal => (equal as *const u8, 2, Some(types::I8)),
             Helper::WriteLiteral => (write_literal as *const u8, 2, None),
             Helper::WriteScalar => (write_scalar as *const u8, 2, None),
-            Helper::WriteScalarOrEmpty => (write_scalar_or_empty as *const u8, 2, None),
             Helper::ScalarIsNone => (scalar_is_none as *const u8, 1, Some(types::I8)),
             Helper::WriteResult => (write_result as *const u8, 2, None),
-            Helper::WriteResultOrEmpty => (write_result_or_empty as *const u8, 2, None),
             Helper::ResultIsNone => (result_is_none as *const u8, 1, Some(types::I8)),
         }
     }
@@ -133,14 +114,8 @@ impl Compiler {
         })
     }
 
-    pub fn add(
-        &mut self,
-        code: &[Statement],
-        param_names: &[&str],
-        input_count: usize,
-        queries: &[Query],
-    ) -> Result<(), String> {
-        if queries.len() > MAX_QUERIES {
+    pub fn add(&mut self, route: &Route, types: &[Dataclass]) -> Result<(), String> {
+        if route.queries.len() > MAX_QUERIES {
             return Err(format!("more than {MAX_QUERIES} queries"));
         }
         let mut context = self.module.make_context();
@@ -164,13 +139,12 @@ impl Compiler {
             pointer: self.module.target_config().pointer_type(),
             helpers,
             builder,
-            param_names,
-            input_count,
-            queries,
+            route,
+            types,
             responses: &mut self.responses,
         };
-        if !function.block(code)? {
-            return Err("the code must end in a return".to_string());
+        if !function.block(&route.code)? {
+            return Err("every path must end in a return or abort".to_string());
         }
         function.builder.seal_all_blocks();
         function.builder.finalize(self.module.target_config());
@@ -223,158 +197,237 @@ struct FunctionCompiler<'a> {
     pointer: Type,
     /// By `Helper`.
     helpers: Vec<FuncRef>,
-    param_names: &'a [&'a str],
-    input_count: usize,
-    queries: &'a [Query],
+    route: &'a Route,
+    types: &'a [Dataclass],
     responses: &'a mut Vec<Response>,
 }
 
-impl FunctionCompiler<'_> {
-    /// Returns whether the block always returns.
-    fn block(&mut self, code: &[Statement]) -> Result<bool, String> {
-        for (index, statement) in code.iter().enumerate() {
-            match statement {
-                Statement::If { condition, then } => self.branch(condition, then)?,
-                Statement::Return {
+/// A piece of a response body.
+enum Part<'a> {
+    Json(String),
+    Value(&'a Expression),
+}
+
+impl<'a> FunctionCompiler<'a> {
+    /// Returns whether every path through the block ends the handler.
+    fn block(&mut self, code: &'a [Statement]) -> Result<bool, String> {
+        let mut has_ended = false;
+        for statement in code {
+            if has_ended {
+                return Err("there is code that never runs".to_string());
+            }
+            has_ended = match statement {
+                Statement::If {
+                    condition,
+                    then,
+                    otherwise,
+                } => self.branch(condition, then, otherwise)?,
+                Statement::Return(value) => {
+                    self.return_value(value.as_ref())?;
+                    true
+                }
+                Statement::Abort { status, message } => {
+                    if !(400..600).contains(status) {
+                        return Err(format!("abort with status {status}"));
+                    }
+                    self.respond(Response::error_message(*status, message));
+                    true
+                }
+                Statement::Respond {
                     status,
                     headers,
                     body,
                 } => {
-                    if index + 1 < code.len() {
-                        return Err("there is code after a return".to_string());
+                    let mut parts = Vec::new();
+                    for value in body {
+                        self.flatten(value, &mut parts)?;
                     }
-                    self.respond(*status, headers, body)?;
-                    return Ok(true);
+                    self.write(*status, headers, parts)?;
+                    true
                 }
-            }
+            };
         }
-        Ok(false)
+        Ok(has_ended)
     }
 
-    fn branch(&mut self, condition: &Condition, then: &[Statement]) -> Result<(), String> {
-        let (holds, negate) = match condition {
-            Condition::Compare { left, op, right } => {
-                let args = [self.operand(left)?, self.operand(right)?];
-                let equal = self.call(Helper::Equal, &args);
-                (equal, *op == Operator::NotEqual)
-            }
-            Condition::IsNone { is_none, negate } => {
-                if let Nullable::Query(index) = is_none
-                    && self
-                        .queries
-                        .get(*index)
-                        .is_some_and(|q| q.mode == Mode::All)
-                {
-                    return Err(format!("query {index} is a list and never None"));
-                }
-                let (is_none, value) = match is_none {
-                    Nullable::Input(index) => (Helper::ScalarIsNone, self.input(*index)?),
-                    Nullable::Query(index) => (Helper::ResultIsNone, self.result(*index)?),
-                };
-                (self.call(is_none, &[value]), *negate)
-            }
-        };
-        let holds = holds.expect("conditions return a value");
-
+    fn branch(
+        &mut self,
+        condition: &Expression,
+        then: &'a [Statement],
+        otherwise: &'a [Statement],
+    ) -> Result<bool, String> {
+        let holds = self.condition(condition)?;
         let then_block = self.builder.create_block();
+        let else_block = self.builder.create_block();
         let next_block = self.builder.create_block();
-        let (if_true, if_false) = if negate {
-            (next_block, then_block)
-        } else {
-            (then_block, next_block)
-        };
-        self.builder.ins().brif(holds, if_true, &[], if_false, &[]);
+        self.builder
+            .ins()
+            .brif(holds, then_block, &[], else_block, &[]);
 
-        self.builder.switch_to_block(then_block);
-        if !self.block(then)? {
-            self.builder.ins().jump(next_block, &[]);
+        let mut have_ended = true;
+        for (block, code) in [(then_block, then), (else_block, otherwise)] {
+            self.builder.switch_to_block(block);
+            if !self.block(code)? {
+                self.builder.ins().jump(next_block, &[]);
+                have_ended = false;
+            }
         }
-        self.builder.switch_to_block(next_block);
+        if !have_ended {
+            self.builder.switch_to_block(next_block);
+        }
+        Ok(have_ended)
+    }
+
+    fn condition(&mut self, condition: &Expression) -> Result<Value, String> {
+        match condition {
+            Expression::Equal(sides) => {
+                let sides = [self.scalar(&sides[0])?, self.scalar(&sides[1])?];
+                Ok(self.call(Helper::Equal, &sides))
+            }
+            Expression::NotEqual(sides) => {
+                let sides = [self.scalar(&sides[0])?, self.scalar(&sides[1])?];
+                let equal = self.call(Helper::Equal, &sides);
+                Ok(self.not(equal))
+            }
+            Expression::Not(condition) => {
+                let holds = self.condition(condition)?;
+                Ok(self.not(holds))
+            }
+            Expression::IsNone(value) => match **value {
+                Expression::Query(index) => {
+                    let result = self.result(index)?;
+                    Ok(self.call(Helper::ResultIsNone, &[result]))
+                }
+                _ => {
+                    let scalar = self.scalar(value)?;
+                    Ok(self.call(Helper::ScalarIsNone, &[scalar]))
+                }
+            },
+            _ => {
+                let sides = [self.scalar(condition)?, self.constant(Scalar::Bool(true))];
+                Ok(self.call(Helper::Equal, &sides))
+            }
+        }
+    }
+
+    fn not(&mut self, holds: Value) -> Value {
+        self.builder.ins().icmp_imm_u(IntCC::Equal, holds, 0)
+    }
+
+    fn return_value(&mut self, value: Option<&'a Expression>) -> Result<(), String> {
+        let (status, headers) = (self.route.status, &self.route.headers);
+        let Some(value) = value else {
+            self.respond(Response::new(status, headers, Some(""))?);
+            return Ok(());
+        };
+        if matches!(status, 204 | 205 | 304) {
+            return Err(format!("status {status} cannot have a body"));
+        }
+
+        let mut headers = headers.clone();
+        let is_content_type = |name: &str| name.eq_ignore_ascii_case("content-type");
+        if !headers.iter().any(|(name, _)| is_content_type(name)) {
+            headers.push(("content-type".to_string(), "application/json".to_string()));
+        }
+        let mut parts = Vec::new();
+        self.flatten(value, &mut parts)?;
+        self.write(status, &headers, parts)
+    }
+
+    /// Splits a value into the JSON that is known now and the values that are not.
+    fn flatten(&self, value: &'a Expression, parts: &mut Vec<Part<'a>>) -> Result<(), String> {
+        match value {
+            Expression::Json(text) => add_json(parts, text),
+            Expression::Lit(literal) => {
+                let mut text = Vec::new();
+                literal.scalar().write_json(&mut text);
+                add_json(parts, &String::from_utf8_lossy(&text));
+            }
+            Expression::New { dataclass, values } => {
+                let dataclass = self
+                    .types
+                    .get(*dataclass)
+                    .ok_or_else(|| format!("unknown type {dataclass}"))?;
+                if values.len() != dataclass.fields.len() {
+                    return Err(format!("wrong number of values for {}", dataclass.name));
+                }
+                for (index, ((name, _), value)) in dataclass.fields.iter().zip(values).enumerate() {
+                    let mut key = if index == 0 { b"{" } else { b"," }.to_vec();
+                    json::write_string(&mut key, name);
+                    key.push(b':');
+                    add_json(parts, &String::from_utf8_lossy(&key));
+                    self.flatten(value, parts)?;
+                }
+                add_json(parts, if values.is_empty() { "{}" } else { "}" });
+            }
+            _ => parts.push(Part::Value(value)),
+        }
         Ok(())
     }
 
-    fn respond(
-        &mut self,
-        status: u16,
-        headers: &[(String, String)],
-        body: &[Part],
-    ) -> Result<(), String> {
-        let constant: Option<String> = body
-            .iter()
-            .map(|part| match part {
-                Part::Lit(text) => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        let response = Response::new(status, headers, constant.as_deref())?;
-
-        for part in body {
-            let is_whole_body = body.len() == 1;
+    fn write(&mut self, status: u16, headers: &Headers, parts: Vec<Part>) -> Result<(), String> {
+        if let [] | [Part::Json(_)] = &parts[..] {
+            let body = match parts.into_iter().next() {
+                Some(Part::Json(text)) => text,
+                _ => String::new(),
+            };
+            self.respond(Response::new(status, headers, Some(&body))?);
+            return Ok(());
+        }
+        for part in parts {
             let (write, value) = match part {
-                Part::Lit(text) => {
-                    let text: &'static str = text.clone().leak();
+                Part::Json(text) => {
+                    let text: &'static str = text.leak();
                     (Helper::WriteLiteral, self.constant(text))
                 }
-                Part::Param(name) => (Helper::WriteScalar, self.param(name)?),
-                Part::Input(index) if is_whole_body => {
-                    (Helper::WriteScalarOrEmpty, self.input(*index)?)
+                Part::Value(Expression::Query(index)) => {
+                    (Helper::WriteResult, self.result(*index)?)
                 }
-                Part::Input(index) => (Helper::WriteScalar, self.input(*index)?),
-                Part::Query(index) if is_whole_body => {
-                    (Helper::WriteResultOrEmpty, self.result(*index)?)
-                }
-                Part::Query(index) => (Helper::WriteResult, self.result(*index)?),
+                Part::Value(value) => (Helper::WriteScalar, self.scalar(value)?),
             };
-            if response.body.is_none() {
-                self.call(write, &[self.body, value]);
-            }
+            self.run(write, &[self.body, value]);
         }
+        self.respond(Response::new(status, headers, None)?);
+        Ok(())
+    }
 
+    /// Ends the handler.
+    fn respond(&mut self, response: Response) {
         let index = self.responses.len() as i64;
         self.responses.push(response);
         let index = self.builder.ins().iconst(types::I32, index);
         self.builder.ins().return_(&[index]);
-        Ok(())
     }
 
-    fn call(&mut self, helper: Helper, args: &[Value]) -> Option<Value> {
-        let call = self.builder.ins().call(self.helpers[helper as usize], args);
-        self.builder.inst_results(call).first().copied()
+    fn run(&mut self, helper: Helper, args: &[Value]) -> Inst {
+        let function = self.helpers[helper as usize];
+        self.builder.ins().call(function, args)
+    }
+
+    /// For a helper that returns a value.
+    fn call(&mut self, helper: Helper, args: &[Value]) -> Value {
+        let call = self.run(helper, args);
+        self.builder.inst_results(call)[0]
     }
 
     // These return addresses, as the helpers take them.
 
-    fn operand(&mut self, operand: &Operand) -> Result<Value, String> {
-        match operand {
-            Operand::Param(name) => self.param(name),
-            Operand::Input(index) => self.input(*index),
-            Operand::Lit(literal) => Ok(self.constant(match literal.scalar() {
-                Scalar::Text(text) => Scalar::Text(text.to_string().leak()),
-                Scalar::Int(value) => Scalar::Int(value),
-                Scalar::Bool(value) => Scalar::Bool(value),
-                Scalar::Null => Scalar::Null,
-            })),
+    fn scalar(&mut self, value: &Expression) -> Result<Value, String> {
+        match value {
+            Expression::Input(index) if *index < self.route.inputs.len() => {
+                Ok(self.element::<Scalar>(self.scalars, *index))
+            }
+            Expression::Input(index) => Err(format!("unknown input {index}")),
+            Expression::Lit(literal) => {
+                let literal: &'static Literal = Box::leak(Box::new(literal.clone()));
+                Ok(self.constant(literal.scalar()))
+            }
+            _ => Err("unsupported value".to_string()),
         }
-    }
-
-    fn param(&mut self, name: &str) -> Result<Value, String> {
-        let index = self
-            .param_names
-            .iter()
-            .position(|known| *known == name)
-            .ok_or_else(|| format!("unknown param {name:?}"))?;
-        Ok(self.element::<Scalar>(self.scalars, index))
-    }
-
-    fn input(&mut self, index: usize) -> Result<Value, String> {
-        if index >= self.input_count {
-            return Err(format!("unknown input {index}"));
-        }
-        Ok(self.element::<Scalar>(self.scalars, MAX_PARAMS + index))
     }
 
     fn result(&mut self, index: usize) -> Result<Value, String> {
-        if index >= self.queries.len() {
+        if index >= self.route.queries.len() {
             return Err(format!("unknown query {index}"));
         }
         Ok(self.element::<Vec<u8>>(self.results, index))
@@ -389,5 +442,12 @@ impl FunctionCompiler<'_> {
     fn constant<T: 'static>(&mut self, value: T) -> Value {
         let address = std::ptr::from_ref(Box::leak(Box::new(value))) as i64;
         self.builder.ins().iconst(self.pointer, address)
+    }
+}
+
+fn add_json(parts: &mut Vec<Part>, text: &str) {
+    match parts.last_mut() {
+        Some(Part::Json(last)) => last.push_str(text),
+        _ => parts.push(Part::Json(text.to_string())),
     }
 }
