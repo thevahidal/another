@@ -184,9 +184,11 @@ class HandlerCompiler(ExpressionCompiler):
 
     def if_statement(self, node) -> list:
         test = self.condition(node.test)
+        self.group = None
         with self.knowing(test.when_true):
             then = self.block(node.body)
             after_then = self.scope
+        self.group = None
         with self.knowing(test.when_false):
             otherwise = self.block(node.orelse)
             after_else = self.scope
