@@ -373,6 +373,14 @@ mod tests {
                 "{\"a\":\"\u{e9}x\",\"\\\"b\\\"\":[1]}",
             ),
             (json!({"==": [pair, pair]}), "true"),
+            (json!({"is_none": pair}), "false"),
+            (json!({"is_none": {"list": []}}), "false"),
+            (json!({"is_none": {"field": [pair, 1]}}), "false"),
+            (json!({"is_none": {"if": [x, {"lit": null}, pair]}}), "true"),
+            (
+                json!({"if": [{"and": [x, {">": [{"len": x}, {"lit": 1}]}]}, {"lit": 1}, {"lit": 2}]}),
+                "1",
+            ),
             // The failure comes after part of the body is written.
             (json!({"list": [x, fails]}), error),
         ];
@@ -403,6 +411,28 @@ mod tests {
         assert_eq!(body(&app, Method::Get, "/a"), "[null,1,null]");
         assert_eq!(body(&app, Method::Get, "/ab"), "[[\"ab\",2],2,null]");
         assert_eq!(body(&app, Method::Get, "/stop"), "[[\"stop\",4],4,1]");
+    }
+
+    #[test]
+    fn unread_local_still_fails() {
+        let divide = json!({"//": [{"lit": 1}, {"lit": 0}]});
+        let mut route = route(
+            "GET",
+            "/",
+            json!([{"let": {"local": 0, "value": divide}}, lit(1)[0]]),
+        );
+        route["locals"] = json!(1);
+        let app = build(json!([route])).unwrap();
+        let error = r#"{"error":"Internal Server Error"}"#;
+        assert_eq!(body(&app, Method::Get, "/"), error);
+    }
+
+    #[test]
+    fn old_handlers_compute_values() {
+        let sum = json!({"+": [{"lit": 1}, {"lit": 2}]});
+        let code = json!([{"respond": {"status": 200, "headers": [], "body": [{"json": "["}, sum, {"json": "]"}]}}]);
+        let app = build(json!([route("GET", "/", code)])).unwrap();
+        assert_eq!(body(&app, Method::Get, "/"), "[3]");
     }
 
     #[test]
