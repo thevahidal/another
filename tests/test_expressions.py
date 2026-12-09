@@ -81,6 +81,15 @@ def unused(n: int) -> str:
     return "ok"
 
 
+@app.get("/retyped")
+def retyped(n: int) -> str:
+    if n > 0:
+        label = n * 2
+        return "big" if label > 5 else "small"
+    label = "other"
+    return label
+
+
 @pytest.fixture(scope="module")
 def client():
     return TestClient(app)
@@ -96,6 +105,7 @@ def client():
     *[(book, {"n": n}) for n in (-2, 1, 2, 3, 4)],
     (narrowed, {}), (narrowed, {"a": 1}), (narrowed, {"b": 1}), (narrowed, {"a": 0, "b": 5}),
     (unused, {"n": 3}),
+    *[(retyped, {"n": n}) for n in (-1, 1, 3)],
 ])
 def test_handlers_match_python(client, handler, arguments):
     response = client.get(f"/{handler.__name__}", query=arguments)
