@@ -1,6 +1,7 @@
 """Compiles calls on a Model, like `User.filter(User.age >= 18).all()`, to SQL."""
 
 import ast
+import dataclasses
 
 from .db import Model, asc, desc, execute, many, maybe, one
 from .source import find_global
@@ -73,10 +74,9 @@ class OrmCompiler:
             return one, model, sql, args
 
         if terminal == "create":
-            if call.args or any(keyword.arg is None for keyword in call.keywords):
-                raise self.error(call, "write `create(name=value, ...)`")
+            keywords = self.create_values(call)
             names, marks = [], []
-            for keyword in call.keywords:
+            for keyword in keywords:
                 field = self.column_named(model, by_name, keyword.value, keyword.arg)
                 names.append(quote(field.sql_name))
                 marks.append(bind(self.value(keyword.value, field.type), field.type))
@@ -138,6 +138,20 @@ class OrmCompiler:
         if len(call.args) != count or call.keywords:
             raise self.error(call, f"`{call.func.attr}` takes {what}")
         return call.args
+
+    def create_values(self, call) -> list:
+        """The columns to set, from `create(name=value, ...)` or from `create(user)`, which takes each field of `user`."""
+        if not call.args and not any(keyword.arg is None for keyword in call.keywords):
+            return call.keywords
+        if len(call.args) == 1 and not call.keywords:
+            source = self.infer(call.args[0]).type
+            if dataclasses.is_dataclass(source):
+                return [
+                    ast.copy_location(ast.keyword(arg=field.name, value=ast.copy_location(
+                        ast.Attribute(value=call.args[0], attr=field.name, ctx=ast.Load()), call)), call)
+                    for field in fields_of(source)
+                ]
+        raise self.error(call, "write `create(name=value, ...)`, or `create(user)` with a dataclass")
 
     def column(self, model, by_name: dict, node):
         """The field of a `Model.column` expression, or None for anything else."""

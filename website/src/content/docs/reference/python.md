@@ -9,20 +9,22 @@ Only handlers are compiled. The rest of your module runs as normal Python, once,
 
 ## The shape of a handler
 
-A handler is a plain `def` whose arguments are [typed inputs](/another/guides/inputs/) and whose return type says what it answers. Its body is an optional docstring, then `name = value`, `if`, `elif` and `else`, with `return` and `raise`.
+A handler is a plain `def` whose arguments are [typed inputs](/another/guides/inputs/) and whose return type says what it answers. Its body is an optional docstring, then `name = value`, `if`, `elif` and `else`, with `return` and `raise`. Check an input's range or length with a [constraint](/another/guides/validation/), not an `if`: the engine does it before the handler runs, and the answer names the field.
 
 ```python title="main.py"
 from dataclasses import dataclass
+from typing import Annotated
 
 from another import Another
 from another.errors import Unprocessable
+from another.validate import Range
 
 app = Another()
 
 @dataclass
 class Item:
     product: str
-    quantity: int = 1
+    quantity: Annotated[int, Range(1, 99)] = 1
 
 @dataclass
 class Basket:
@@ -33,8 +35,6 @@ class Basket:
 @app.post("/customers/{id}/baskets", status=201, headers={"cache-control": "no-store"})
 def create_basket(id: int, item: Item, gift: bool = False, note: str | None = None) -> Basket:
     """Start a basket with one item."""
-    if item.quantity < 1:
-        raise Unprocessable("Take at least one")
     if gift:
         return Basket(id, [item, Item("wrapping paper")], note)
     elif note is not None:
@@ -95,13 +95,12 @@ An `int` and a `float` only meet when the `int` is a literal, as in `price > 0`:
 
 ```python title="main.py"
 from dataclasses import dataclass
+from typing import Annotated
 
 from another import Another
-from another.errors import Unprocessable
+from another.validate import Range
 
 app = Another()
-
-MAX_SIZE = 100
 
 @dataclass
 class Page:
@@ -109,9 +108,7 @@ class Page:
     offset: int
 
 @app.get("/page")
-def page(number: int = 1, size: int | None = None) -> Page:
-    if size is not None and not 1 <= size <= MAX_SIZE:
-        raise Unprocessable("size: from 1 to 100")
+def page(number: int = 1, size: Annotated[int, Range(1, 100)] | None = None) -> Page:
     limit = size or 20
     return Page(limit, (max(number, 1) - 1) * limit)
 ```
@@ -120,7 +117,7 @@ def page(number: int = 1, size: int | None = None) -> Page:
 $ curl "localhost:8000/page?number=3"
 {"size":20,"offset":40}
 $ curl "localhost:8000/page?size=500"
-{"error":"size: from 1 to 100"}
+{"error":"query.size: must be at most 100"}
 ```
 
 A name gets a value once, as `name = value`. Both branches of an `if` may set the same name, with the same type.

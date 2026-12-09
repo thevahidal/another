@@ -166,11 +166,11 @@ makes it safe. A null that does arrive there is a logged 500, also after an oute
 
 ## Writes
 
+A body that must have a line says so in its type: `lines: Annotated[list[Line], Length(1)]`. An empty list is a 422 before the handler runs.
+
 ```python
 @app.post("/orders", status=201)
 def create_order(body: NewOrder) -> Order:
-    if not body.lines:
-        raise Unprocessable("body.lines: expected at least one")
     order = one(Order, t"insert into orders (customer) values ({body.customer}) returning *")
     execute(
         t"insert into lines (orders, product, quantity) values ({order.id}, {line.product}, {line.quantity})"
