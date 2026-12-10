@@ -80,6 +80,10 @@ def build(database=None) -> Another:
         if not changed:
             raise NotFound("No such note")
 
+    @app.put("/notes/{id}/tag/{tag}")
+    def retag(id: int, tag: str) -> None:
+        Note.filter(Note.id == id).update(tag=tag)
+
     @app.delete("/notes/{id}")
     def remove(id: int) -> None:
         Note.filter(Note.id == id).delete()
@@ -164,7 +168,8 @@ def test_checks_come_from_the_model(client):
 def call(engine, method, path, body=None):
     data = json.dumps(body).encode() if body is not None else b""
     headers = [(b"content-type", b"application/json")] if body is not None else []
-    status, _, content = engine.send(method, path, b"", headers, data).result(timeout=30)
+    path, _, query = path.partition("?")
+    status, _, content = engine.send(method, path, query.encode(), headers, data).result(timeout=30)
     return status, json.loads(content) if content else None
 
 
@@ -401,4 +406,46 @@ def test_a_failed_write_leaves_the_log_whole(tmp_path):
 
     engine = InProcessEngine(build(Native(str(path))))
     assert sorted(titles_of_status(call(engine, "GET", "/notes"))) == ["first", "third"]
+    engine.close()
+
+
+def test_a_lookup_by_an_indexed_column_matches_a_scan(tmp_path):
+    import random
+
+    path = str(tmp_path / "indexed.data")
+    rng = random.Random(7)
+    tags = ["a", "b", "c", None]
+    expected = {}
+
+    def check(engine):
+        for tag in ("a", "b", "c"):
+            got = call(engine, "GET", f"/notes?tag={tag}&limit=500")[1]
+            assert [item["id"] for item in got] == sorted((i for i, t in expected.items() if t == tag), reverse=True), tag
+        assert len(call(engine, "GET", "/notes?limit=500")[1]) == len(expected)
+
+    engine = InProcessEngine(build(Native(path)))
+    for step in range(300):
+        action = rng.choice(["add", "add", "retag", "delete", "lost"])
+        if action == "add":
+            tag = rng.choice(tags)
+            status, created = call(engine, "POST", "/notes", note(f"n{step}", **({"tag": tag} if tag else {})))
+            expected[created["id"]] = tag
+        elif action == "retag" and expected:
+            id = rng.choice(list(expected))
+            tag = rng.choice(["a", "b", "c"])
+            call(engine, "PUT", f"/notes/{id}/tag/{tag}")
+            expected[id] = tag
+        elif action == "delete" and expected:
+            id = rng.choice(list(expected))
+            call(engine, "DELETE", f"/notes/{id}")
+            del expected[id]
+        elif action == "lost":
+            call(engine, "POST", "/lost", note("x", tag="a"))
+        if step % 25 == 0:
+            check(engine)
+    check(engine)
+    engine.close()
+
+    engine = InProcessEngine(build(Native(path)))
+    check(engine)
     engine.close()

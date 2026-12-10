@@ -49,6 +49,10 @@ app = Another(database=Native("data/notes.data"))
 
 `TestClient` always gives each test a fresh database in memory, whatever the app names, so tests never touch a file. `Native(":memory:")` does the same in a server.
 
+## How it finds rows
+
+A row is found by its key straight away. For any other column that your handlers compare with `==`, such as `Comment.post_id == id`, the database builds an index when it starts and keeps it up to date, so you write nothing and the lookup does not read the whole table. Comparisons with `<` or `>` and sorting still read every row of the table.
+
 ## How it keeps your data
 
 - Each handler that writes is one transaction. The changes are appended to the file as one line, and the engine waits until the disk has it before it answers. A handler that fails, or answers with an error, changes nothing.

@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 
@@ -91,6 +91,8 @@ pub struct Table {
     pub columns: Vec<Column>,
     pub key: usize,
     rows: BTreeMap<Key, Vec<Value>>,
+    /// Column to value to the keys of the rows that have it. Nulls are not in it.
+    indexes: HashMap<usize, BTreeMap<Key, BTreeSet<Key>>>,
     next_id: i64,
 }
 
@@ -101,6 +103,7 @@ impl Table {
             columns,
             key,
             rows: BTreeMap::new(),
+            indexes: HashMap::new(),
             next_id: 1,
         }
     }
@@ -113,7 +116,54 @@ impl Table {
         if let Value::Int(id) = row[self.key] {
             self.next_id = self.next_id.max(id.saturating_add(1));
         }
-        self.rows.insert(Key(row[self.key].clone()), row);
+        let key = Key(row[self.key].clone());
+        self.unindex(&key);
+        for (&column, index) in &mut self.indexes {
+            if row[column] != Value::Null {
+                index
+                    .entry(Key(row[column].clone()))
+                    .or_default()
+                    .insert(key.clone());
+            }
+        }
+        self.rows.insert(key, row);
+    }
+
+    fn take(&mut self, key: &Key) {
+        self.unindex(key);
+        self.rows.remove(key);
+    }
+
+    fn unindex(&mut self, key: &Key) {
+        let Some(old) = self.rows.get(key) else {
+            return;
+        };
+        for (&column, index) in &mut self.indexes {
+            let value = Key(old[column].clone());
+            if let Some(keys) = index.get_mut(&value) {
+                keys.remove(key);
+                if keys.is_empty() {
+                    index.remove(&value);
+                }
+            }
+        }
+    }
+
+    /// Finds rows by this column without reading them all.
+    fn index(&mut self, column: usize) {
+        if column == self.key || self.indexes.contains_key(&column) {
+            return;
+        }
+        let mut index: BTreeMap<Key, BTreeSet<Key>> = BTreeMap::new();
+        for (key, row) in &self.rows {
+            if row[column] != Value::Null {
+                index
+                    .entry(Key(row[column].clone()))
+                    .or_default()
+                    .insert(key.clone());
+            }
+        }
+        self.indexes.insert(column, index);
     }
 }
 
@@ -403,10 +453,19 @@ impl Store {
             }
             Change::Delete { table, key } => {
                 let found = self.tables.get_mut(&table).ok_or_else(|| missing(&table))?;
-                found.rows.remove(&Key(key));
+                found.take(&Key(key));
             }
         }
         Ok(())
+    }
+
+    /// Makes the table find rows by this column quickly, now and as they change.
+    pub fn index(&mut self, table: &str, column: &str) {
+        if let Some(found) = self.tables.get_mut(table)
+            && let Some(position) = found.column(column)
+        {
+            found.index(position);
+        }
     }
 
     pub fn table(&self, name: &str) -> Option<&Table> {
@@ -463,7 +522,7 @@ impl Store {
             match undo {
                 Undo::Remove { table, key } => {
                     if let Some(table) = self.tables.get_mut(&table) {
-                        table.rows.remove(&Key(key));
+                        table.take(&Key(key));
                     }
                 }
                 Undo::Restore { table, row } => {
@@ -597,7 +656,7 @@ impl Store {
                 let changed = targets.len() as u64;
                 for old in targets {
                     let key = old[table.key].clone();
-                    table.rows.remove(&Key(key.clone()));
+                    table.take(&Key(key.clone()));
                     transaction.changes.push(Change::Delete {
                         table: name.clone(),
                         key,
@@ -688,10 +747,17 @@ fn matching<'a>(
     let Some(filter) = filter else {
         return Ok(table.rows.values().collect());
     };
-    let candidates: Box<dyn Iterator<Item = &Vec<Value>>> = match key_condition(table, filter) {
-        Some(arg) => Box::new(table.rows.get(&Key(args[arg].clone())).into_iter()),
-        None => Box::new(table.rows.values()),
-    };
+    let candidates: Box<dyn Iterator<Item = &Vec<Value>>> =
+        if let Some(arg) = key_condition(table, filter) {
+            Box::new(table.rows.get(&Key(args[arg].clone())).into_iter())
+        } else if let Some((index, arg)) = index_condition(table, filter, args) {
+            match index.get(&Key(args[arg].clone())) {
+                Some(keys) => Box::new(keys.iter().filter_map(|key| table.rows.get(key))),
+                None => Box::new(std::iter::empty()),
+            }
+        } else {
+            Box::new(table.rows.values())
+        };
     let mut found = Vec::new();
     for row in candidates {
         if holds(table, filter, row, args)? == Some(true) {
@@ -710,6 +776,35 @@ fn key_condition(table: &Table, filter: &Cond) -> Option<usize> {
             arg,
         } if table.column(col) == Some(table.key) => Some(*arg),
         Cond::And { of } => of.iter().find_map(|inner| key_condition(table, inner)),
+        _ => None,
+    }
+}
+
+/// An index and the argument that its column must equal, if the condition says so.
+fn index_condition<'a>(
+    table: &'a Table,
+    filter: &Cond,
+    args: &[Value],
+) -> Option<(&'a BTreeMap<Key, BTreeSet<Key>>, usize)> {
+    match filter {
+        // An optional filter is "skip it if the argument is null", which a given argument turns into the comparison.
+        Cond::Or { of } => match &of[..] {
+            [Cond::ArgNull { arg }, compared] if args[*arg] != Value::Null => {
+                index_condition(table, compared, args)
+            }
+            _ => None,
+        },
+        Cond::Cmp {
+            col,
+            op: Op::Eq,
+            arg,
+        } => table
+            .indexes
+            .get(&table.column(col)?)
+            .map(|index| (index, *arg)),
+        Cond::And { of } => of
+            .iter()
+            .find_map(|inner| index_condition(table, inner, args)),
         _ => None,
     }
 }
