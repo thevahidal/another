@@ -3,11 +3,13 @@ name: Release
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions: {}
 
 jobs:
   release-please:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -25,7 +27,8 @@ jobs:
   # Measures the code that the release PR would publish, and puts the numbers on the website with the release.
   benchmark:
     needs: release-please
-    if: needs.release-please.outputs.prs_created == 'true'
+    # By hand, it only measures and keeps the numbers as an artifact.
+    if: always() && (needs.release-please.outputs.prs_created == 'true' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     concurrency:
@@ -44,7 +47,14 @@ jobs:
           args: --release --locked --out ../wheels -i python3.14
       - run: python3 bench/blog/run.py --wheels wheels --cpus 1 --load-cpus 2 --duration 5 --runs 3 > run.txt
       - run: BENCH_SOURCE="GitHub's ubuntu-24.04 runner, $(nproc) cores, from commit ${GITHUB_SHA::7}" python3 bench/blog/publish.py run.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark
+          path: |
+            run.txt
+            website/src/data/blog-benchmark.json
       - name: Put the numbers on the release PR
+        if: github.event_name == 'push'
         env:
           BRANCH: ${{ needs.release-please.outputs.branch }}
         run: |
