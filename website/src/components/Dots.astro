@@ -1,11 +1,13 @@
 ---
-import { metrics, scenarios, show, value } from './bench';
+import { metrics, results, scenarios, show, value } from './bench';
 
-const rows = [
+const everyone = [
   ['FastAPI', 'fastapi'], ['Starlette', 'starlette'], ['Flask', 'flask'], ['Django', 'django'],
+  ['Actix-web (Rust)', 'actix'],
   ['Another + Postgres', 'another'], ['Another + built-in', 'another native'],
 ] as const;
 const servers = [['uvicorn', '#3b6bd4'], ['granian', '#8b5cf6'], ['hypercorn', '#14a39a'], ['gunicorn', '#8a8f98'], ['own', 'var(--rust)']] as const;
+const rows = everyone.filter(([, id]) => Object.keys(results).some((name) => name.startsWith(`${id} `) || name.startsWith(`${id} (`)));
 const panels = metrics.filter(([key]) => key !== 'p50_ms');
 const name = (id: string, server: string) => (server === 'own' ? `${id} (own server)` : `${id} + ${server}`);
 

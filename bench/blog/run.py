@@ -19,6 +19,7 @@ sys.path.insert(0, HERE)
 import data
 import seed
 
+LOAD_CPUS = "1"
 NETWORK, DB, URL = "blognet", "blogdb", "postgresql://bench:bench@blogdb/bench"
 NATIVE = "native:/data/blog.data"
 
@@ -44,6 +45,7 @@ def contenders(only):
         found.append((f"another native + {server}", NATIVE, command.format(app="another_app:app", n="{n}", pool="{pool}")))
     found.append(("another (own server)", URL, "python -m another run another_app:app --host 0.0.0.0 --workers {n}"))
     found.append(("another native (own server)", NATIVE, "python -m another run another_app:app --host 0.0.0.0 --workers {n}"))
+    found.append(("actix-web (own server)", URL, "/app/blog-actix"))
     return [item for item in found if not only or item[0] in only]
 
 
@@ -64,14 +66,15 @@ def start_database(cpus: int) -> None:
 
 
 def start(name: str, database: str, command: str, cpus: int, container: str) -> None:
+    image = "blog-actix" if command == "/app/blog-actix" else "blog-app"
     docker("rm", "-f", container, check=False)
-    env = ["-e", f"BLOG_DATABASE={database}", "-e", "BLOG_POOL=" + str(max(2, cpus * 2)), "-e", f"BLOG_HOST={DB}", "-e", "PYTHONUNBUFFERED=1"]
-    docker("run", "-d", "--name", container, "--network", NETWORK, "--cpus", str(cpus), "--memory", "1g", *env, "blog-app",
+    env = ["-e", f"BLOG_DATABASE={database}", "-e", "BLOG_POOL=" + str(max(2, cpus * 2)), "-e", f"BLOG_HOST={DB}", "-e", "PYTHONUNBUFFERED=1", "-e", f"BLOG_WORKERS={cpus}"]
+    docker("run", "-d", "--name", container, "--network", NETWORK, "--cpus", str(cpus), "--memory", "1g", *env, image,
            "sh", "-c", ("mkdir -p /data && python seed.py native /data/blog.data && " if database == NATIVE else "") + command.format(n=cpus, pool=max(2, cpus * 2)))
 
 
 def load(container: str, *args) -> str:
-    return docker("run", "--rm", "--network", NETWORK, "--cpus", "1", "blog-load", "curl", *args).stdout
+    return docker("run", "--rm", "--network", NETWORK, "--cpus", LOAD_CPUS, "blog-load", "curl", *args).stdout
 
 
 def wait(container: str) -> None:
@@ -159,7 +162,7 @@ def measure(container: str, duration: int, connections: int) -> dict:
     for name, target in scenarios.items():
         mounts = ["-v", f"{file.name}:/urls.txt"]
         used = cgroup(container, "cpu.stat"), cgroup(DB, "cpu.stat")
-        raw = docker("run", "--rm", "--network", NETWORK, "--cpus", "1", *mounts, "blog-load", "oha", "-z", f"{duration}s", "-c", str(connections),
+        raw = docker("run", "--rm", "--network", NETWORK, "--cpus", LOAD_CPUS, *mounts, "blog-load", "oha", "-z", f"{duration}s", "-c", str(connections),
                      "--no-tui", "--output-format", "json", *target).stdout
         used = cgroup(container, "cpu.stat") - used[0], cgroup(DB, "cpu.stat") - used[1]
         report = json.loads(raw)
@@ -180,20 +183,26 @@ def main() -> None:
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--connections", type=int, default=32)
     parser.add_argument("--only", default="")
+    parser.add_argument("--load-cpus", default="1", help="CPUs of the load generator")
     parser.add_argument("--wheels", help="a folder with wheels of another and another-engine, instead of the ones on PyPI")
     args = parser.parse_args()
 
+    global LOAD_CPUS
+    LOAD_CPUS = args.load_cpus
+    only = [item for item in args.only.split(",") if item]
     docker("network", "create", NETWORK, check=False)
     wheels = os.path.join(HERE, "wheels")
     shutil.rmtree(wheels, ignore_errors=True)
     shutil.copytree(args.wheels, wheels) if args.wheels else os.makedirs(wheels)
     docker("build", "-q", "-t", "blog-app", "-f", os.path.join(HERE, "Dockerfile.app"), *(["--build-arg", "ANOTHER=/wheels/*.whl"] if args.wheels else []), HERE)
+    if not only or any("actix" in item for item in only):
+        docker("build", "-q", "-t", "blog-actix", "-f", os.path.join(HERE, "Dockerfile.actix"), HERE)
     docker("build", "-q", "-t", "blog-load", "-f", os.path.join(HERE, "Dockerfile.load"), HERE)
     versions = docker("run", "--rm", "blog-app", "cat", "/versions.txt").stdout
     start_database(args.cpus)
 
     results, reference = {}, None
-    for name, database, command in contenders([item for item in args.only.split(",") if item]):
+    for name, database, command in contenders(only):
         container = "blogapp"
         print(f"== {name}", flush=True)
         try:
