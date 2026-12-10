@@ -13,7 +13,7 @@ if not settings.configured:
         DATABASES={"default": {"ENGINE": "django.db.backends.postgresql", "NAME": "bench", "CONN_MAX_AGE": None, "USER": "bench", "PASSWORD": "bench", "HOST": os.environ.get("BLOG_HOST", "db")}},
     )
 
-from django.db import connection  # noqa: E402
+from django.db import connection
 
 POST = "select id, author_name, title, tag, body from posts"
 

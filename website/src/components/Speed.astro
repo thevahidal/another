@@ -1,0 +1,38 @@
+---
+import { value } from './bench';
+
+const base = 'fastapi + uvicorn';
+const same = 'another + uvicorn';
+const own = 'another (own server)';
+const facts = [
+  ['rps', 'the requests per second', false],
+  ['p99_ms', 'lower latency for the slowest 1% of requests', true],
+  ['cpu_us', 'less CPU for each request', true],
+  ['memory_mb', 'less memory', true],
+] as const;
+
+const get = (name: string, metric: string) => value(name, metric, 'page') ?? 1;
+const ratio = (metric: string, lower: boolean, name: string) => {
+  const r = lower ? get(base, metric) / get(name, metric) : get(name, metric) / get(base, metric);
+  return r >= 10 ? Math.round(r) : Math.round(r * 10) / 10;
+};
+---
+
+<div class="speed not-content">
+  {facts.map(([metric, text, lower]) => (
+    <div class="fact">
+      <div class="big">{ratio(metric, lower, own)}×</div>
+      <div class="text">{text}</div>
+      <div class="small">{ratio(metric, lower, same)}× on the same server</div>
+    </div>
+  ))}
+</div>
+<p class="note">Compared with FastAPI on uvicorn, opening a blog post with its comments, one CPU each. The own-server number is Another's built-in server. <a href="/another/project/benchmarks/">All the numbers</a></p>
+
+<style>
+  .speed { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: 1.5rem 2rem; margin-block: 1.75rem 0.75rem; }
+  .big { color: var(--rust); font-size: 3rem; font-weight: 700; line-height: 1; letter-spacing: -0.03em; }
+  .text { margin-top: 0.4rem; color: var(--sl-color-white); font-size: var(--sl-text-base); line-height: 1.35; }
+  .small { margin-top: 0.4rem; color: var(--sl-color-gray-3); font-size: var(--sl-text-sm); }
+  .note { color: var(--sl-color-gray-3); font-size: var(--sl-text-xs); }
+</style>
