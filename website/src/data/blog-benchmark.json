@@ -1,0 +1,112 @@
+{
+ "cpus": 1,
+ "duration_s": 10,
+ "runs": 3,
+ "connections": 32,
+ "versions": {
+  "another": "0.8.0",
+  "another-engine": "0.8.0",
+  "fastapi": "0.166.0",
+  "starlette": "1.10.0",
+  "flask": "3.1.3",
+  "django": "6.1.4",
+  "uvicorn": "0.56.0",
+  "granian": "2.8.10",
+  "hypercorn": "0.18.0",
+  "gunicorn": "27.0.1",
+  "asyncpg": "0.32.0",
+  "psycopg": "3.3.10"
+ },
+ "results": {
+  "fastapi + uvicorn": {
+   "list": 3782,
+   "page": 3527,
+   "comment": 3088
+  },
+  "fastapi + granian": {
+   "list": 4675,
+   "page": 4120,
+   "comment": 2925
+  },
+  "fastapi + hypercorn": {
+   "list": 3163,
+   "page": 2888,
+   "comment": 2720
+  },
+  "starlette + uvicorn": {
+   "list": 4525,
+   "page": 4130,
+   "comment": 3805
+  },
+  "starlette + granian": {
+   "list": 5741,
+   "page": 5072,
+   "comment": 3875
+  },
+  "starlette + hypercorn": {
+   "list": 3763,
+   "page": 3355,
+   "comment": 3170
+  },
+  "flask + gunicorn": {
+   "list": 2847,
+   "page": 2497,
+   "comment": 2313
+  },
+  "flask + granian": {
+   "list": 3169,
+   "page": 3447,
+   "comment": 2676
+  },
+  "another + uvicorn": {
+   "list": 4924,
+   "page": 4804,
+   "comment": 3898
+  },
+  "another + granian": {
+   "list": 7061,
+   "page": 7097,
+   "comment": 4399
+  },
+  "another + hypercorn": {
+   "list": 3831,
+   "page": 3922,
+   "comment": 3227
+  },
+  "another (own server)": {
+   "list": 14204,
+   "page": 15377,
+   "comment": 6339
+  },
+  "django + gunicorn": {
+   "list": 3039,
+   "page": 2621,
+   "comment": 2367
+  },
+  "django + granian": {
+   "list": 3993,
+   "page": 3413,
+   "comment": 2787
+  },
+  "another native + uvicorn": {
+   "list": 5228,
+   "page": 1440,
+   "comment": 3105
+  },
+  "another native + granian": {
+   "list": 7105,
+   "page": 1189,
+   "comment": 3160
+  },
+  "another native + hypercorn": {
+   "list": 4371,
+   "page": 1060,
+   "comment": 3071
+  },
+  "another native (own server)": {
+   "list": 13224,
+   "page": 1088,
+   "comment": 3714
+  }
+ }
+}

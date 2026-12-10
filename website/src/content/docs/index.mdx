@@ -42,11 +42,11 @@ Cannot compile main:app
 
 SQL gets the same treatment: every query is prepared against your database at startup, so a misspelled column stops the server, not a request.
 
-## Less CPU, less memory. Not lower latency.
+## Faster than the frameworks it replaces.
 
 <Measurements />
 
-These are medians of 5 runs against a plain ASGI app, so read them as a direction, not a score. The p99 difference is within noise. [Benchmarks](/another/project/benchmarks/) has the details and the commands to repeat them.
+The same blog app in each framework, in containers with fixed resources, and every contender must answer identically before it is measured. These ran on a small machine, so read them as an order, not a score. [Benchmarks](/another/project/benchmarks/) has the details, the caveats and the command to repeat them.
 
 ## It's early, and it says so.
 
