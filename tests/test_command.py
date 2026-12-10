@@ -1,10 +1,12 @@
+import json
+import os
 import sys
 from types import SimpleNamespace
 
 import pytest
 
 from another import Another
-from another.__main__ import main
+from another.__main__ import SERVE, main
 from another.compiler import compile_app
 
 
@@ -18,28 +20,46 @@ def build_app():
     return app
 
 
-def test_run_passes_the_compiled_app_to_the_engine(monkeypatch):
+def test_run_hands_the_compiled_app_to_a_process_that_serves_it(monkeypatch):
     app = build_app()
     calls = []
-    monkeypatch.setattr("another_engine.serve", lambda *args: calls.append(args))
+    monkeypatch.setattr("os.execv", lambda program, args: calls.append((program, args)))
     monkeypatch.setitem(sys.modules, "fake_app", SimpleNamespace(app=app))
     monkeypatch.setattr(sys, "argv", ["another", "run", "fake_app:app", "--port", "9000"])
 
     main()
 
-    assert calls == [(compile_app(app), "127.0.0.1", 9000, 0)]
+    [(program, args)] = calls
+    assert program == sys.executable
+    assert args[:3] == [sys.executable, "-c", SERVE] and args[4] == "fake_app:app"
+    with open(args[3]) as file:
+        job = json.load(file)
+    os.unlink(args[3])
+    assert job == {"ir": compile_app(app), "host": "127.0.0.1", "port": 9000, "workers": 0, "arguments": {}}
 
 
-def test_run_reports_engine_startup_errors(monkeypatch):
-    def serve(*args):
+def run_job(monkeypatch, tmp_path, serve):
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"ir": "{}", "host": "127.0.0.1", "port": 9000, "workers": 0, "arguments": {}}))
+    monkeypatch.setattr("another_engine.serve", serve)
+    monkeypatch.setattr(sys, "argv", ["-c", str(job), "fake_app:app"])
+    exec(SERVE, {})
+    return job
+
+
+def test_the_serving_process_passes_the_job_to_the_engine(monkeypatch, tmp_path):
+    calls = []
+    job = run_job(monkeypatch, tmp_path, lambda *args, **kwargs: calls.append((args, kwargs)))
+    assert calls == [(("{}", "127.0.0.1", 9000, 0), {})]
+    assert not job.exists()
+
+
+def test_the_serving_process_reports_engine_startup_errors(monkeypatch, tmp_path):
+    def serve(*args, **kwargs):
         raise ValueError("GET /: bad SQL")
 
-    monkeypatch.setattr("another_engine.serve", serve)
-    monkeypatch.setitem(sys.modules, "fake_app", SimpleNamespace(app=build_app()))
-    monkeypatch.setattr(sys, "argv", ["another", "run", "fake_app:app"])
-
     with pytest.raises(SystemExit, match="Cannot serve fake_app:app\nGET /: bad SQL"):
-        main()
+        run_job(monkeypatch, tmp_path, serve)
 
 
 def test_run_needs_an_app(monkeypatch, capsys):

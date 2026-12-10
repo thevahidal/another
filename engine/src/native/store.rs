@@ -1040,14 +1040,17 @@ fn candidates<'a>(
     };
     if let Some(arg) = key_condition(table, filter) {
         let row = table.rows.get(&Key(args[arg].clone()));
-        return (Box::new(row.into_iter()), is_equality(filter, args));
+        return (Box::new(row.into_iter()), is_equality(table, filter, args));
     }
     if let Some((index, arg)) = index_condition(table, filter, args) {
         let rows: Candidates = match index.get(&Key(args[arg].clone())) {
-            Some(keys) => ordered(Box::new(keys.iter().filter_map(|key| table.rows.get(key))), reverse),
+            Some(keys) => ordered(
+                Box::new(keys.iter().filter_map(|key| table.rows.get(key))),
+                reverse,
+            ),
             None => Box::new(std::iter::empty()),
         };
-        return (rows, is_equality(filter, args));
+        return (rows, is_equality(table, filter, args));
     }
     (ordered(Box::new(table.rows.values()), reverse), false)
 }
@@ -1056,13 +1059,40 @@ fn ordered<'a>(rows: Candidates<'a>, reverse: bool) -> Candidates<'a> {
     if reverse { Box::new(rows.rev()) } else { rows }
 }
 
-/// Whether the condition is nothing but the comparison that found the rows.
-fn is_equality(filter: &Cond, args: &[Value]) -> bool {
-    match filter {
-        Cond::Cmp { op: Op::Eq, .. } => true,
-        Cond::Or { of } => matches!(&of[..], [Cond::ArgNull { arg }, Cond::Cmp { op: Op::Eq, .. }] if args[*arg] != Value::Null),
-        _ => false,
-    }
+/// Whether the condition is nothing but the comparison that found the rows, with an
+/// argument of the column's own kind. Any other kind goes through `holds`, which refuses it.
+fn is_equality(table: &Table, filter: &Cond, args: &[Value]) -> bool {
+    let (col, arg) = match filter {
+        Cond::Cmp {
+            col,
+            op: Op::Eq,
+            arg,
+        } => (col, arg),
+        Cond::Or { of } => match &of[..] {
+            [
+                Cond::ArgNull { arg: given },
+                Cond::Cmp {
+                    col,
+                    op: Op::Eq,
+                    arg,
+                },
+            ] if args[*given] != Value::Null => (col, arg),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let Some(column) = table.column(col) else {
+        return false;
+    };
+    matches!(
+        (table.columns[column].kind, &args[*arg]),
+        (Kind::Int, Value::Int(_))
+            | (Kind::Str, Value::Text(_))
+            | (Kind::Bool, Value::Bool(_))
+            | (Kind::Date, Value::Date(_))
+            | (Kind::Datetime, Value::DateTime(_))
+            | (Kind::Uuid, Value::Uuid(_))
+    ) || matches!((table.columns[column].kind, &args[*arg]), (Kind::Float, Value::Float(number)) if !number.is_nan())
 }
 
 /// The rows that satisfy the condition, by key order. A key that is asked for is found directly.
@@ -1249,5 +1279,42 @@ mod tests {
         assert_eq!(packed.view(1).compare(&python), Some(Ordering::Equal));
         assert_eq!(packed.view(1).compare(&Value::Int(1)), None);
         assert_eq!(packed.view(0).compare(&Value::Int(2)), Some(Ordering::Less));
+    }
+
+    #[test]
+    fn an_argument_of_another_kind_finds_no_row() {
+        let column = |name: &str, kind| Column {
+            name: name.into(),
+            kind,
+            nullable: false,
+            default: None,
+        };
+        let mut table = Table::new(
+            "t".into(),
+            vec![column("id", Kind::Int), column("tag", Kind::Str)],
+            0,
+        );
+        table.index(1);
+        for id in 1..=5 {
+            table.put(vec![Value::Int(id), Value::Text("a".into())]);
+        }
+        let cmp = |col: &str| Cond::Cmp {
+            col: col.into(),
+            op: Op::Eq,
+            arg: 0,
+        };
+        for (col, wrong) in [
+            ("id", Value::Text("a".into())),
+            ("id", Value::Bool(true)),
+            ("tag", Value::Int(5)),
+            ("tag", Value::Float(5.0)),
+        ] {
+            let found = matching(&table, Some(&cmp(col)), &[wrong]).ok().unwrap();
+            assert!(found.is_empty(), "{col}");
+        }
+        let found = matching(&table, Some(&cmp("tag")), &[Value::Text("a".into())])
+            .ok()
+            .unwrap();
+        assert_eq!(found.len(), 5);
     }
 }

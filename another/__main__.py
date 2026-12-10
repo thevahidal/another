@@ -1,6 +1,9 @@
 import argparse
 import importlib
+import json
+import os
 import sys
+import tempfile
 
 import another_engine
 
@@ -34,9 +37,32 @@ def main() -> None:
         arguments = engine_arguments(app, ir)
         if arguments.get("database", "").startswith("native:"):
             print(f"database: native, {arguments['database'].removeprefix('native:')}", file=sys.stderr)
-        another_engine.serve(ir, args.host, args.port, args.workers, **arguments)
+        serve(args, ir, arguments)
     except ValueError as e:
         sys.exit(f"Cannot serve {args.app}\n{e}")
+
+
+# A process that has only the engine in it: the compiler and the app's modules are not needed to serve.
+SERVE = """
+import json, os, sys, another_engine
+path, target = sys.argv[1:]
+with open(path) as file:
+    job = json.load(file)
+os.unlink(path)
+try:
+    another_engine.serve(job["ir"], job["host"], job["port"], job["workers"], **job["arguments"])
+except ValueError as e:
+    sys.exit(f"Cannot serve {target}\\n{e}")
+"""
+
+
+def serve(args, ir: str, arguments: dict) -> None:
+    if os.name != "posix":
+        return another_engine.serve(ir, args.host, args.port, args.workers, **arguments)
+    handle, path = tempfile.mkstemp(suffix=".json")
+    with os.fdopen(handle, "w") as file:
+        json.dump({"ir": ir, "host": args.host, "port": args.port, "workers": args.workers, "arguments": arguments}, file)
+    os.execv(sys.executable, [sys.executable, "-c", SERVE, path, args.app])
 
 
 def load(parser, target: str) -> tuple:
