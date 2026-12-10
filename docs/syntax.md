@@ -448,6 +448,8 @@ was sent together with a query that then missed its row is undone, like any writ
 
 So `where author = {user.id}` costs a second round trip, and `where author = {id}` does not.
 
+A `get` whose row the handler never uses is there to answer a missing row, so the compiler makes it select only the key.
+
 ## Engine
 
 - **Resumable handlers.** Today all queries run before the compiled code. Now each handler is one compiled function that

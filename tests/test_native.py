@@ -141,6 +141,17 @@ def test_a_write_sent_with_a_read_that_misses_is_undone(client):
     assert client.get("/count").json() == 2
 
 
+def test_a_get_nobody_uses_reads_only_its_key():
+    from another.compiler import compile_app
+
+    routes = {(route["method"], route["path"]): route for route in json.loads(compile_app(build()))["routes"]}
+    [group] = routes["POST", "/after/{id}"]["code"][:1]
+    unused = group["fetch"][0]
+    assert unused["sql"].startswith('select "id" from ') and unused["plan"]["columns"] == ["id"]
+    used = routes["GET", "/notes/{id}"]["code"][0]["fetch"][0]
+    assert used["sql"].startswith('select "id", "title"')
+
+
 def test_filters_order_limit_offset(client):
     for title, done, tag in [("b", True, "x"), ("a", False, "x"), ("c", True, None), ("d", False, "y")]:
         client.post("/notes", json_body=note(title, done, tag=tag))
