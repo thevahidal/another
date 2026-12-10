@@ -42,7 +42,7 @@ jobs:
           manylinux: auto
           working-directory: engine
           args: --release --locked --out ../wheels -i python3.14
-      - run: python3 bench/blog/run.py --wheels wheels --cpus 1 --load-cpus 2 --duration 10 --runs 3 > run.txt
+      - run: python3 bench/blog/run.py --wheels wheels --cpus 1 --load-cpus 2 --duration 5 --runs 3 > run.txt
       - run: BENCH_SOURCE="GitHub's ubuntu-24.04 runner, $(nproc) cores, from commit ${GITHUB_SHA::7}" python3 bench/blog/publish.py run.txt
       - name: Put the numbers on the release PR
         env:
