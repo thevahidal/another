@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 120
     concurrency:
       group: benchmark
-      cancel-in-progress: true
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
