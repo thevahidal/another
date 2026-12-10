@@ -34,13 +34,17 @@ def posts(request):
         limit, offset = int(request.GET.get("limit", 20)), int(request.GET.get("offset", 0))
     except ValueError:
         return error(422, "Invalid input")
-    if not 1 <= limit <= 50:
+    if not 1 <= limit <= 50 or offset < 0:
         return error(422, "Invalid input")
     tag = request.GET.get("tag")
     return JsonResponse(rows(f"{POST} where (%s::text is null or tag = %s) order by id desc limit %s offset %s", [tag, tag, limit, offset]), safe=False)
 
 
 def post_page(request, id):
+    try:
+        id = int(id)
+    except ValueError:
+        return error(422, "Invalid input")
     post = rows(f"{POST} where id = %s", [id])
     if not post:
         return error(404, "Post not found")
@@ -67,5 +71,5 @@ def add_comment(request):
     return JsonResponse(row, status=201)
 
 
-urlpatterns = [path("posts", posts), path("posts/<int:id>", post_page), path("comments", add_comment)]
+urlpatterns = [path("posts", posts), path("posts/<id>", post_page), path("comments", add_comment)]
 application = get_wsgi_application()

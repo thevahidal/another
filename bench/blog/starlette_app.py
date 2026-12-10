@@ -20,7 +20,7 @@ async def posts(request):
         limit, offset = int(query.get("limit", 20)), int(query.get("offset", 0))
     except ValueError:
         return error(422, "Invalid input")
-    if not 1 <= limit <= 50:
+    if not 1 <= limit <= 50 or offset < 0:
         return error(422, "Invalid input")
     rows = await request.app.state.pool.fetch(
         f"{POST} where ($1::text is null or tag = $1) order by id desc limit $2 offset $3", query.get("tag"), limit, offset)

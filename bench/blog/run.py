@@ -28,8 +28,8 @@ ASGI = {
     "hypercorn": "hypercorn {app} --bind 0.0.0.0:8000 --workers {n} --log-level warning",
 }
 WSGI = {
-    "gunicorn": "gunicorn {app} --bind 0.0.0.0:8000 --workers {n} --threads 4 --log-level warning",
-    "granian": "granian --interface wsgi {app} --host 0.0.0.0 --port 8000 --workers {n} --no-access-log",
+    "gunicorn": "gunicorn {app} --bind 0.0.0.0:8000 --workers {n} --threads {pool} --log-level warning",
+    "granian": "granian --interface wsgi {app} --host 0.0.0.0 --port 8000 --workers {n} --blocking-threads {pool} --no-access-log",
 }
 
 
@@ -38,10 +38,10 @@ def contenders(only):
     for framework, app, servers in (("fastapi", "fastapi_app:app", ASGI), ("starlette", "starlette_app:app", ASGI),
                                     ("flask", "flask_app:app", WSGI), ("django", "django_blog.app:application", WSGI)):
         for server, command in servers.items():
-            found.append((f"{framework} + {server}", URL, command.format(app=app, n="{n}")))
+            found.append((f"{framework} + {server}", URL, command.format(app=app, n="{n}", pool="{pool}")))
     for server, command in ASGI.items():
-        found.append((f"another + {server}", URL, command.format(app="another_app:app", n="{n}")))
-        found.append((f"another native + {server}", NATIVE, command.format(app="another_app:app", n="{n}")))
+        found.append((f"another + {server}", URL, command.format(app="another_app:app", n="{n}", pool="{pool}")))
+        found.append((f"another native + {server}", NATIVE, command.format(app="another_app:app", n="{n}", pool="{pool}")))
     found.append(("another (own server)", URL, "python -m another run another_app:app --host 0.0.0.0 --workers {n}"))
     found.append(("another native (own server)", NATIVE, "python -m another run another_app:app --host 0.0.0.0 --workers {n}"))
     return [item for item in found if not only or item[0] in only]
@@ -67,7 +67,7 @@ def start(name: str, database: str, command: str, cpus: int, container: str) -> 
     docker("rm", "-f", container, check=False)
     env = ["-e", f"BLOG_DATABASE={database}", "-e", "BLOG_POOL=" + str(max(2, cpus * 2)), "-e", f"BLOG_HOST={DB}", "-e", "PYTHONUNBUFFERED=1"]
     docker("run", "-d", "--name", container, "--network", NETWORK, "--cpus", str(cpus), "--memory", "1g", *env, "blog-app",
-           "sh", "-c", ("mkdir -p /data && python seed.py native /data/blog.data && " if database == NATIVE else "") + command.format(n=cpus))
+           "sh", "-c", ("mkdir -p /data && python seed.py native /data/blog.data && " if database == NATIVE else "") + command.format(n=cpus, pool=max(2, cpus * 2)))
 
 
 def load(container: str, *args) -> str:
@@ -98,20 +98,40 @@ def ask(container: str, method: str, path: str, body: str | None = None, token: 
         return int(status), text
 
 
+GOOD = json.dumps({"post_id": 7, "author": "Zed", "text": "hello"})
+# method, path, body, token, the status every contender must give
+CASES = [
+    ("GET", "/posts?limit=3", None, None, 200),
+    ("GET", "/posts?tag=rust&limit=2&offset=1", None, None, 200),
+    ("GET", "/posts?tag=nothing", None, None, 200),
+    ("GET", "/posts/7", None, None, 200),
+    ("GET", "/posts/999999", None, None, 404),
+    ("GET", "/posts/abc", None, None, 422),
+    ("GET", "/posts?limit=0", None, None, 422),
+    ("GET", "/posts?limit=51", None, None, 422),
+    ("GET", "/posts?limit=abc", None, None, 422),
+    ("GET", "/posts?offset=-1", None, None, 422),
+    ("POST", "/comments", GOOD, "nope", 401),
+    ("POST", "/comments", GOOD, None, 401),
+    ("POST", "/comments", json.dumps({"post_id": 7, "author": "Zed", "text": ""}), "bench-token", 422),
+    ("POST", "/comments", json.dumps({"post_id": 7, "author": "Zed", "text": "x" * 501}), "bench-token", 422),
+    ("POST", "/comments", json.dumps({"post_id": 7, "text": "no author"}), "bench-token", 422),
+    ("POST", "/comments", json.dumps({"post_id": 999999, "author": "Zed", "text": "x"}), "bench-token", 404),
+    ("POST", "/comments", GOOD, "bench-token", 201),
+]
+
+
 def conformance(container: str) -> list:
-    good = json.dumps({"post_id": 7, "author": "Zed", "text": "hello"})
-    results = [
-        ask(container, "GET", "/posts?limit=3"),
-        ask(container, "GET", "/posts?tag=rust&limit=2&offset=1"),
-        ask(container, "GET", "/posts/7"),
-    ]
-    results += [(ask(container, "GET", "/posts/999999")[0],), (ask(container, "GET", "/posts?limit=0")[0],),
-                (ask(container, "POST", "/comments", good, token="nope")[0],), (ask(container, "POST", "/comments", good, token=None)[0],),
-                (ask(container, "POST", "/comments", json.dumps({"post_id": 7, "author": "Zed", "text": ""}))[0],),
-                (ask(container, "POST", "/comments", json.dumps({"post_id": 999999, "author": "Zed", "text": "x"}))[0],)]
-    status, comment = ask(container, "POST", "/comments", good)
-    results.append((status, {key: value for key, value in comment.items() if key != "id"}))
-    return results
+    """Every contender must give these statuses, and the same bodies as the others on the successful requests."""
+    answers = []
+    for method, path, body, token, expected in CASES:
+        status, answer = ask(container, method, path, body, token=token)
+        if status != expected:
+            raise RuntimeError(f"{method} {path} {body or ''}: expected {expected}, got {status}")
+        if status in (200, 201):
+            answer = {key: value for key, value in answer.items() if key != "id"} if isinstance(answer, dict) and status == 201 else answer
+            answers.append(answer)
+    return answers
 
 
 def measure(container: str, duration: int, connections: int) -> dict:
@@ -132,6 +152,8 @@ def measure(container: str, duration: int, connections: int) -> dict:
                      "--no-tui", "--output-format", "json", *target).stdout
         report = json.loads(raw)
         ok = report["summary"]["successRate"]
+        if ok < 1:
+            raise RuntimeError(f"{name}: {1 - ok:.1%} of the requests failed under load")
         out[name] = {"rps": report["summary"]["requestsPerSec"], "p99_ms": report["latencyPercentiles"]["p99"] * 1000, "ok": ok}
     os.unlink(file.name)
     return out
@@ -167,7 +189,7 @@ def main() -> None:
                 continue
             measure(container, 2, args.connections)
             runs = [measure(container, args.duration, args.connections) for _ in range(args.runs)]
-            results[name] = {scenario: {key: statistics.median(run[scenario][key] for run in runs) for key in ("rps", "p99_ms", "ok")}
+            results[name] = {scenario: {key: statistics.median(run[scenario][key] for run in runs) for key in ("rps", "p99_ms")}
                              for scenario in runs[0]}
             print("  ", {scenario: round(value["rps"]) for scenario, value in results[name].items()}, flush=True)
         except Exception as error:
