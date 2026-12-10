@@ -1,5 +1,3 @@
-import asyncio
-
 from .engine import MAX_BODY, InProcessEngine
 from .exceptions import CompileError
 
@@ -30,6 +28,8 @@ async def answer(engine, scope, receive, send) -> None:
     body = await read_body(receive)
     if body is None:
         return
+
+    import asyncio  # The engine's own server does not load it.
 
     future = engine.send(scope["method"], scope["path"], scope["query_string"], scope["headers"], body)
     status, headers, content = await asyncio.wrap_future(future)
