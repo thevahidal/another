@@ -21,8 +21,11 @@ export const metrics = [
 export function value(name: string, metric: string, scenario: string): number | undefined {
   const row = results[name];
   if (!row) return undefined;
-  if (metric === 'memory_mb') return row.memory_mb as number;
-  return (row[scenario] as Values | undefined)?.[metric];
+  // The app and the database server it needs, one number.
+  if (metric === 'memory_mb') return (row.memory_mb as number) + ((row.db_memory_mb as number | undefined) ?? 0);
+  const values = row[scenario] as Values | undefined;
+  if (metric === 'cpu_us') return values && values.cpu_us + (values.db_cpu_us ?? 0);
+  return values?.[metric];
 }
 
 export function show(number: number | undefined): string {

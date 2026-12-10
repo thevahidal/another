@@ -20,6 +20,9 @@ mod schema;
 mod server;
 mod worker;
 
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::io::Write;
 use std::sync::Arc;
 use std::thread;

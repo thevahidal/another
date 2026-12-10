@@ -221,6 +221,8 @@ def main() -> None:
         container = "blogapp"
         print(f"== {name}", flush=True)
         try:
+            if database != NATIVE:
+                start_database(args.cpus)
             start(name, database, command, args.cpus, container)
             wait(container)
             answers = conformance(container)
@@ -234,7 +236,9 @@ def main() -> None:
             results[name] = {scenario: {key: statistics.median(run[scenario][key] for run in runs) for key in runs[0][scenario]}
                              for scenario in runs[0]}
             results[name]["memory_mb"] = cgroup(container, "memory.peak") / 2**20
-            print("  ", {scenario: round(value["rps"]) for scenario, value in results[name].items() if scenario != "memory_mb"},
+            if database != NATIVE:
+                results[name]["db_memory_mb"] = cgroup(DB, "memory.peak") / 2**20
+            print("  ", {scenario: round(value["rps"]) for scenario, value in results[name].items() if isinstance(value, dict)},
                   f"{results[name]['memory_mb']:.0f} MB", flush=True)
         except Exception as error:
             print(f"   FAILED: {error}", file=sys.stderr)
