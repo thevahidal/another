@@ -14,7 +14,7 @@ use crate::data::{Data, Kind};
 use crate::database::{Query, Row};
 use crate::ir::{Mode, TableDef};
 use crate::response::Response;
-use plan::{Cond, Count};
+use plan::{Cond, Count, Op};
 pub use store::{Column, Migration, Store};
 use store::{Failure, Table, Transaction, Value};
 
@@ -35,13 +35,48 @@ pub struct Rows {
 pub fn check(queries: &mut [Query], path: &str, schema: &[TableDef]) -> Result<Settings, String> {
     let tables = schema.iter().map(table).collect::<Result<Vec<_>, _>>()?;
     let path = (path != ":memory:").then_some(path);
-    let store = Store::open(path, tables)?;
+    let mut store = Store::open(path, tables)?;
     for query in queries.iter() {
         check_query(&store, query).map_err(|error| format!("{}: {error}", query.place))?;
+        if let Some(plan) = &query.plan {
+            for (table, column) in equalities(plan) {
+                store.index(&table, &column);
+            }
+        }
     }
     Ok(Settings {
         store: Arc::new(RwLock::new(store)),
     })
+}
+
+/// The columns that a plan looks rows up by, which are worth an index.
+fn equalities(plan: &Plan) -> Vec<(String, String)> {
+    fn columns(filter: &Cond, found: &mut Vec<String>) {
+        match filter {
+            Cond::Cmp {
+                col, op: Op::Eq, ..
+            } => found.push(col.clone()),
+            Cond::And { of } => of.iter().for_each(|inner| columns(inner, found)),
+            Cond::Or { of } => {
+                if let [Cond::ArgNull { .. }, compared] = &of[..] {
+                    columns(compared, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let (table, filter) = match plan {
+        Plan::Select { table, filter, .. }
+        | Plan::Count { table, filter }
+        | Plan::Update { table, filter, .. }
+        | Plan::Delete { table, filter } => (table, filter),
+        Plan::Insert { .. } => return Vec::new(),
+    };
+    let mut found = Vec::new();
+    if let Some(filter) = filter {
+        columns(filter, &mut found);
+    }
+    found.into_iter().map(|c| (table.clone(), c)).collect()
 }
 
 fn table(def: &TableDef) -> Result<Table, String> {
