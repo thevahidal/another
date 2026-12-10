@@ -7,17 +7,17 @@ import argparse
 import json
 import os
 import random
+import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import data  # noqa: E402
-import seed  # noqa: E402
+import data
+import seed
 
 NETWORK, DB, URL = "blognet", "blogdb", "postgresql://bench:bench@blogdb/bench"
 NATIVE = "native:/data/blog.data"
@@ -180,10 +180,14 @@ def main() -> None:
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--connections", type=int, default=32)
     parser.add_argument("--only", default="")
+    parser.add_argument("--wheels", help="a folder with wheels of another and another-engine, instead of the ones on PyPI")
     args = parser.parse_args()
 
     docker("network", "create", NETWORK, check=False)
-    docker("build", "-q", "-t", "blog-app", "-f", os.path.join(HERE, "Dockerfile.app"), HERE)
+    wheels = os.path.join(HERE, "wheels")
+    shutil.rmtree(wheels, ignore_errors=True)
+    shutil.copytree(args.wheels, wheels) if args.wheels else os.makedirs(wheels)
+    docker("build", "-q", "-t", "blog-app", "-f", os.path.join(HERE, "Dockerfile.app"), *(["--build-arg", "ANOTHER=/wheels/*.whl"] if args.wheels else []), HERE)
     docker("build", "-q", "-t", "blog-load", "-f", os.path.join(HERE, "Dockerfile.load"), HERE)
     versions = docker("run", "--rm", "blog-app", "cat", "/versions.txt").stdout
     start_database(args.cpus)

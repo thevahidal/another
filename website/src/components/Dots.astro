@@ -1,0 +1,108 @@
+---
+import { metrics, scenarios, show, value } from './bench';
+
+const rows = [
+  ['FastAPI', 'fastapi'], ['Starlette', 'starlette'], ['Flask', 'flask'], ['Django', 'django'],
+  ['Another + Postgres', 'another'], ['Another + built-in', 'another native'],
+] as const;
+const servers = [['uvicorn', '#3b6bd4'], ['granian', '#8b5cf6'], ['hypercorn', '#14a39a'], ['gunicorn', '#8a8f98'], ['own', 'var(--rust)']] as const;
+const panels = metrics.filter(([key]) => key !== 'p50_ms');
+const name = (id: string, server: string) => (server === 'own' ? `${id} (own server)` : `${id} + ${server}`);
+
+const W = 420, left = 122, right = 16, rowH = 28, top = 6, bottom = 24;
+const H = top + rows.length * rowH + bottom;
+const ticksFor = (lo: number, hi: number) => {
+  const out: number[] = [];
+  for (let p = 10 ** Math.floor(Math.log10(lo)); p <= hi * 10; p *= 10) for (const f of [1, 2, 5]) if (f * p >= lo && f * p <= hi) out.push(f * p);
+  return out;
+};
+const label = (v: number) => (v >= 1000 ? `${v / 1000}k` : String(v));
+---
+
+<div class="dots not-content">
+  <div class="top">
+    <div class="tabs" role="tablist">
+      {scenarios.map(([key, label], i) => <button role="tab" data-scenario={key} aria-selected={i === 0}>{label}</button>)}
+    </div>
+    <div class="legend">
+      {servers.map(([label, color]) => <span><i style={`background:${color}`} />{label === 'own' ? 'own server' : label}</span>)}
+    </div>
+  </div>
+  {scenarios.map(([scenario], s) => (
+    <div class="grid" data-scenario={scenario} hidden={s !== 0}>
+      {panels.map(([metric, title, unit, lower]) => {
+        const all = rows.flatMap(([, id]) => servers.map(([server]) => value(name(id, server), metric, scenario)))
+          .filter((v): v is number => v !== undefined);
+        const lo = Math.min(...all) / 1.5, hi = Math.max(...all) * 1.3;
+        const x = (v: number) => left + ((Math.log(v) - Math.log(lo)) / (Math.log(hi) - Math.log(lo))) * (W - left - right);
+        const ticks = ticksFor(lo, hi);
+        return (
+          <figure>
+            <figcaption>{title}{unit && <small> {unit}</small>} <em>{lower ? 'lower is better' : 'higher is better'}</em></figcaption>
+            <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={title}>
+              {ticks.map((t) => (
+                <g>
+                  <line x1={x(t)} x2={x(t)} y1={top} y2={H - bottom} class="grid-line" />
+                  <text x={x(t)} y={H - 8} text-anchor="middle" class="tick">{label(t)}</text>
+                </g>
+              ))}
+              {rows.map(([label, id], r) => {
+                const y = top + r * rowH + rowH / 2;
+                return (
+                  <g class={id.startsWith('another') ? 'ours' : ''}>
+                    <text x={left - 10} y={y + 4} text-anchor="end" class="label">{label}</text>
+                    <line x1={left} x2={W - right} y1={y} y2={y} class="row-line" />
+                    {servers.map(([server, color]) => {
+                      const v = value(name(id, server), metric, scenario);
+                      return v === undefined ? null : (
+                        <circle cx={x(v)} cy={y} r={server === 'own' ? 6.5 : 5} fill={color}>
+                          <title>{`${label} on ${server === 'own' ? 'its own server' : server}: ${show(v)} ${unit}`}</title>
+                        </circle>
+                      );
+                    })}
+                  </g>
+                );
+              })}
+            </svg>
+          </figure>
+        );
+      })}
+    </div>
+  ))}
+</div>
+
+<script>
+  for (const root of document.querySelectorAll<HTMLElement>('.dots')) {
+    const tabs = root.querySelectorAll<HTMLButtonElement>('[role=tab]');
+    for (const tab of tabs) {
+      tab.addEventListener('click', () => {
+        for (const other of tabs) other.setAttribute('aria-selected', String(other === tab));
+        for (const grid of root.querySelectorAll<HTMLElement>('.grid')) grid.hidden = grid.dataset.scenario !== tab.dataset.scenario;
+      });
+    }
+  }
+</script>
+
+<style>
+  .dots { margin-block: 1.5rem; }
+  .top { display: flex; flex-wrap: wrap; gap: 0.75rem 2rem; align-items: center; justify-content: space-between; margin-bottom: 1.25rem; }
+  .tabs { display: flex; border-bottom: 1px solid var(--sl-color-hairline); }
+  button {
+    padding: 0.35rem 0.9rem; background: none; border: none; border-bottom: 2px solid transparent; margin-bottom: -1px;
+    color: var(--sl-color-gray-3); font: inherit; font-size: var(--sl-text-sm); cursor: pointer;
+  }
+  button[aria-selected='true'] { color: var(--sl-color-white); border-bottom-color: var(--rust); }
+  .legend { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; color: var(--sl-color-gray-2); font-size: var(--sl-text-xs); }
+  .legend i { display: inline-block; width: 0.6rem; height: 0.6rem; margin-right: 0.35rem; border-radius: 50%; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1.5rem 2rem; }
+  figure { margin: 0; }
+  figcaption { margin-bottom: 0.25rem; color: var(--sl-color-white); font-size: var(--sl-text-sm); font-weight: 600; }
+  figcaption small { color: var(--sl-color-gray-3); font-weight: 400; }
+  figcaption em { margin-left: 0.4rem; color: var(--sl-color-gray-3); font-size: var(--sl-text-xs); font-style: normal; font-weight: 400; }
+  svg { display: block; width: 100%; max-width: 30rem; height: auto; }
+  .grid-line { stroke: var(--sl-color-hairline-light); }
+  .row-line { stroke: var(--sl-color-hairline-light); stroke-dasharray: 2 3; }
+  .tick { fill: var(--sl-color-gray-3); font-size: 10px; }
+  .label { fill: var(--sl-color-gray-2); font-size: 11px; }
+  .ours .label { fill: var(--rust); font-weight: 600; }
+</style>
