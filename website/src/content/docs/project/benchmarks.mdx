@@ -30,7 +30,7 @@ Versions: {Object.entries(data.versions).map(([name, version]) => `${name} ${ver
 
 ## What to keep in mind
 
-- **Where it ran.** {data.source}. Each app and Postgres had 1 CPU, and the load generator 2. A shared runner is noisy, so the order is more reliable than the exact numbers, and the release workflow measures again for every release.
+- **Where it ran.** {data.source}. Each app and Postgres had one core of its own, and the load generator two, so none of them competed for a core or was frozen by a time quota. A shared runner is noisy, so the order is more reliable than the exact numbers, and the release workflow measures again for every release.
 - **Errors count.** A run stops and the contender is dropped if any request fails under load, and each contender must give the expected status for 18 requests, including bad limits, offsets, tokens, bodies and IDs, before it is measured. Malformed JSON is not in that list, because Another and Flask answer 400 and FastAPI 422.
 - **What each number is.** Requests per second and latency come from the load generator. CPU per request is the CPU time the app container used divided by the requests it answered, plus the same for Postgres. Memory is what the app container holds after the load, plus what its Postgres container holds, each started fresh for the contender. The built-in database has no second container, so its rows are in the app's own number. Everything is a median of 3 runs, except memory, which is read once after the last run.
 - **p99 latency is a median of 3 runs.** It is stable enough to compare in order, not to quote to the millisecond.
