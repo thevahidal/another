@@ -1,3 +1,5 @@
+import sys
+
 from .engine import MAX_BODY, InProcessEngine
 from .exceptions import CompileError
 
@@ -13,6 +15,8 @@ async def run_lifespan(app, receive, send) -> None:
     except (CompileError, ValueError) as e:
         await send({"type": "lifespan.startup.failed", "message": str(e)})
         return
+    # The engine's thread needs the GIL to hand over each answer, and would wait out the default 5 ms.
+    sys.setswitchinterval(0.0002)
     await send({"type": "lifespan.startup.complete"})
 
     await receive()

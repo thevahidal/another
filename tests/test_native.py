@@ -422,6 +422,11 @@ def test_a_lookup_by_an_indexed_column_matches_a_scan(tmp_path):
             got = call(engine, "GET", f"/notes?tag={tag}&limit=500")[1]
             assert [item["id"] for item in got] == sorted((i for i, t in expected.items() if t == tag), reverse=True), tag
         assert len(call(engine, "GET", "/notes?limit=500")[1]) == len(expected)
+        ids = sorted((i for i, t in expected.items() if t == "a"), reverse=True)
+        assert [item["id"] for item in call(engine, "GET", "/notes?tag=a&limit=3&offset=2")[1]] == ids[2:5]
+        assert [item["id"] for item in call(engine, "GET", "/notes?tag=a&done=false&limit=500")[1]] == ids
+        assert call(engine, "GET", "/notes?tag=a&done=true&limit=500")[1] == []
+        assert [item["id"] for item in call(engine, "GET", "/notes?limit=4&offset=1")[1]] == sorted(expected, reverse=True)[1:5]
 
     engine = InProcessEngine(build(Native(path)))
     for step in range(300):

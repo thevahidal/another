@@ -1213,3 +1213,41 @@ fn read(path: &str) -> Result<Vec<u8>, String> {
         Err(error) => Err(format!("cannot open {path}: {error}")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_packed_row_unpacks_to_what_it_was() {
+        let row = vec![
+            Value::Int(-1),
+            Value::Int(i64::MAX),
+            Value::Int(i64::MIN),
+            Value::Null,
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Float(-0.5),
+            Value::Text("héllo".into()),
+            Value::Text("".into()),
+            Value::Date(-40),
+            Value::DateTime(1_700_000_000_000_000),
+            Value::Uuid([7; 16]),
+            Value::Decimal("12.50".into()),
+        ];
+        let packed = Packed::new(&row);
+        assert_eq!(packed.unpack(), row);
+        for (column, value) in row.iter().enumerate() {
+            assert_eq!(&packed.get(column), value);
+        }
+    }
+
+    #[test]
+    fn a_text_is_compared_without_being_copied() {
+        let packed = Packed::new(&[Value::Int(1), Value::Text("python".into())]);
+        let python = Value::Text("python".into());
+        assert_eq!(packed.view(1).compare(&python), Some(Ordering::Equal));
+        assert_eq!(packed.view(1).compare(&Value::Int(1)), None);
+        assert_eq!(packed.view(0).compare(&Value::Int(2)), Some(Ordering::Less));
+    }
+}

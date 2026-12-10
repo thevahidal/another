@@ -12,7 +12,7 @@ The same blog app, written the way each framework's own documentation would, in 
 
 Each row is a framework and each dot a server. The scale is logarithmic, so the same distance means the same ratio: a dot twice as far from another is not twice the value, it is the same multiple. Hover a dot for its value. Another has two rows, one for each database.
 
-The built-in database is faster than Postgres on all three routes: it has no network hop to a database server, it finds comments by an index it builds from your queries, and concurrent writes share one disk flush. Its memory is higher because it keeps its rows in memory, and this benchmark adds about a million comments. Postgres keeps them on disk, in a container that is not part of the app's number.
+The built-in database has no network hop to a database server, finds comments by an index it builds from your queries, shares one disk flush between concurrent writes, and keeps each row as one packed block of bytes in memory. Its memory number holds its rows, while the others' includes a Postgres container.
 
 ## What was measured
 
@@ -20,7 +20,7 @@ The same three routes in every contender, over the same 2,000 posts and 10,000 c
 
 - **Browse a tag**: `GET /posts?tag=python&limit=20`, newest first, filtered by a tag.
 - **Open a post**: a post by ID, picked at random, and its first 20 comments (two queries). FastAPI and Starlette send the two at once on two connections, the others one after the other.
-- **Add a comment**: `POST /comments` with a bearer token, a JSON body checked for a 1 to 500 character text, a check that the post exists, and the insert.
+- **Add a comment**: `POST /comments` with a bearer token, a JSON body checked for a 1 to 500 character text, a check that the post exists, and the insert. Every contender gets the same 20,000 comments, so one that is faster does not end up holding more data.
 
 Before any numbers are taken, every contender must give the same answers to the same requests, including the error statuses for a bad token, a bad body and a missing post. A contender that differs is not measured.
 
@@ -32,7 +32,7 @@ Versions: {Object.entries(data.versions).map(([name, version]) => `${name} ${ver
 
 - **Where it ran.** {data.source}. Each app and Postgres had 1 CPU, and the load generator 2. A shared runner is noisy, so the order is more reliable than the exact numbers, and the release workflow measures again for every release.
 - **Errors count.** A run stops and the contender is dropped if any request fails under load, and each contender must give the expected status for 18 requests, including bad limits, offsets, tokens, bodies and IDs, before it is measured. Malformed JSON is not in that list, because Another and Flask answer 400 and FastAPI 422.
-- **What each number is.** Requests per second and latency come from the load generator. CPU per request is the CPU time the app container used divided by the requests it answered, and the same for Postgres. Memory is the peak of the app container over the whole run. Everything is a median of 3 runs, except memory, which is one peak per contender.
+- **What each number is.** Requests per second and latency come from the load generator. CPU per request is the CPU time the app container used divided by the requests it answered, plus the same for Postgres. Memory is the peak of the app container plus the peak of its Postgres container, each started fresh for the contender. The built-in database has no second container, so its rows are in the app's own number. Everything is a median of 3 runs, except memory, which is one peak per contender.
 - **p99 latency is a median of 3 runs.** It is stable enough to compare in order, not to quote to the millisecond.
 - **Another's own server and uvicorn, granian and hypercorn** are all measured, so you can see how much comes from the server and how much from Another.
 
