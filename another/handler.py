@@ -190,8 +190,10 @@ class HandlerCompiler(ExpressionCompiler, OrmCompiler):
             hint = row | None
         self.scope = before
 
-        group = self.joinable if is_get else None
-        if group and not reads_locals(args, group["fetch"]) and not can_fail(args):
+        group = self.joinable
+        # An `each` goes through its list, which is not one of the arguments.
+        used = args + [each["list"]] if each else args
+        if group and not reads_locals(used, group["fetch"]) and not can_fail(used):
             # Sent together with the queries before it.
             group["fetch"].append(fetch)
             code = []
