@@ -16,7 +16,7 @@ use crate::ir::{Mode, TableDef};
 use crate::response::Response;
 use plan::{Cond, Count, Op};
 pub use store::{Column, Migration, Store};
-use store::{Failure, Table, Transaction, Value};
+use store::{Failure, Syncer, Table, Transaction, Value};
 
 /// The most rows a handler may read at once, like Postgres.
 const MAX_ROWS: usize = 10_000;
@@ -24,6 +24,7 @@ const MAX_ROWS: usize = 10_000;
 #[derive(Clone)]
 pub struct Settings {
     store: Arc<RwLock<Store>>,
+    sync: Option<Arc<Syncer>>,
 }
 
 pub struct Rows {
@@ -45,6 +46,7 @@ pub fn check(queries: &mut [Query], path: &str, schema: &[TableDef]) -> Result<S
         }
     }
     Ok(Settings {
+        sync: store.syncer(),
         store: Arc::new(RwLock::new(store)),
     })
 }
@@ -269,6 +271,7 @@ impl Pool {
     pub async fn lease(&self) -> Result<Lease, Response> {
         Ok(Lease {
             store: self.settings.store.clone(),
+            sync: self.settings.sync.clone(),
             writes: false,
             guard: None,
             transaction: Transaction::default(),
@@ -279,6 +282,7 @@ impl Pool {
 /// The work of one handler. A handler that writes holds the store alone until it ends.
 pub struct Lease {
     store: Arc<RwLock<Store>>,
+    sync: Option<Arc<Syncer>>,
     writes: bool,
     guard: Option<OwnedRwLockWriteGuard<Store>>,
     transaction: Transaction,
@@ -349,14 +353,23 @@ impl Lease {
             guard.rollback(transaction);
             return Ok(());
         }
-        // Rolled back if the disk refuses, so that memory never has what the log does not.
-        match guard.commit(transaction) {
-            Ok(()) => Ok(()),
+        // Rolled back if the log cannot take it. The wait for the disk is after the lock is let go, so that
+        // other writers can add theirs and share the flush.
+        let line = match guard.commit(transaction) {
+            Ok(line) => line,
             Err(problem) => {
                 crate::log(place, &problem);
-                Err(Response::error(500))
+                return Err(Response::error(500));
             }
+        };
+        drop(guard);
+        if let (Some(sync), true) = (&self.sync, line > 0)
+            && let Err(problem) = sync.durable(line).await
+        {
+            crate::log(place, &problem);
+            return Err(Response::error(500));
         }
+        Ok(())
     }
 }
 

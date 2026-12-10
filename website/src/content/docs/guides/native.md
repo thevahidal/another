@@ -55,7 +55,7 @@ A row is found by its key straight away. For any other column that your handlers
 
 ## How it keeps your data
 
-- Each handler that writes is one transaction. The changes are appended to the file as one line, and the engine waits until the disk has it before it answers. A handler that fails, or answers with an error, changes nothing.
+- Each handler that writes is one transaction. The changes are appended to the file as one line, and the engine waits until the disk has it before it answers. Writes that arrive while the disk is busy share one flush, so many writers cost little more than one. If the disk refuses a flush, the log can no longer be trusted: further writes get a 500 until you restart, and the restart replays what is in the file. Another request can read a write for a moment before the disk has it. A handler that fails, or answers with an error, changes nothing.
 - When the server starts it replays the file. A last line that was cut off, because the process was killed in the middle of a write, is dropped, also when it was cut in the middle of a character. A write that fails, such as on a full disk, is cut back out of the file, so the next one never follows half of it. Anything that was answered is there: a test kills a writer with `SIGKILL` and checks this.
 - A damaged line in the middle of the file is not guessed at. The server refuses to start and says where.
 - The file is locked, so a second process cannot open it and corrupt it. Run one server per file. Its workers are threads of that process, so `--workers` is fine.
