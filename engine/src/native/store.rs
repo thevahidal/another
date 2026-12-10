@@ -798,17 +798,45 @@ impl Store {
                 offset,
             } => {
                 let table = self.find(table)?;
-                let mut rows = matching(table, filter.as_ref(), args)?;
-                if !order.is_empty() {
-                    sort(table, &mut rows, order)?;
-                }
                 let skip = count(*offset, args)?.unwrap_or(0);
                 let take = count(*limit, args)?.unwrap_or(usize::MAX);
                 let indexes = indexes(table, columns)?;
+                let by_key = match &order[..] {
+                    [] => Some(false),
+                    [item] if table.column(&item.col) == Some(table.key) => Some(item.desc),
+                    _ => None,
+                };
+                let rows: Vec<&Packed> = match by_key {
+                    Some(reverse) => {
+                        let (rows, whole) = candidates(table, filter.as_ref(), args, reverse);
+                        let mut kept = Vec::new();
+                        let mut seen = 0;
+                        for row in rows {
+                            if kept.len() == take {
+                                break;
+                            }
+                            let holds = whole
+                                || filter
+                                    .as_ref()
+                                    .map_or(Ok(Some(true)), |f| holds(table, f, row, args))?
+                                    == Some(true);
+                            if holds {
+                                seen += 1;
+                                if seen > skip {
+                                    kept.push(row);
+                                }
+                            }
+                        }
+                        kept
+                    }
+                    None => {
+                        let mut rows = matching(table, filter.as_ref(), args)?;
+                        sort(table, &mut rows, order)?;
+                        rows.into_iter().skip(skip).take(take).collect()
+                    }
+                };
                 Ok(rows
                     .into_iter()
-                    .skip(skip)
-                    .take(take)
                     .map(|row| indexes.iter().map(|&index| row.get(index)).collect())
                     .collect())
             }
@@ -977,13 +1005,15 @@ fn sort(table: &Table, rows: &mut [&Packed], order: &[Order]) -> Result<(), Fail
                 .ok_or_else(|| Failure::Internal(format!("no column {}", item.col)))
         })
         .collect::<Result<_, _>>()?;
-    let mut keyed: Vec<(Vec<Value>, &Packed)> = rows
+    let width = keys.len();
+    let flat: Vec<Value> = rows
         .iter()
-        .map(|&row| (keys.iter().map(|&(index, _)| row.get(index)).collect(), row))
+        .flat_map(|row| keys.iter().map(|&(index, _)| row.get(index)))
         .collect();
-    keyed.sort_by(|(a, _), (b, _)| {
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|&a, &b| {
         for (position, &(_, desc)) in keys.iter().enumerate() {
-            let found = a[position].sort_order(&b[position]);
+            let found = flat[a * width + position].sort_order(&flat[b * width + position]);
             let found = if desc { found.reverse() } else { found };
             if found != Ordering::Equal {
                 return found;
@@ -991,10 +1021,48 @@ fn sort(table: &Table, rows: &mut [&Packed], order: &[Order]) -> Result<(), Fail
         }
         Ordering::Equal
     });
-    for (slot, (_, row)) in rows.iter_mut().zip(keyed) {
-        *slot = row;
-    }
+    let sorted: Vec<&Packed> = order.into_iter().map(|index| rows[index]).collect();
+    rows.copy_from_slice(&sorted);
     Ok(())
+}
+
+type Candidates<'a> = Box<dyn DoubleEndedIterator<Item = &'a Packed> + 'a>;
+
+/// Rows that may satisfy the condition, in key order, and whether they all do.
+fn candidates<'a>(
+    table: &'a Table,
+    filter: Option<&Cond>,
+    args: &[Value],
+    reverse: bool,
+) -> (Candidates<'a>, bool) {
+    let Some(filter) = filter else {
+        return (ordered(Box::new(table.rows.values()), reverse), true);
+    };
+    if let Some(arg) = key_condition(table, filter) {
+        let row = table.rows.get(&Key(args[arg].clone()));
+        return (Box::new(row.into_iter()), is_equality(filter, args));
+    }
+    if let Some((index, arg)) = index_condition(table, filter, args) {
+        let rows: Candidates = match index.get(&Key(args[arg].clone())) {
+            Some(keys) => ordered(Box::new(keys.iter().filter_map(|key| table.rows.get(key))), reverse),
+            None => Box::new(std::iter::empty()),
+        };
+        return (rows, is_equality(filter, args));
+    }
+    (ordered(Box::new(table.rows.values()), reverse), false)
+}
+
+fn ordered<'a>(rows: Candidates<'a>, reverse: bool) -> Candidates<'a> {
+    if reverse { Box::new(rows.rev()) } else { rows }
+}
+
+/// Whether the condition is nothing but the comparison that found the rows.
+fn is_equality(filter: &Cond, args: &[Value]) -> bool {
+    match filter {
+        Cond::Cmp { op: Op::Eq, .. } => true,
+        Cond::Or { of } => matches!(&of[..], [Cond::ArgNull { arg }, Cond::Cmp { op: Op::Eq, .. }] if args[*arg] != Value::Null),
+        _ => false,
+    }
 }
 
 /// The rows that satisfy the condition, by key order. A key that is asked for is found directly.
@@ -1003,22 +1071,12 @@ fn matching<'a>(
     filter: Option<&Cond>,
     args: &[Value],
 ) -> Result<Vec<&'a Packed>, Failure> {
-    let Some(filter) = filter else {
-        return Ok(table.rows.values().collect());
+    let (rows, whole) = candidates(table, filter, args, false);
+    let Some(filter) = filter.filter(|_| !whole) else {
+        return Ok(rows.collect());
     };
-    let candidates: Box<dyn Iterator<Item = &Packed>> =
-        if let Some(arg) = key_condition(table, filter) {
-            Box::new(table.rows.get(&Key(args[arg].clone())).into_iter())
-        } else if let Some((index, arg)) = index_condition(table, filter, args) {
-            match index.get(&Key(args[arg].clone())) {
-                Some(keys) => Box::new(keys.iter().filter_map(|key| table.rows.get(key))),
-                None => Box::new(std::iter::empty()),
-            }
-        } else {
-            Box::new(table.rows.values())
-        };
     let mut found = Vec::new();
-    for row in candidates {
+    for row in rows {
         if holds(table, filter, row, args)? == Some(true) {
             found.push(row);
         }

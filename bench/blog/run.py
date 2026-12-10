@@ -149,6 +149,9 @@ def build_wheels() -> str:
     return out
 
 
+COMMENTS = 20000
+
+
 def cgroup(container: str, file: str) -> int:
     """A counter of the container's cgroup, v2 first."""
     for path in (f"/sys/fs/cgroup/{file}", "/sys/fs/cgroup/memory/memory.max_usage_in_bytes"):
@@ -174,7 +177,9 @@ def measure(container: str, duration: int, connections: int) -> dict:
     for name, target in scenarios.items():
         mounts = ["-v", f"{file.name}:/urls.txt"]
         used = cgroup(container, "cpu.stat"), cgroup(DB, "cpu.stat")
-        raw = docker("run", "--rm", "--network", NETWORK, "--cpus", LOAD_CPUS, *mounts, "blog-load", "oha", "-z", f"{duration}s", "-c", str(connections),
+        # Every contender stores the same number of comments, so a faster one does not hold more data.
+        length = ["-n", str(COMMENTS)] if name == "comment" else ["-z", f"{duration}s"]
+        raw = docker("run", "--rm", "--network", NETWORK, "--cpus", LOAD_CPUS, *mounts, "blog-load", "oha", *length, "-c", str(connections),
                      "--no-tui", "--output-format", "json", *target).stdout
         used = cgroup(container, "cpu.stat") - used[0], cgroup(DB, "cpu.stat") - used[1]
         report = json.loads(raw)
