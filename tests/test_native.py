@@ -62,6 +62,11 @@ def build(database=None) -> Another:
     def notes(done: bool | None = None, tag: str | None = None, limit: int = 10, offset: int = 0) -> list[Note]:
         return Note.filter(Note.done == done, Note.tag == tag).order_by(desc(Note.id)).limit(limit).offset(offset).all()
 
+    @app.post("/after/{id}", status=201)
+    def after(id: int, note: Create[Note]) -> Note:
+        before = Note.get(id)
+        return Note.create(note)
+
     @app.get("/titles")
     def titles() -> list[Note]:
         return Note.order_by(Note.title).all()
@@ -125,6 +130,14 @@ def test_an_app_with_only_models_needs_no_database(client):
     assert titles_of(client.get("/notes")) == ["eggs", "milk"]
     assert client.get("/notes/1").json()["title"] == "milk"
     assert client.get("/notes/9").json() == {"error": "Note not found"}
+    assert client.get("/count").json() == 2
+
+
+def test_a_write_sent_with_a_read_that_misses_is_undone(client):
+    assert client.post("/after/9", json_body=note("ghost")).json() == {"error": "Note not found"}
+    assert client.get("/count").json() == 0
+    id = client.post("/notes", json_body=note("milk")).json()["id"]
+    assert client.post(f"/after/{id}", json_body=note("eggs")).json()["title"] == "eggs"
     assert client.get("/count").json() == 2
 
 

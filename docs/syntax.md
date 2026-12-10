@@ -441,10 +441,10 @@ Values become expression trees, and rows have types.
 
 ### Dependent queries
 
-Only queries that directly follow each other, in a GET or HEAD handler, and do not use each other's results are fetched
-together. An `if` or a `raise` between them always ends the group, except the check that becomes `missing`, so a query never runs that the code does not
-reach, except after a missing row of `one` in the same group. If several queries in a group fail or miss their row, the
-first in the source decides the response. In other handlers queries run one by one, in order.
+Only queries that directly follow each other and do not use each other's results are fetched together. An `if` or a `raise` between them always ends the group, except the check that becomes `missing`, so a query never runs that the code does not
+reach, except after a missing row of `one` in the same group (and a write of that group is undone). If several queries in a group fail or miss their row, the
+first in the source decides the response. A handler that writes runs all its queries in one transaction, so a write that
+was sent together with a query that then missed its row is undone, like any write of a handler that answers with an error.
 
 So `where author = {user.id}` costs a second round trip, and `where author = {id}` does not.
 

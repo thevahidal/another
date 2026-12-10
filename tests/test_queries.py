@@ -407,10 +407,19 @@ def test_execute_each_refusals():
             compile_one(handler, "post")
 
 
-def test_no_groups_outside_get():
-    def handler(id: int) -> list[str]:
+def test_independent_queries_are_grouped_in_a_handler_that_writes_too():
+    def handler(id: int) -> int:
         user = one(User, t"select * from users where id = {id}")
-        return many(str, t"select name from users")
+        return execute(t"insert into seen values ({id}, 1)")
+
+    [group, _] = compile_one(handler, "post")["code"]
+    assert [fetch["mode"] for fetch in group["fetch"]] == ["maybe", "execute"]
+
+
+def test_a_write_that_needs_an_earlier_result_is_not_grouped():
+    def handler(id: int) -> int:
+        user = one(User, t"select * from users where id = {id}")
+        return execute(t"insert into seen values ({id}, {user.id})")
 
     assert [len(statement["fetch"]) for statement in compile_one(handler, "post")["code"][:2]] == [1, 1]
 
