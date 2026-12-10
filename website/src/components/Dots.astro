@@ -94,6 +94,7 @@ const label = (v: number) => (v >= 1000 ? `${v / 1000}k` : String(v));
   button[aria-selected='true'] { color: var(--sl-color-white); border-bottom-color: var(--rust); }
   .legend { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; color: var(--sl-color-gray-2); font-size: var(--sl-text-xs); }
   .legend i { display: inline-block; width: 0.6rem; height: 0.6rem; margin-right: 0.35rem; border-radius: 50%; }
+  .grid[hidden] { display: none; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1.5rem 2rem; }
   figure { margin: 0; }
   figcaption { margin-bottom: 0.25rem; color: var(--sl-color-white); font-size: var(--sl-text-sm); font-weight: 600; }
