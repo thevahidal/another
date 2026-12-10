@@ -16,6 +16,7 @@ const ratio = (metric: string, lower: boolean, name: string) => {
   const r = lower ? get(base, metric) / get(name, metric) : get(name, metric) / get(base, metric);
   return r >= 10 ? Math.round(r) : Math.round(r * 10) / 10;
 };
+const sameServer = (r: number) => (r >= 1.1 ? `${r}× on the same server` : r >= 0.9 ? 'about the same on the same server' : 'worse on the same server');
 ---
 
 <div class="speed not-content">
@@ -23,7 +24,7 @@ const ratio = (metric: string, lower: boolean, name: string) => {
     <div class="fact">
       <div class="big">{ratio(metric, lower, own)}×</div>
       <div class="text">{text}</div>
-      <div class="small">{ratio(metric, lower, same)}× on the same server</div>
+      <div class="small">{sameServer(ratio(metric, lower, same))}</div>
     </div>
   ))}
 </div>

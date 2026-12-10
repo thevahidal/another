@@ -49,7 +49,7 @@ jobs:
           BRANCH: ${{ needs.release-please.outputs.branch }}
         run: |
           cp website/src/data/blog-benchmark.json "$RUNNER_TEMP/"
-          git fetch origin "$BRANCH"
+          git fetch origin "$BRANCH" || { echo "The release PR is gone, so there is nothing to update."; exit 0; }
           git checkout -f "$BRANCH"
           cp "$RUNNER_TEMP/blog-benchmark.json" website/src/data/
           git add website/src/data/blog-benchmark.json
