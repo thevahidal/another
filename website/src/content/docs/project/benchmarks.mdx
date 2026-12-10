@@ -6,7 +6,7 @@ description: What was measured, what it does not show, and how to repeat it.
 import Dots from '../../../components/Dots.astro';
 import data from '../../../data/blog-benchmark.json';
 
-The same blog app, written the way each framework's own documentation would, in a container with one core. With its built-in database, Another is ahead of every other contender on every measure here, including Actix-web, a hand-written Rust server. With Postgres, Another's own server is level with Actix-web: ahead on opening a post, level on browsing, behind on adding a comment. On the same server, Another is ahead of FastAPI, Starlette, Flask and Django in nearly every measure.
+The same blog app, written the way each framework's own documentation would, in a container with one core. With its built-in database, Another is ahead of every other contender on every measure here, including Actix-web, a hand-written Rust server. With Postgres, Another's own server is within 5% of Actix-web on each route, and level on opening a post. On the same server, Another is ahead of FastAPI, Starlette, Flask and Django in throughput, slowest-1% latency and CPU, and level in memory.
 
 <Dots />
 
