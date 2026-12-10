@@ -19,94 +19,186 @@
  },
  "results": {
   "fastapi + uvicorn": {
-   "list": 3782,
-   "page": 3527,
-   "comment": 3088
+   "list": 3769,
+   "page": 3511,
+   "comment": 3024
   },
   "fastapi + granian": {
-   "list": 4675,
-   "page": 4120,
-   "comment": 2925
+   "list": 4444,
+   "page": 4050,
+   "comment": 3046
   },
   "fastapi + hypercorn": {
-   "list": 3163,
-   "page": 2888,
-   "comment": 2720
+   "list": 3093,
+   "page": 2935,
+   "comment": 2595
   },
   "starlette + uvicorn": {
-   "list": 4525,
-   "page": 4130,
-   "comment": 3805
+   "list": 4542,
+   "page": 4026,
+   "comment": 3982
   },
   "starlette + granian": {
-   "list": 5741,
-   "page": 5072,
-   "comment": 3875
+   "list": 5801,
+   "page": 4908,
+   "comment": 3803
   },
   "starlette + hypercorn": {
-   "list": 3763,
-   "page": 3355,
-   "comment": 3170
+   "list": 3711,
+   "page": 3379,
+   "comment": 3184
   },
   "flask + gunicorn": {
-   "list": 2847,
-   "page": 2497,
-   "comment": 2313
+   "list": 2815,
+   "page": 2576,
+   "comment": 2510
   },
   "flask + granian": {
-   "list": 3169,
-   "page": 3447,
-   "comment": 2676
-  },
-  "another + uvicorn": {
-   "list": 4924,
-   "page": 4804,
-   "comment": 3898
-  },
-  "another + granian": {
-   "list": 7061,
-   "page": 7097,
-   "comment": 4399
-  },
-  "another + hypercorn": {
-   "list": 3831,
-   "page": 3922,
-   "comment": 3227
-  },
-  "another (own server)": {
-   "list": 14204,
-   "page": 15377,
-   "comment": 6339
+   "list": 4323,
+   "page": 3900,
+   "comment": 3494
   },
   "django + gunicorn": {
-   "list": 3039,
-   "page": 2621,
-   "comment": 2367
+   "list": 2840,
+   "page": 2421,
+   "comment": 2285
   },
   "django + granian": {
-   "list": 3993,
-   "page": 3413,
-   "comment": 2787
+   "list": 4314,
+   "page": 3583,
+   "comment": 3219
+  },
+  "another + uvicorn": {
+   "list": 4909,
+   "page": 5317,
+   "comment": 3946
   },
   "another native + uvicorn": {
-   "list": 5228,
-   "page": 1440,
-   "comment": 3105
+   "list": 5147,
+   "page": 1506,
+   "comment": 2853
+  },
+  "another + granian": {
+   "list": 6793,
+   "page": 8284,
+   "comment": 4226
   },
   "another native + granian": {
-   "list": 7105,
-   "page": 1189,
-   "comment": 3160
+   "list": 6945,
+   "page": 1180,
+   "comment": 3030
+  },
+  "another + hypercorn": {
+   "list": 3845,
+   "page": 4208,
+   "comment": 3183
   },
   "another native + hypercorn": {
-   "list": 4371,
-   "page": 1060,
-   "comment": 3071
+   "list": 4332,
+   "page": 1059,
+   "comment": 3200
+  },
+  "another (own server)": {
+   "list": 13994,
+   "page": 21822,
+   "comment": 6427
   },
   "another native (own server)": {
-   "list": 13224,
-   "page": 1088,
-   "comment": 3714
+   "list": 13211,
+   "page": 1130,
+   "comment": 3820
+  }
+ },
+ "p99_ms": {
+  "fastapi + uvicorn": {
+   "list": 64.8,
+   "page": 31.9,
+   "comment": 35.3
+  },
+  "fastapi + granian": {
+   "list": 21.8,
+   "page": 19.8,
+   "comment": 29.1
+  },
+  "fastapi + hypercorn": {
+   "list": 28.4,
+   "page": 33.5,
+   "comment": 33.4
+  },
+  "starlette + uvicorn": {
+   "list": 58.0,
+   "page": 27.6,
+   "comment": 24.6
+  },
+  "starlette + granian": {
+   "list": 17.1,
+   "page": 15.8,
+   "comment": 24.0
+  },
+  "starlette + hypercorn": {
+   "list": 23.4,
+   "page": 27.3,
+   "comment": 24.6
+  },
+  "flask + gunicorn": {
+   "list": 21.9,
+   "page": 24.9,
+   "comment": 27.0
+  },
+  "flask + granian": {
+   "list": 15.9,
+   "page": 15.7,
+   "comment": 22.3
+  },
+  "django + gunicorn": {
+   "list": 21.7,
+   "page": 24.7,
+   "comment": 30.8
+  },
+  "django + granian": {
+   "list": 14.1,
+   "page": 16.3,
+   "comment": 22.0
+  },
+  "another + uvicorn": {
+   "list": 16.1,
+   "page": 14.5,
+   "comment": 20.6
+  },
+  "another native + uvicorn": {
+   "list": 32.1,
+   "page": 55.0,
+   "comment": 26.5
+  },
+  "another + granian": {
+   "list": 12.0,
+   "page": 10.9,
+   "comment": 19.4
+  },
+  "another native + granian": {
+   "list": 16.4,
+   "page": 45.6,
+   "comment": 22.3
+  },
+  "another + hypercorn": {
+   "list": 18.4,
+   "page": 19.1,
+   "comment": 26.2
+  },
+  "another native + hypercorn": {
+   "list": 29.7,
+   "page": 57.2,
+   "comment": 25.6
+  },
+  "another (own server)": {
+   "list": 5.3,
+   "page": 3.8,
+   "comment": 11.1
+  },
+  "another native (own server)": {
+   "list": 3.5,
+   "page": 36.0,
+   "comment": 18.4
   }
  }
 }
