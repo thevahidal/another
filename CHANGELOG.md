@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.9.1](https://github.com/thevahidal/another/compare/v0.9.0...v0.9.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* the built-in database uses half the memory per row and reads in key order without sorting, writes share round trips with their reads ([a501c13](https://github.com/thevahidal/another/commit/a501c132f5903530b37942fdeff711733ee5cad7))
+
+
+### Documentation
+
+* benchmark from GitHub's runner with each container on its own core ([fc1e143](https://github.com/thevahidal/another/commit/fc1e143e1721fbee0322cbeda2e1931d938e8bcc))
+* benchmark numbers after shared round trips and key-only reads ([621fab4](https://github.com/thevahidal/another/commit/621fab4f0c82d859e12651e23af64a219022af95))
+
 ## [0.9.0](https://github.com/thevahidal/another/compare/v0.8.0...v0.9.0) (2026-12-10)
 
 
