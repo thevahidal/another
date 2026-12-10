@@ -1,0 +1,184 @@
+"""Runs the blog app of every contender in containers with fixed resources and prints the medians.
+
+    python bench/blog/run.py [--cpus 1] [--duration 10] [--runs 3] [--only name,name]
+"""
+
+import argparse
+import json
+import os
+import random
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import data  # noqa: E402
+import seed  # noqa: E402
+
+NETWORK, DB, URL = "blognet", "blogdb", "postgresql://bench:bench@blogdb/bench"
+NATIVE = "native:/data/blog.data"
+
+ASGI = {
+    "uvicorn": "uvicorn {app} --host 0.0.0.0 --port 8000 --workers {n} --no-access-log --log-level warning",
+    "granian": "granian --interface asgi {app} --host 0.0.0.0 --port 8000 --workers {n} --no-access-log",
+    "hypercorn": "hypercorn {app} --bind 0.0.0.0:8000 --workers {n} --log-level warning",
+}
+WSGI = {
+    "gunicorn": "gunicorn {app} --bind 0.0.0.0:8000 --workers {n} --threads 4 --log-level warning",
+    "granian": "granian --interface wsgi {app} --host 0.0.0.0 --port 8000 --workers {n} --no-access-log",
+}
+
+
+def contenders(only):
+    found = []
+    for framework, app, servers in (("fastapi", "fastapi_app:app", ASGI), ("starlette", "starlette_app:app", ASGI),
+                                    ("flask", "flask_app:app", WSGI), ("django", "django_blog.app:application", WSGI)):
+        for server, command in servers.items():
+            found.append((f"{framework} + {server}", URL, command.format(app=app, n="{n}")))
+    for server, command in ASGI.items():
+        found.append((f"another + {server}", URL, command.format(app="another_app:app", n="{n}")))
+        found.append((f"another native + {server}", NATIVE, command.format(app="another_app:app", n="{n}")))
+    found.append(("another (own server)", URL, "python -m another run another_app:app --host 0.0.0.0 --workers {n}"))
+    found.append(("another native (own server)", NATIVE, "python -m another run another_app:app --host 0.0.0.0 --workers {n}"))
+    return [item for item in found if not only or item[0] in only]
+
+
+def docker(*args, check=True, **options):
+    return subprocess.run(["docker", *args], check=check, capture_output=True, text=True, **options)
+
+
+def start_database(cpus: int) -> None:
+    docker("rm", "-f", DB, check=False)
+    docker("run", "-d", "--name", DB, "--network", NETWORK, "--cpus", str(cpus), "--memory", "2g", "-e", "POSTGRES_USER=bench",
+           "-e", "POSTGRES_PASSWORD=bench", "-e", "POSTGRES_DB=bench", "postgres:17", "-c", "max_connections=200")
+    for _ in range(60):
+        if docker("exec", DB, "pg_isready", "-U", "bench", check=False).returncode == 0:
+            time.sleep(1)
+            break
+        time.sleep(1)
+    seed.postgres(DB)
+
+
+def start(name: str, database: str, command: str, cpus: int, container: str) -> None:
+    docker("rm", "-f", container, check=False)
+    env = ["-e", f"BLOG_DATABASE={database}", "-e", "BLOG_POOL=" + str(max(2, cpus * 2)), "-e", f"BLOG_HOST={DB}", "-e", "PYTHONUNBUFFERED=1"]
+    docker("run", "-d", "--name", container, "--network", NETWORK, "--cpus", str(cpus), "--memory", "1g", *env, "blog-app",
+           "sh", "-c", ("mkdir -p /data && python seed.py native /data/blog.data && " if database == NATIVE else "") + command.format(n=cpus))
+
+
+def load(container: str, *args) -> str:
+    return docker("run", "--rm", "--network", NETWORK, "--cpus", "1", "blog-load", "curl", *args).stdout
+
+
+def wait(container: str) -> None:
+    for _ in range(90):
+        try:
+            if load("-s", "-o", "/dev/null", "-w", "%{http_code}", f"http://{container}:8000/posts?limit=1").strip() == "200":
+                return
+        except subprocess.CalledProcessError:
+            pass
+        time.sleep(1)
+    raise RuntimeError(f"{container} did not start:\n{docker('logs', container, check=False).stderr[-2000:]}")
+
+
+def ask(container: str, method: str, path: str, body: str | None = None, token: str | None = "bench-token") -> tuple[int, object]:
+    args = ["-s", "-w", "\n%{http_code}", "-X", method, f"http://{container}:8000{path}"]
+    if token:
+        args += ["-H", f"Authorization: Bearer {token}"]
+    if body is not None:
+        args += ["-H", "Content-Type: application/json", "-d", body]
+    text, _, status = load(*args).rpartition("\n")
+    try:
+        return int(status), json.loads(text)
+    except json.JSONDecodeError:
+        return int(status), text
+
+
+def conformance(container: str) -> list:
+    good = json.dumps({"post_id": 7, "author": "Zed", "text": "hello"})
+    results = [
+        ask(container, "GET", "/posts?limit=3"),
+        ask(container, "GET", "/posts?tag=rust&limit=2&offset=1"),
+        ask(container, "GET", "/posts/7"),
+    ]
+    results += [(ask(container, "GET", "/posts/999999")[0],), (ask(container, "GET", "/posts?limit=0")[0],),
+                (ask(container, "POST", "/comments", good, token="nope")[0],), (ask(container, "POST", "/comments", good, token=None)[0],),
+                (ask(container, "POST", "/comments", json.dumps({"post_id": 7, "author": "Zed", "text": ""}))[0],),
+                (ask(container, "POST", "/comments", json.dumps({"post_id": 999999, "author": "Zed", "text": "x"}))[0],)]
+    status, comment = ask(container, "POST", "/comments", good)
+    results.append((status, {key: value for key, value in comment.items() if key != "id"}))
+    return results
+
+
+def measure(container: str, duration: int, connections: int) -> dict:
+    rng = random.Random(3)
+    urls = "\n".join(f"http://{container}:8000/posts/{rng.randrange(1, data.POSTS + 1)}" for _ in range(5000))
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as file:
+        file.write(urls)
+    scenarios = {
+        "list": [f"http://{container}:8000/posts?tag=python&limit=20"],
+        "page": ["--urls-from-file", "/urls.txt"],
+        "comment": ["-m", "POST", "-H", "Authorization: Bearer bench-token", "-H", "Content-Type: application/json",
+                    "-d", json.dumps({"post_id": 7, "author": "Zed", "text": "benchmark comment"}), f"http://{container}:8000/comments"],
+    }
+    out = {}
+    for name, target in scenarios.items():
+        mounts = ["-v", f"{file.name}:/urls.txt"]
+        raw = docker("run", "--rm", "--network", NETWORK, "--cpus", "1", *mounts, "blog-load", "oha", "-z", f"{duration}s", "-c", str(connections),
+                     "--no-tui", "--output-format", "json", *target).stdout
+        report = json.loads(raw)
+        ok = report["summary"]["successRate"]
+        out[name] = {"rps": report["summary"]["requestsPerSec"], "p99_ms": report["latencyPercentiles"]["p99"] * 1000, "ok": ok}
+    os.unlink(file.name)
+    return out
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cpus", type=int, default=1)
+    parser.add_argument("--duration", type=int, default=10)
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--connections", type=int, default=32)
+    parser.add_argument("--only", default="")
+    args = parser.parse_args()
+
+    docker("network", "create", NETWORK, check=False)
+    docker("build", "-q", "-t", "blog-app", "-f", os.path.join(HERE, "Dockerfile.app"), HERE)
+    docker("build", "-q", "-t", "blog-load", "-f", os.path.join(HERE, "Dockerfile.load"), HERE)
+    versions = docker("run", "--rm", "blog-app", "cat", "/versions.txt").stdout
+    start_database(args.cpus)
+
+    results, reference = {}, None
+    for name, database, command in contenders([item for item in args.only.split(",") if item]):
+        container = "blogapp"
+        print(f"== {name}", flush=True)
+        try:
+            start(name, database, command, args.cpus, container)
+            wait(container)
+            answers = conformance(container)
+            if reference is None:
+                reference = answers
+            elif answers != reference:
+                print(f"   DIFFERENT ANSWERS from the first contender:\n   {answers}\n   {reference}", file=sys.stderr)
+                continue
+            measure(container, 2, args.connections)
+            runs = [measure(container, args.duration, args.connections) for _ in range(args.runs)]
+            results[name] = {scenario: {key: statistics.median(run[scenario][key] for run in runs) for key in ("rps", "p99_ms", "ok")}
+                             for scenario in runs[0]}
+            print("  ", {scenario: round(value["rps"]) for scenario, value in results[name].items()}, flush=True)
+        except Exception as error:
+            print(f"   FAILED: {error}", file=sys.stderr)
+        finally:
+            docker("rm", "-f", container, check=False)
+            docker("exec", DB, "psql", "-U", "bench", "-c", "delete from comments where id > 10000", check=False)
+
+    print(json.dumps({"cpus_per_container": args.cpus, "duration_s": args.duration, "runs": args.runs, "connections": args.connections,
+                      "versions": versions.split(), "results": results}, indent=1))
+
+
+if __name__ == "__main__":
+    main()

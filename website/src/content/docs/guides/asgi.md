@@ -17,7 +17,7 @@ pip install another granian
 granian --interface asgi main:app
 ```
 
-Both listen on port 8000. They handle HTTP, and the engine runs your handlers in the same process. So [the same Python compiles](/another/reference/python/), and `db` works with the same [environment variables](/another/reference/command/#environment-variables).
+Both listen on port 8000. They handle HTTP, and the engine runs your handlers in the same process. So [the same Python compiles](/another/reference/python/), and the database is set the same way, in code, with [`Another(database=...)`](/another/reference/command/#settings).
 
 ## What is different
 

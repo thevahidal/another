@@ -1,5 +1,7 @@
 # Benchmark
 
+The comparison with FastAPI, Starlette, Flask and Django on a blog app, in containers with fixed resources, is in `bench/blog` (`python bench/blog/run.py`, needs Docker). The rest of this file describes the older engine-versus-baseline load test.
+
 Load tests the same routes with [oha](https://github.com/hatoo/oha) on the native engine (`app.py`) and on a baseline, with equal worker counts.
 
 The baseline (`baseline.py`) is a plain ASGI app on uvicorn: no framework, no `another`, and almost no routing or checks. A real Python framework would do more work per request.
