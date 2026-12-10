@@ -1,16 +1,17 @@
 {
- "source": "a local machine",
+ "source": "GitHub's ubuntu-24.04 runner, 4 cores, from commit 7d2e338",
  "cpus": 1,
  "duration_s": 10,
  "runs": 3,
  "connections": 32,
  "versions": {
-  "another": "0.8.0",
-  "another-engine": "0.8.0",
   "fastapi": "0.166.0",
   "starlette": "1.10.0",
+  "flask": "3.1.3",
+  "django": "6.1.4",
   "uvicorn": "0.56.0",
   "granian": "2.8.10",
+  "hypercorn": "0.18.0",
   "gunicorn": "27.0.1",
   "asyncpg": "0.32.0",
   "psycopg": "3.3.10"
@@ -18,435 +19,459 @@
  "results": {
   "fastapi + uvicorn": {
    "list": {
-    "rps": 3822.8,
-    "p50_ms": 7.3,
-    "p99_ms": 52.1,
-    "cpu_us": 237.3,
-    "db_cpu_us": 59.0
+    "rps": 2226.8,
+    "p50_ms": 1.8,
+    "p99_ms": 28.93,
+    "cpu_us": 450.9,
+    "db_cpu_us": 73.3
    },
    "page": {
-    "rps": 3380.2,
-    "p50_ms": 8.11,
-    "p99_ms": 42.24,
-    "cpu_us": 263.5,
-    "db_cpu_us": 56.3
+    "rps": 1999.5,
+    "p50_ms": 16.24,
+    "p99_ms": 24.96,
+    "cpu_us": 502.2,
+    "db_cpu_us": 94.8
    },
    "comment": {
-    "rps": 2988.3,
-    "p50_ms": 9.63,
-    "p99_ms": 35.16,
-    "cpu_us": 305.5,
-    "db_cpu_us": 61.7
+    "rps": 1913.8,
+    "p50_ms": 16.99,
+    "p99_ms": 36.3,
+    "cpu_us": 520.8,
+    "db_cpu_us": 94.1
    },
-   "memory_mb": 93
+   "memory_mb": 50
   },
   "fastapi + granian": {
    "list": {
-    "rps": 4612.0,
-    "p50_ms": 6.24,
-    "p99_ms": 19.89,
-    "cpu_us": 213.2,
-    "db_cpu_us": 58.9
+    "rps": 2306.5,
+    "p50_ms": 11.57,
+    "p99_ms": 69.71,
+    "cpu_us": 436.2,
+    "db_cpu_us": 96.5
    },
    "page": {
-    "rps": 4132.0,
-    "p50_ms": 6.56,
-    "p99_ms": 18.73,
-    "cpu_us": 226.9,
-    "db_cpu_us": 65.2
+    "rps": 2119.5,
+    "p50_ms": 12.86,
+    "p99_ms": 35.38,
+    "cpu_us": 474.4,
+    "db_cpu_us": 96.7
    },
    "comment": {
-    "rps": 2846.2,
-    "p50_ms": 9.42,
-    "p99_ms": 33.95,
-    "cpu_us": 333.7,
-    "db_cpu_us": 73.0
+    "rps": 1684.7,
+    "p50_ms": 16.02,
+    "p99_ms": 48.48,
+    "cpu_us": 595.0,
+    "db_cpu_us": 107.7
    },
-   "memory_mb": 151
+   "memory_mb": 76
   },
   "fastapi + hypercorn": {
    "list": {
-    "rps": 3194.1,
-    "p50_ms": 9.54,
-    "p99_ms": 24.34,
-    "cpu_us": 296.3,
-    "db_cpu_us": 65.8
+    "rps": 1857.6,
+    "p50_ms": 17.16,
+    "p99_ms": 50.13,
+    "cpu_us": 541.1,
+    "db_cpu_us": 68.7
    },
    "page": {
-    "rps": 2808.9,
-    "p50_ms": 8.84,
-    "p99_ms": 32.82,
-    "cpu_us": 317.8,
-    "db_cpu_us": 70.8
+    "rps": 1657.0,
+    "p50_ms": 14.29,
+    "p99_ms": 65.3,
+    "cpu_us": 606.3,
+    "db_cpu_us": 97.9
    },
    "comment": {
-    "rps": 2660.4,
-    "p50_ms": 10.73,
-    "p99_ms": 31.34,
-    "cpu_us": 350.9,
-    "db_cpu_us": 68.5
+    "rps": 1555.2,
+    "p50_ms": 21.04,
+    "p99_ms": 24.35,
+    "cpu_us": 637.6,
+    "db_cpu_us": 97.4
    },
-   "memory_mb": 117
+   "memory_mb": 82
   },
   "starlette + uvicorn": {
    "list": {
-    "rps": 4688.6,
-    "p50_ms": 5.9,
-    "p99_ms": 57.73,
-    "cpu_us": 197.2,
-    "db_cpu_us": 60.3
+    "rps": 2856.1,
+    "p50_ms": 11.74,
+    "p99_ms": 25.2,
+    "cpu_us": 351.2,
+    "db_cpu_us": 84.1
    },
    "page": {
-    "rps": 4067.8,
-    "p50_ms": 5.73,
-    "p99_ms": 49.77,
-    "cpu_us": 218.0,
-    "db_cpu_us": 69.2
+    "rps": 2413.8,
+    "p50_ms": 13.9,
+    "p99_ms": 23.01,
+    "cpu_us": 415.7,
+    "db_cpu_us": 100.3
    },
    "comment": {
-    "rps": 3955.8,
-    "p50_ms": 7.39,
-    "p99_ms": 23.7,
-    "cpu_us": 220.0,
-    "db_cpu_us": 64.4
+    "rps": 2547.9,
+    "p50_ms": 12.83,
+    "p99_ms": 36.44,
+    "cpu_us": 391.1,
+    "db_cpu_us": 89.5
    },
-   "memory_mb": 63
+   "memory_mb": 34
   },
   "starlette + granian": {
    "list": {
-    "rps": 5423.5,
-    "p50_ms": 5.16,
-    "p99_ms": 17.5,
-    "cpu_us": 174.8,
-    "db_cpu_us": 58.9
+    "rps": 2791.7,
+    "p50_ms": 9.52,
+    "p99_ms": 60.67,
+    "cpu_us": 359.6,
+    "db_cpu_us": 110.4
    },
    "page": {
-    "rps": 4989.0,
-    "p50_ms": 5.51,
-    "p99_ms": 16.56,
-    "cpu_us": 184.9,
-    "db_cpu_us": 65.7
+    "rps": 2637.6,
+    "p50_ms": 10.17,
+    "p99_ms": 32.28,
+    "cpu_us": 381.2,
+    "db_cpu_us": 108.5
    },
    "comment": {
-    "rps": 3664.5,
-    "p50_ms": 7.54,
-    "p99_ms": 24.12,
-    "cpu_us": 259.3,
-    "db_cpu_us": 71.4
+    "rps": 2180.6,
+    "p50_ms": 11.93,
+    "p99_ms": 43.23,
+    "cpu_us": 461.4,
+    "db_cpu_us": 113.6
    },
-   "memory_mb": 134
+   "memory_mb": 61
   },
   "starlette + hypercorn": {
    "list": {
-    "rps": 3599.8,
-    "p50_ms": 8.06,
-    "p99_ms": 28.97,
-    "cpu_us": 261.2,
-    "db_cpu_us": 62.5
+    "rps": 2256.9,
+    "p50_ms": 14.08,
+    "p99_ms": 41.99,
+    "cpu_us": 445.1,
+    "db_cpu_us": 73.2
    },
    "page": {
-    "rps": 3296.6,
-    "p50_ms": 7.65,
-    "p99_ms": 27.64,
-    "cpu_us": 272.8,
-    "db_cpu_us": 66.1
+    "rps": 1936.8,
+    "p50_ms": 12.04,
+    "p99_ms": 57.31,
+    "cpu_us": 518.7,
+    "db_cpu_us": 95.6
    },
    "comment": {
-    "rps": 3229.9,
-    "p50_ms": 8.9,
-    "p99_ms": 23.34,
-    "cpu_us": 279.9,
-    "db_cpu_us": 65.8
+    "rps": 2044.1,
+    "p50_ms": 16.33,
+    "p99_ms": 18.49,
+    "cpu_us": 490.8,
+    "db_cpu_us": 95.4
    },
-   "memory_mb": 94
+   "memory_mb": 65
   },
   "flask + gunicorn": {
    "list": {
-    "rps": 2542.8,
-    "p50_ms": 11.6,
-    "p99_ms": 26.22,
-    "cpu_us": 354.6,
-    "db_cpu_us": 74.6
+    "rps": 1326.8,
+    "p50_ms": 22.04,
+    "p99_ms": 35.86,
+    "cpu_us": 760.0,
+    "db_cpu_us": 126.4
    },
    "page": {
-    "rps": 2108.8,
-    "p50_ms": 13.37,
-    "p99_ms": 27.71,
-    "cpu_us": 414.7,
-    "db_cpu_us": 91.2
+    "rps": 1264.6,
+    "p50_ms": 23.04,
+    "p99_ms": 37.41,
+    "cpu_us": 797.8,
+    "db_cpu_us": 136.9
    },
    "comment": {
-    "rps": 2113.8,
-    "p50_ms": 13.63,
-    "p99_ms": 29.69,
-    "cpu_us": 411.2,
-    "db_cpu_us": 90.9
+    "rps": 1228.0,
+    "p50_ms": 24.71,
+    "p99_ms": 35.32,
+    "cpu_us": 819.1,
+    "db_cpu_us": 142.2
    },
-   "memory_mb": 90
+   "memory_mb": 62
   },
   "flask + granian": {
    "list": {
-    "rps": 4247.8,
-    "p50_ms": 6.96,
-    "p99_ms": 15.85,
-    "cpu_us": 212.9,
-    "db_cpu_us": 60.7
+    "rps": 2363.0,
+    "p50_ms": 12.53,
+    "p99_ms": 29.5,
+    "cpu_us": 426.0,
+    "db_cpu_us": 98.1
    },
    "page": {
-    "rps": 3930.7,
-    "p50_ms": 7.78,
-    "p99_ms": 15.94,
-    "cpu_us": 220.8,
-    "db_cpu_us": 73.0
+    "rps": 2203.1,
+    "p50_ms": 13.78,
+    "p99_ms": 29.53,
+    "cpu_us": 456.8,
+    "db_cpu_us": 130.4
    },
    "comment": {
-    "rps": 3163.2,
-    "p50_ms": 8.7,
-    "p99_ms": 23.82,
-    "cpu_us": 246.1,
-    "db_cpu_us": 82.4
+    "rps": 1953.7,
+    "p50_ms": 16.17,
+    "p99_ms": 22.53,
+    "cpu_us": 514.5,
+    "db_cpu_us": 142.2
    },
-   "memory_mb": 150
+   "memory_mb": 71
   },
   "django + gunicorn": {
    "list": {
-    "rps": 2647.3,
-    "p50_ms": 10.95,
-    "p99_ms": 21.8,
-    "cpu_us": 342.6,
-    "db_cpu_us": 76.6
+    "rps": 1289.8,
+    "p50_ms": 22.74,
+    "p99_ms": 36.82,
+    "cpu_us": 781.9,
+    "db_cpu_us": 143.3
    },
    "page": {
-    "rps": 2245.8,
-    "p50_ms": 13.05,
-    "p99_ms": 28.99,
-    "cpu_us": 390.5,
-    "db_cpu_us": 105.9
+    "rps": 1188.9,
+    "p50_ms": 25.12,
+    "p99_ms": 39.21,
+    "cpu_us": 848.6,
+    "db_cpu_us": 187.6
    },
    "comment": {
-    "rps": 2070.6,
-    "p50_ms": 13.83,
-    "p99_ms": 34.43,
-    "cpu_us": 429.7,
-    "db_cpu_us": 129.8
+    "rps": 1142.2,
+    "p50_ms": 27.03,
+    "p99_ms": 38.0,
+    "cpu_us": 880.8,
+    "db_cpu_us": 236.2
    },
-   "memory_mb": 79
+   "memory_mb": 66
   },
   "django + granian": {
    "list": {
-    "rps": 4062.5,
-    "p50_ms": 7.29,
-    "p99_ms": 15.82,
-    "cpu_us": 225.2,
-    "db_cpu_us": 71.6
+    "rps": 2147.5,
+    "p50_ms": 13.51,
+    "p99_ms": 32.69,
+    "cpu_us": 469.0,
+    "db_cpu_us": 123.0
    },
    "page": {
-    "rps": 3712.9,
-    "p50_ms": 8.1,
-    "p99_ms": 15.89,
-    "cpu_us": 234.0,
-    "db_cpu_us": 90.6
+    "rps": 1958.0,
+    "p50_ms": 15.16,
+    "p99_ms": 34.34,
+    "cpu_us": 514.6,
+    "db_cpu_us": 172.5
    },
    "comment": {
-    "rps": 3033.9,
-    "p50_ms": 9.64,
-    "p99_ms": 21.51,
-    "cpu_us": 258.5,
-    "db_cpu_us": 107.8
+    "rps": 1679.3,
+    "p50_ms": 18.69,
+    "p99_ms": 24.85,
+    "cpu_us": 598.9,
+    "db_cpu_us": 233.7
    },
-   "memory_mb": 168
+   "memory_mb": 81
   },
   "another + uvicorn": {
    "list": {
-    "rps": 4881.5,
-    "p50_ms": 5.72,
-    "p99_ms": 15.89,
-    "cpu_us": 198.5,
-    "db_cpu_us": 58.0
+    "rps": 2786.2,
+    "p50_ms": 8.84,
+    "p99_ms": 34.15,
+    "cpu_us": 361.3,
+    "db_cpu_us": 105.4
    },
    "page": {
-    "rps": 5381.8,
-    "p50_ms": 5.31,
-    "p99_ms": 14.16,
-    "cpu_us": 180.7,
-    "db_cpu_us": 35.8
+    "rps": 3126.5,
+    "p50_ms": 8.13,
+    "p99_ms": 30.72,
+    "cpu_us": 321.1,
+    "db_cpu_us": 55.2
    },
    "comment": {
-    "rps": 3934.9,
-    "p50_ms": 7.11,
-    "p99_ms": 21.01,
-    "cpu_us": 241.5,
-    "db_cpu_us": 86.7
+    "rps": 2154.2,
+    "p50_ms": 11.63,
+    "p99_ms": 36.0,
+    "cpu_us": 467.3,
+    "db_cpu_us": 160.8
    },
-   "memory_mb": 49
+   "memory_mb": 34
   },
   "another native + uvicorn": {
    "list": {
-    "rps": 5154.5,
-    "p50_ms": 4.51,
-    "p99_ms": 32.6,
-    "cpu_us": 191.5,
-    "db_cpu_us": 0.1
+    "rps": 3535.9,
+    "p50_ms": 6.94,
+    "p99_ms": 33.42,
+    "cpu_us": 284.5,
+    "db_cpu_us": 0.9
    },
    "page": {
-    "rps": 1455.3,
-    "p50_ms": 19.6,
-    "p99_ms": 52.06,
-    "cpu_us": 687.8,
-    "db_cpu_us": 0.4
+    "rps": 4009.6,
+    "p50_ms": 6.92,
+    "p99_ms": 21.45,
+    "cpu_us": 250.3,
+    "db_cpu_us": 0.7
    },
    "comment": {
-    "rps": 2706.6,
-    "p50_ms": 10.98,
-    "p99_ms": 30.87,
-    "cpu_us": 183.5,
-    "db_cpu_us": 0.3
+    "rps": 3375.4,
+    "p50_ms": 7.93,
+    "p99_ms": 25.83,
+    "cpu_us": 297.9,
+    "db_cpu_us": 0.8
    },
-   "memory_mb": 74
+   "memory_mb": 93
   },
   "another + granian": {
    "list": {
-    "rps": 6694.5,
-    "p50_ms": 4.35,
-    "p99_ms": 10.85,
-    "cpu_us": 141.9,
-    "db_cpu_us": 55.5
+    "rps": 2566.9,
+    "p50_ms": 8.29,
+    "p99_ms": 44.77,
+    "cpu_us": 392.7,
+    "db_cpu_us": 129.3
    },
    "page": {
-    "rps": 8361.0,
-    "p50_ms": 3.53,
-    "p99_ms": 10.16,
-    "cpu_us": 115.4,
-    "db_cpu_us": 33.3
+    "rps": 3023.8,
+    "p50_ms": 7.47,
+    "p99_ms": 43.1,
+    "cpu_us": 332.8,
+    "db_cpu_us": 65.3
    },
    "comment": {
-    "rps": 4038.5,
-    "p50_ms": 6.77,
-    "p99_ms": 18.8,
-    "cpu_us": 225.9,
-    "db_cpu_us": 94.9
+    "rps": 1883.4,
+    "p50_ms": 11.81,
+    "p99_ms": 45.22,
+    "cpu_us": 533.0,
+    "db_cpu_us": 191.1
    },
-   "memory_mb": 118
+   "memory_mb": 55
   },
   "another native + granian": {
    "list": {
-    "rps": 6750.1,
-    "p50_ms": 3.85,
-    "p99_ms": 16.64,
-    "cpu_us": 146.4,
-    "db_cpu_us": 0.1
+    "rps": 3925.9,
+    "p50_ms": 5.35,
+    "p99_ms": 43.74,
+    "cpu_us": 256.0,
+    "db_cpu_us": 0.6
    },
    "page": {
-    "rps": 1272.4,
-    "p50_ms": 24.62,
-    "p99_ms": 45.01,
-    "cpu_us": 782.7,
+    "rps": 4788.8,
+    "p50_ms": 4.74,
+    "p99_ms": 36.07,
+    "cpu_us": 209.8,
     "db_cpu_us": 0.4
    },
    "comment": {
-    "rps": 2899.5,
-    "p50_ms": 10.02,
-    "p99_ms": 23.53,
-    "cpu_us": 144.9,
-    "db_cpu_us": 0.3
+    "rps": 3453.5,
+    "p50_ms": 6.4,
+    "p99_ms": 40.42,
+    "cpu_us": 291.4,
+    "db_cpu_us": 0.7
    },
-   "memory_mb": 130
+   "memory_mb": 117
   },
   "another + hypercorn": {
    "list": {
-    "rps": 3919.3,
-    "p50_ms": 7.23,
-    "p99_ms": 18.0,
-    "cpu_us": 246.0,
-    "db_cpu_us": 60.0
+    "rps": 2260.7,
+    "p50_ms": 11.53,
+    "p99_ms": 33.81,
+    "cpu_us": 445.3,
+    "db_cpu_us": 117.5
    },
    "page": {
-    "rps": 4191.0,
-    "p50_ms": 6.69,
-    "p99_ms": 19.16,
-    "cpu_us": 231.0,
-    "db_cpu_us": 36.0
+    "rps": 2382.0,
+    "p50_ms": 11.1,
+    "p99_ms": 31.38,
+    "cpu_us": 422.6,
+    "db_cpu_us": 54.9
    },
    "comment": {
-    "rps": 3103.0,
-    "p50_ms": 8.3,
-    "p99_ms": 25.63,
-    "cpu_us": 310.8,
-    "db_cpu_us": 85.0
+    "rps": 1837.0,
+    "p50_ms": 14.07,
+    "p99_ms": 36.62,
+    "cpu_us": 547.4,
+    "db_cpu_us": 158.1
    },
-   "memory_mb": 78
+   "memory_mb": 64
   },
   "another native + hypercorn": {
    "list": {
-    "rps": 3884.2,
-    "p50_ms": 6.26,
-    "p99_ms": 29.68,
-    "cpu_us": 251.6,
-    "db_cpu_us": 2.1
+    "rps": 2759.0,
+    "p50_ms": 9.62,
+    "p99_ms": 33.07,
+    "cpu_us": 364.4,
+    "db_cpu_us": 0.7
    },
    "page": {
-    "rps": 1044.0,
-    "p50_ms": 26.82,
-    "p99_ms": 73.51,
-    "cpu_us": 954.8,
-    "db_cpu_us": 4.1
+    "rps": 3202.8,
+    "p50_ms": 9.22,
+    "p99_ms": 21.34,
+    "cpu_us": 313.7,
+    "db_cpu_us": 0.7
    },
    "comment": {
-    "rps": 2827.9,
-    "p50_ms": 9.86,
-    "p99_ms": 27.51,
-    "cpu_us": 241.4,
-    "db_cpu_us": 3.0
+    "rps": 2522.4,
+    "p50_ms": 11.01,
+    "p99_ms": 27.07,
+    "cpu_us": 399.0,
+    "db_cpu_us": 0.8
    },
-   "memory_mb": 102
+   "memory_mb": 108
   },
   "another (own server)": {
    "list": {
-    "rps": 14501.3,
-    "p50_ms": 1.94,
-    "p99_ms": 5.1,
-    "cpu_us": 33.4,
-    "db_cpu_us": 51.7
+    "rps": 14767.6,
+    "p50_ms": 2.12,
+    "p99_ms": 7.33,
+    "cpu_us": 53.7,
+    "db_cpu_us": 67.6
    },
    "page": {
-    "rps": 22261.8,
-    "p50_ms": 1.26,
-    "p99_ms": 3.57,
-    "cpu_us": 23.1,
-    "db_cpu_us": 29.9
+    "rps": 25020.2,
+    "p50_ms": 1.28,
+    "p99_ms": 1.58,
+    "cpu_us": 37.5,
+    "db_cpu_us": 33.8
    },
    "comment": {
-    "rps": 6063.2,
-    "p50_ms": 4.65,
-    "p99_ms": 12.9,
-    "cpu_us": 58.2,
-    "db_cpu_us": 93.4
+    "rps": 6698.8,
+    "p50_ms": 4.72,
+    "p99_ms": 5.68,
+    "cpu_us": 78.4,
+    "db_cpu_us": 92.4
    },
-   "memory_mb": 38
+   "memory_mb": 25
   },
   "another native (own server)": {
    "list": {
-    "rps": 13525.5,
-    "p50_ms": 2.26,
-    "p99_ms": 3.52,
-    "cpu_us": 71.0,
-    "db_cpu_us": 0.2
+    "rps": 23341.3,
+    "p50_ms": 1.28,
+    "p99_ms": 1.75,
+    "cpu_us": 42.9,
+    "db_cpu_us": 0.1
    },
    "page": {
-    "rps": 1091.1,
-    "p50_ms": 27.55,
-    "p99_ms": 65.63,
-    "cpu_us": 880.7,
-    "db_cpu_us": 1.2
+    "rps": 76825.5,
+    "p50_ms": 0.39,
+    "p99_ms": 0.6,
+    "cpu_us": 13.0,
+    "db_cpu_us": 0.0
    },
    "comment": {
-    "rps": 3671.2,
-    "p50_ms": 7.86,
-    "p99_ms": 19.61,
-    "cpu_us": 32.9,
-    "db_cpu_us": 0.2
+    "rps": 36851.2,
+    "p50_ms": 0.85,
+    "p99_ms": 1.17,
+    "cpu_us": 18.7,
+    "db_cpu_us": 0.1
    },
-   "memory_mb": 71
+   "memory_mb": 605
+  },
+  "actix-web (own server)": {
+   "list": {
+    "rps": 14953.4,
+    "p50_ms": 2.07,
+    "p99_ms": 6.52,
+    "cpu_us": 54.0,
+    "db_cpu_us": 65.6
+   },
+   "page": {
+    "rps": 19128.0,
+    "p50_ms": 1.48,
+    "p99_ms": 9.8,
+    "cpu_us": 41.7,
+    "db_cpu_us": 52.3
+   },
+   "comment": {
+    "rps": 7641.8,
+    "p50_ms": 4.09,
+    "p99_ms": 5.15,
+    "cpu_us": 56.8,
+    "db_cpu_us": 73.6
+   },
+   "memory_mb": 7
   }
  }
 }

@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.9.0](https://github.com/thevahidal/another/compare/v0.8.0...v0.9.0) (2026-12-10)
+
+
+### Features
+
+* native database indexes the columns that queries compare with == ([f274f22](https://github.com/thevahidal/another/commit/f274f221ae511a82e6114225de96e9f1fde7acd1))
+* native writes share disk flushes, and stop if a flush fails ([eb480ca](https://github.com/thevahidal/another/commit/eb480ca37a7a24f5c935b08ecfa6bf93c480103a))
+
+
+### Bug Fixes
+
+* group commit stops writes after a failed flush, workflow checkout, benchmark text ([afd2511](https://github.com/thevahidal/another/commit/afd2511ea52564bc3627f35e1c8918492e605162))
+
+
+### Documentation
+
+* benchmark as ratios and dot plots, CI benchmark job with the release PR ([927b5f6](https://github.com/thevahidal/another/commit/927b5f686e4ffb9d1d2279f4b4adb4368ba4ff50))
+* benchmark from GitHub's runner, page text matches the numbers ([e4f9165](https://github.com/thevahidal/another/commit/e4f9165a84f19b9713d26f6e6da81476079e288f))
+* benchmark route tabs hide the other routes ([72b73b4](https://github.com/thevahidal/another/commit/72b73b486bbbffce67d152a65b0c0e6d6fd9d156))
+* blog benchmark results on the website, fix stale link ([83900f1](https://github.com/thevahidal/another/commit/83900f1cf76cdd169b6009f9795c5b2baec9072f))
+* correct benchmark claims after review ([5d76901](https://github.com/thevahidal/another/commit/5d76901e91b5f85d7c4776616e154e63a1ba1e73))
+* re-run benchmark with stricter checks, publish p99 ([dcb7670](https://github.com/thevahidal/another/commit/dcb76707edb09930745a731253c1d7187fdd9c6a))
+* say the benchmark predates native indexes ([2096308](https://github.com/thevahidal/another/commit/2096308a7baf94f82f36240e7e761f56f1463e50))
+* simpler benchmark display, one chart on the landing page, servers table and database comparison ([e7ccea5](https://github.com/thevahidal/another/commit/e7ccea51b3d4ed1b26ba389ca37b7dd1592e8f49))
+
 ## [0.8.0](https://github.com/thevahidal/another/compare/v0.7.0...v0.8.0) (2026-12-09)
 
 
