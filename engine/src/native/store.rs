@@ -2,6 +2,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as Atomic};
 
 use serde::{Deserialize, Serialize};
 
@@ -219,9 +221,62 @@ pub struct Transaction {
     undo: Vec<Undo>,
 }
 
+/// Waits for the disk on behalf of every commit. Writers that wait at the same time share one flush.
+pub struct Syncer {
+    file: Arc<File>,
+    written: AtomicU64,
+    synced: AtomicU64,
+    failed: AtomicBool,
+    turn: tokio::sync::Mutex<()>,
+}
+
+impl Syncer {
+    fn new(file: File) -> Self {
+        Syncer {
+            file: Arc::new(file),
+            written: AtomicU64::new(0),
+            synced: AtomicU64::new(0),
+            failed: AtomicBool::new(false),
+            turn: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Returns when the log line with this number, and every one before it, is on the disk.
+    pub async fn durable(&self, line: u64) -> Result<(), String> {
+        let stopped = || {
+            self.failed.load(Atomic::Acquire).then(|| {
+                "the disk refused a write, so the log is no longer safe: restart the server"
+                    .to_string()
+            })
+        };
+        if let Some(problem) = stopped() {
+            return Err(problem);
+        }
+        if self.synced.load(Atomic::Acquire) >= line {
+            return Ok(());
+        }
+        let _turn = self.turn.lock().await;
+        if self.synced.load(Atomic::Acquire) >= line {
+            return Ok(());
+        }
+        // Everything written so far goes with this flush, including lines of writers that are waiting behind us.
+        let upto = self.written.load(Atomic::Acquire);
+        let file = self.file.clone();
+        let flushed = tokio::task::spawn_blocking(move || file.sync_data()).await;
+        if !matches!(flushed, Ok(Ok(()))) {
+            self.failed.store(true, Atomic::Release);
+            return Err(stopped().unwrap_or_default());
+        }
+        self.synced.store(upto, Atomic::Release);
+        Ok(())
+    }
+}
+
 pub struct Store {
     tables: HashMap<String, Table>,
     log: Option<File>,
+    syncer: Option<Arc<Syncer>>,
+    lines: u64,
     /// A write failed and the file could not be cut back to its last whole line.
     damaged: bool,
 }
@@ -235,6 +290,8 @@ impl Store {
         let mut store = Store {
             tables: HashMap::new(),
             log: None,
+            syncer: None,
+            lines: 0,
             damaged: false,
         };
         let creates = create_all(&models);
@@ -260,6 +317,7 @@ impl Store {
                 .and_then(|()| file.sync_data())
                 .map_err(|error| format!("cannot write {path}: {error}"))?;
             store.log = Some(file);
+            store.start_syncer()?;
             store.migrate(creates)?;
         } else {
             let good = store.replay(&text, path)?;
@@ -270,6 +328,7 @@ impl Store {
                     .map_err(|error| format!("cannot repair {path}: {error}"))?;
             }
             store.log = Some(file);
+            store.start_syncer()?;
             let differences = store.differences(&models);
             if !differences.is_empty() {
                 return Err(format!(
@@ -282,11 +341,27 @@ impl Store {
         Ok(store)
     }
 
+    fn start_syncer(&mut self) -> Result<(), String> {
+        if let Some(file) = &self.log {
+            let copy = file
+                .try_clone()
+                .map_err(|error| format!("cannot use the log: {error}"))?;
+            self.syncer = Some(Arc::new(Syncer::new(copy)));
+        }
+        Ok(())
+    }
+
+    pub fn syncer(&self) -> Option<Arc<Syncer>> {
+        self.syncer.clone()
+    }
+
     /// The store of a file as it is, to read its tables. Nothing is written or locked.
     pub fn peek(path: &str) -> Result<Self, String> {
         let mut store = Store {
             tables: HashMap::new(),
             log: None,
+            syncer: None,
+            lines: 0,
             damaged: false,
         };
         let text = read(path)?;
@@ -364,7 +439,13 @@ impl Store {
         let result = self.migrated(changes.clone()).and_then(|()| {
             let line = serde_json::to_string(&MigrationRef { migrate: &changes })
                 .map_err(|error| error.to_string())?;
-            self.append(&line)
+            self.append(&line)?;
+            match &self.log {
+                Some(file) => file
+                    .sync_data()
+                    .map_err(|error| format!("cannot write the log: {error}")),
+                None => Ok(()),
+            }
         });
         if result.is_err() {
             self.tables = backup;
@@ -472,10 +553,11 @@ impl Store {
         self.tables.get(name)
     }
 
-    /// Writes the changes of a transaction and waits until the disk has them. If it cannot, they are undone.
-    pub fn commit(&mut self, transaction: Transaction) -> Result<(), String> {
+    /// Writes the changes of a transaction to the log, and returns the number of its line, for `Syncer::durable`.
+    /// If it cannot write, they are undone.
+    pub fn commit(&mut self, transaction: Transaction) -> Result<u64, String> {
         if transaction.changes.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let written = serde_json::to_string(&CommitRef {
             changes: &transaction.changes,
@@ -488,22 +570,21 @@ impl Store {
         written
     }
 
-    /// Adds a line to the log and waits until the disk has it. If that fails, the file goes back to what it was,
-    /// so that the next line does not follow half of this one.
-    fn append(&mut self, line: &str) -> Result<(), String> {
+    /// Adds a line to the log, not yet flushed. If that fails, the file goes back to what it was, so that the
+    /// next line does not follow half of this one.
+    fn append(&mut self, line: &str) -> Result<u64, String> {
         if self.damaged {
             return Err(
                 "an earlier write failed and left the log damaged: restart the server".to_string(),
             );
         }
         let Some(file) = &mut self.log else {
-            return Ok(());
+            return Ok(0);
         };
         let before = file.metadata().map_err(|error| error.to_string())?.len();
         let written = file
             .write_all(line.as_bytes())
-            .and_then(|()| file.write_all(b"\n"))
-            .and_then(|()| file.sync_data());
+            .and_then(|()| file.write_all(b"\n"));
         if let Err(error) = written {
             if file
                 .set_len(before)
@@ -514,7 +595,11 @@ impl Store {
             }
             return Err(format!("cannot write the log: {error}"));
         }
-        Ok(())
+        self.lines += 1;
+        if let Some(syncer) = &self.syncer {
+            syncer.written.store(self.lines, Atomic::Release);
+        }
+        Ok(self.lines)
     }
 
     pub fn rollback(&mut self, transaction: Transaction) {
