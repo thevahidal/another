@@ -240,9 +240,9 @@ def main() -> None:
             runs = [measure(container, args.duration, args.connections) for _ in range(args.runs)]
             results[name] = {scenario: {key: statistics.median(run[scenario][key] for run in runs) for key in runs[0][scenario]}
                              for scenario in runs[0]}
-            results[name]["memory_mb"] = cgroup(container, "memory.peak") / 2**20
+            results[name]["memory_mb"] = cgroup(container, "memory.current") / 2**20
             if database != NATIVE:
-                results[name]["db_memory_mb"] = cgroup(DB, "memory.peak") / 2**20
+                results[name]["db_memory_mb"] = cgroup(DB, "memory.current") / 2**20
             print("  ", {scenario: round(value["rps"]) for scenario, value in results[name].items() if isinstance(value, dict)},
                   f"{results[name]['memory_mb']:.0f} MB", flush=True)
         except Exception as error:
