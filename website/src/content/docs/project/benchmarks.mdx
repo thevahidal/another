@@ -11,7 +11,7 @@ The same blog app, written the way each framework's own documentation would, in 
 
 Each row is a framework and each dot a server. The scale is logarithmic, so the same distance means the same ratio: a dot twice as far from another is not twice the value, it is the same multiple. Hover a dot for its value. Another has two rows, one for each database.
 
-The built-in database matches Postgres on browsing and is a little slower on adding a comment, because each write waits for the disk. Opening a post is fast because it builds an index on `post_id` at startup.
+The built-in database matches Postgres on browsing and is a little slower on adding a comment, because each write waits for the disk. In these numbers, opening a post is slow because the built-in database had no indexes yet. It builds them now, from the columns your queries compare, so the next release's run will show the difference.
 
 ## What was measured
 
