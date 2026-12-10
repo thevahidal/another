@@ -39,14 +39,14 @@ class PostPage:
 
 
 @app.get("/posts")
-def posts(tag: str | None = None, limit: Annotated[int, Range(1, 50)] = 20, offset: int = 0) -> list[Post]:
+def posts(tag: str | None = None, limit: Annotated[int, Range(1, 50)] = 20, offset: Annotated[int, Range(0, None)] = 0) -> list[Post]:
     return Post.filter(Post.tag == tag).order_by(desc(Post.id)).limit(limit).offset(offset).all()
 
 
 @app.get("/posts/{id}")
 def post_page(id: int) -> PostPage:
     post = Post.get(id)
-    comments = Comment.filter(Comment.post_id == post.id).order_by(Comment.id).limit(20).all()
+    comments = Comment.filter(Comment.post_id == id).order_by(Comment.id).limit(20).all()
     return PostPage(post, comments)
 
 

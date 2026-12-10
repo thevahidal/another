@@ -50,7 +50,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 
 @app.get("/posts", response_model=list[Post])
-async def posts(tag: str | None = None, limit: Annotated[int, Query(ge=1, le=50)] = 20, offset: int = 0):
+async def posts(tag: str | None = None, limit: Annotated[int, Query(ge=1, le=50)] = 20, offset: Annotated[int, Query(ge=0)] = 0):
     rows = await app.state.pool.fetch(
         "select id, author_name, title, tag, body from posts where ($1::text is null or tag = $1) order by id desc limit $2 offset $3",
         tag, limit, offset,

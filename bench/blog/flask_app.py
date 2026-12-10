@@ -20,7 +20,7 @@ def posts():
         limit, offset = int(request.args.get("limit", 20)), int(request.args.get("offset", 0))
     except ValueError:
         return error(422, "Invalid input")
-    if not 1 <= limit <= 50:
+    if not 1 <= limit <= 50 or offset < 0:
         return error(422, "Invalid input")
     with pool.connection() as connection:
         rows = connection.execute(f"{POST} where (%(tag)s::text is null or tag = %(tag)s) order by id desc limit %(limit)s offset %(offset)s",
