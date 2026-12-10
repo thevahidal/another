@@ -19,7 +19,17 @@ sys.path.insert(0, HERE)
 import data
 import seed
 
-LOAD_CPUS = "1"
+# What limits each kind of container: cores of its own when the machine has enough, so a quota
+# cannot freeze a threaded app until the end of its period. Otherwise a quota.
+LIMITS = {}
+
+
+def limits(app: int, load: int) -> dict:
+    cores = int(docker("info", "--format", "{{.NCPU}}").stdout)
+    if cores < 2 * app + load:
+        return {"app": ["--cpus", str(app)], "db": ["--cpus", str(app)], "load": ["--cpus", str(load)]}
+    span = lambda first, count: ["--cpuset-cpus", f"{first}-{first + count - 1}"]
+    return {"app": span(0, app), "db": span(app, app), "load": span(2 * app, load)}
 NETWORK, DB, URL = "blognet", "blogdb", "postgresql://bench:bench@blogdb/bench"
 NATIVE = "native:/data/blog.data"
 
@@ -55,7 +65,7 @@ def docker(*args, check=True, **options):
 
 def start_database(cpus: int) -> None:
     docker("rm", "-f", DB, check=False)
-    docker("run", "-d", "--name", DB, "--network", NETWORK, "--cpus", str(cpus), "--memory", "2g", "-e", "POSTGRES_USER=bench",
+    docker("run", "-d", "--name", DB, "--network", NETWORK, *LIMITS["db"], "--memory", "2g", "-e", "POSTGRES_USER=bench",
            "-e", "POSTGRES_PASSWORD=bench", "-e", "POSTGRES_DB=bench", "postgres:17", "-c", "max_connections=200")
     # Over TCP, because the temporary server of the first start only listens on the socket.
     for _ in range(60):
@@ -69,12 +79,12 @@ def start(name: str, database: str, command: str, cpus: int, container: str) -> 
     image = "blog-actix" if command == "/app/blog-actix" else "blog-app"
     docker("rm", "-f", container, check=False)
     env = ["-e", f"BLOG_DATABASE={database}", "-e", "BLOG_POOL=" + str(max(2, cpus * 2)), "-e", f"BLOG_HOST={DB}", "-e", "PYTHONUNBUFFERED=1", "-e", f"BLOG_WORKERS={cpus}"]
-    docker("run", "-d", "--name", container, "--network", NETWORK, "--cpus", str(cpus), "--memory", "1g", *env, image,
+    docker("run", "-d", "--name", container, "--network", NETWORK, *LIMITS["app"], "--memory", "1g", *env, image,
            "sh", "-c", ("mkdir -p /data && python seed.py native /data/blog.data && " if database == NATIVE else "") + command.format(n=cpus, pool=max(2, cpus * 2)))
 
 
 def load(container: str, *args) -> str:
-    return docker("run", "--rm", "--network", NETWORK, "--cpus", LOAD_CPUS, "blog-load", "curl", *args).stdout
+    return docker("run", "--rm", "--network", NETWORK, *LIMITS["load"], "blog-load", "curl", *args).stdout
 
 
 def wait(container: str) -> None:
@@ -180,7 +190,7 @@ def measure(container: str, duration: int, connections: int, container_database:
         used = cgroup(container, "cpu.stat"), 0 if native else cgroup(DB, "cpu.stat")
         # Every contender stores the same number of comments, so a faster one does not hold more data.
         length = ["-n", str(COMMENTS)] if name == "comment" else ["-z", f"{duration}s"]
-        raw = docker("run", "--rm", "--network", NETWORK, "--cpus", LOAD_CPUS, *mounts, "blog-load", "oha", *length, "-c", str(connections),
+        raw = docker("run", "--rm", "--network", NETWORK, *LIMITS["load"], *mounts, "blog-load", "oha", *length, "-c", str(connections),
                      "--no-tui", "--output-format", "json", *target).stdout
         used = cgroup(container, "cpu.stat") - used[0], 0 if native else cgroup(DB, "cpu.stat") - used[1]
         report = json.loads(raw)
@@ -206,8 +216,7 @@ def main() -> None:
     parser.add_argument("--source", action="store_true", help="build another and the engine from this checkout, for Linux, instead of using PyPI")
     args = parser.parse_args()
 
-    global LOAD_CPUS
-    LOAD_CPUS = args.load_cpus
+    LIMITS.update(limits(args.cpus, int(args.load_cpus)))
     only = [item for item in args.only.split(",") if item]
     docker("network", "create", NETWORK, check=False)
     if args.source:
