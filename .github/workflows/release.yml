@@ -50,7 +50,7 @@ jobs:
         run: |
           cp website/src/data/blog-benchmark.json "$RUNNER_TEMP/"
           git fetch origin "$BRANCH"
-          git checkout "$BRANCH"
+          git checkout -f "$BRANCH"
           cp "$RUNNER_TEMP/blog-benchmark.json" website/src/data/
           git add website/src/data/blog-benchmark.json
           git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -m "docs: benchmark numbers"
