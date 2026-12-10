@@ -137,6 +137,21 @@ def conformance(container: str) -> list:
     return answers
 
 
+def build_wheels() -> str:
+    """Linux wheels of this checkout, so a laptop measures the code it has and not what is on PyPI."""
+    repo = os.path.abspath(os.path.join(HERE, "..", ".."))
+    out = os.path.join(repo, "bench", "blog", "wheels-source")
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    subprocess.run(["uv", "build", "--wheel", "--out-dir", out, repo], check=True)
+    subprocess.run(["docker", "run", "--rm", "-v", f"{repo}:/io", "-w", "/io/engine", "ghcr.io/pyo3/maturin", "build", "--release", "--locked",
+                    "-i", "python3.14", "--out", "/io/bench/blog/wheels-source"], check=True)
+    return out
+
+
+COMMENTS = 20000
+
+
 def cgroup(container: str, file: str) -> int:
     """A counter of the container's cgroup, v2 first."""
     for path in (f"/sys/fs/cgroup/{file}", "/sys/fs/cgroup/memory/memory.max_usage_in_bytes"):
@@ -162,7 +177,9 @@ def measure(container: str, duration: int, connections: int) -> dict:
     for name, target in scenarios.items():
         mounts = ["-v", f"{file.name}:/urls.txt"]
         used = cgroup(container, "cpu.stat"), cgroup(DB, "cpu.stat")
-        raw = docker("run", "--rm", "--network", NETWORK, "--cpus", LOAD_CPUS, *mounts, "blog-load", "oha", "-z", f"{duration}s", "-c", str(connections),
+        # Every contender stores the same number of comments, so a faster one does not hold more data.
+        length = ["-n", str(COMMENTS)] if name == "comment" else ["-z", f"{duration}s"]
+        raw = docker("run", "--rm", "--network", NETWORK, "--cpus", LOAD_CPUS, *mounts, "blog-load", "oha", *length, "-c", str(connections),
                      "--no-tui", "--output-format", "json", *target).stdout
         used = cgroup(container, "cpu.stat") - used[0], cgroup(DB, "cpu.stat") - used[1]
         report = json.loads(raw)
@@ -185,12 +202,15 @@ def main() -> None:
     parser.add_argument("--only", default="")
     parser.add_argument("--load-cpus", default="1", help="CPUs of the load generator")
     parser.add_argument("--wheels", help="a folder with wheels of another and another-engine, instead of the ones on PyPI")
+    parser.add_argument("--source", action="store_true", help="build another and the engine from this checkout, for Linux, instead of using PyPI")
     args = parser.parse_args()
 
     global LOAD_CPUS
     LOAD_CPUS = args.load_cpus
     only = [item for item in args.only.split(",") if item]
     docker("network", "create", NETWORK, check=False)
+    if args.source:
+        args.wheels = build_wheels()
     wheels = os.path.join(HERE, "wheels")
     shutil.rmtree(wheels, ignore_errors=True)
     shutil.copytree(args.wheels, wheels) if args.wheels else os.makedirs(wheels)
@@ -206,6 +226,8 @@ def main() -> None:
         container = "blogapp"
         print(f"== {name}", flush=True)
         try:
+            if database != NATIVE:
+                start_database(args.cpus)
             start(name, database, command, args.cpus, container)
             wait(container)
             answers = conformance(container)
@@ -219,7 +241,9 @@ def main() -> None:
             results[name] = {scenario: {key: statistics.median(run[scenario][key] for run in runs) for key in runs[0][scenario]}
                              for scenario in runs[0]}
             results[name]["memory_mb"] = cgroup(container, "memory.peak") / 2**20
-            print("  ", {scenario: round(value["rps"]) for scenario, value in results[name].items() if scenario != "memory_mb"},
+            if database != NATIVE:
+                results[name]["db_memory_mb"] = cgroup(DB, "memory.peak") / 2**20
+            print("  ", {scenario: round(value["rps"]) for scenario, value in results[name].items() if isinstance(value, dict)},
                   f"{results[name]['memory_mb']:.0f} MB", flush=True)
         except Exception as error:
             print(f"   FAILED: {error}", file=sys.stderr)

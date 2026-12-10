@@ -1,6 +1,5 @@
 import json
 import weakref
-from concurrent.futures import Future
 from urllib.parse import quote
 
 import another_engine
@@ -48,8 +47,10 @@ class InProcessEngine:
         # Also closes it when it is garbage collected and before Python exits.
         self.close = weakref.finalize(self, self.engine.close)
 
-    def send(self, method: str, path: str, query: bytes, headers, body: bytes) -> Future:
+    def send(self, method: str, path: str, query: bytes, headers, body: bytes):
         """The result is the status, the headers and the body."""
+        from concurrent.futures import Future
+
         request = encode_request(method, path, query, headers, body)
         future = Future()
         # A cancelled future would refuse the result.
@@ -58,7 +59,7 @@ class InProcessEngine:
         return future
 
 
-def finish(future: Future, response: bytes) -> None:
+def finish(future, response: bytes) -> None:
     if response:
         future.set_result(decode_response(response))
     else:

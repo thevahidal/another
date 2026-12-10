@@ -16,11 +16,11 @@ pub enum Value {
     Bool(bool),
     Int(i64),
     Float(f64),
-    Text(String),
+    Text(Box<str>),
     Date(i64),
     DateTime(i64),
     Uuid([u8; 16]),
-    Decimal(String),
+    Decimal(Box<str>),
 }
 
 impl Value {
@@ -49,6 +49,165 @@ impl Value {
             (_, Value::Null) => Ordering::Less,
             _ => self.compare(other).unwrap_or(Ordering::Equal),
         }
+    }
+}
+
+/// A column of a packed row, without copying its text.
+enum View<'a> {
+    Text(&'a str),
+    Decimal(&'a str),
+    Other(Value),
+}
+
+impl View<'_> {
+    fn value(&self) -> Value {
+        match self {
+            View::Text(text) => Value::Text((*text).into()),
+            View::Decimal(text) => Value::Decimal((*text).into()),
+            View::Other(value) => value.clone(),
+        }
+    }
+
+    fn compare(&self, other: &Value) -> Option<Ordering> {
+        match (self, other) {
+            (View::Text(a), Value::Text(b)) => Some((*a).cmp(&**b)),
+            (View::Text(_) | View::Decimal(_), _) => None,
+            (View::Other(value), _) => value.compare(other),
+        }
+    }
+}
+
+/// A row as bytes in one allocation: a tag and the data of each column.
+#[derive(Clone)]
+struct Packed(Box<[u8]>);
+
+fn push_number(out: &mut Vec<u8>, mut number: u64) {
+    while number >= 0x80 {
+        out.push(number as u8 | 0x80);
+        number >>= 7;
+    }
+    out.push(number as u8);
+}
+
+fn read_number(bytes: &[u8], at: &mut usize) -> u64 {
+    let mut number = 0;
+    let mut shift = 0;
+    loop {
+        let byte = bytes[*at];
+        *at += 1;
+        number |= u64::from(byte & 0x7f) << shift;
+        if byte < 0x80 {
+            return number;
+        }
+        shift += 7;
+    }
+}
+
+fn zigzag(number: i64) -> u64 {
+    ((number << 1) ^ (number >> 63)) as u64
+}
+
+fn unzigzag(number: u64) -> i64 {
+    (number >> 1) as i64 ^ -((number & 1) as i64)
+}
+
+impl Packed {
+    fn new(row: &[Value]) -> Packed {
+        let mut out = Vec::with_capacity(row.len() * 4);
+        for value in row {
+            match value {
+                Value::Null => out.push(0),
+                Value::Bool(false) => out.push(1),
+                Value::Bool(true) => out.push(2),
+                Value::Int(number) => {
+                    out.push(3);
+                    push_number(&mut out, zigzag(*number));
+                }
+                Value::Float(number) => {
+                    out.push(4);
+                    out.extend_from_slice(&number.to_le_bytes());
+                }
+                Value::Text(text) => {
+                    out.push(5);
+                    push_number(&mut out, text.len() as u64);
+                    out.extend_from_slice(text.as_bytes());
+                }
+                Value::Date(number) => {
+                    out.push(6);
+                    push_number(&mut out, zigzag(*number));
+                }
+                Value::DateTime(number) => {
+                    out.push(7);
+                    push_number(&mut out, zigzag(*number));
+                }
+                Value::Uuid(bytes) => {
+                    out.push(8);
+                    out.extend_from_slice(bytes);
+                }
+                Value::Decimal(text) => {
+                    out.push(9);
+                    push_number(&mut out, text.len() as u64);
+                    out.extend_from_slice(text.as_bytes());
+                }
+            }
+        }
+        Packed(out.into_boxed_slice())
+    }
+
+    fn next(&self, at: &mut usize) -> View<'_> {
+        let bytes = &self.0;
+        let tag = bytes[*at];
+        *at += 1;
+        let text = |at: &mut usize| {
+            let length = read_number(bytes, at) as usize;
+            let found = &bytes[*at..*at + length];
+            *at += length;
+            // Only `new` writes these bytes, from a str.
+            std::str::from_utf8(found).unwrap_or_default()
+        };
+        match tag {
+            0 => View::Other(Value::Null),
+            1 => View::Other(Value::Bool(false)),
+            2 => View::Other(Value::Bool(true)),
+            3 => View::Other(Value::Int(unzigzag(read_number(bytes, at)))),
+            4 => {
+                let mut eight = [0; 8];
+                eight.copy_from_slice(&bytes[*at..*at + 8]);
+                *at += 8;
+                View::Other(Value::Float(f64::from_le_bytes(eight)))
+            }
+            5 => View::Text(text(at)),
+            6 => View::Other(Value::Date(unzigzag(read_number(bytes, at)))),
+            7 => View::Other(Value::DateTime(unzigzag(read_number(bytes, at)))),
+            8 => {
+                let mut sixteen = [0; 16];
+                sixteen.copy_from_slice(&bytes[*at..*at + 16]);
+                *at += 16;
+                View::Other(Value::Uuid(sixteen))
+            }
+            _ => View::Decimal(text(at)),
+        }
+    }
+
+    fn view(&self, column: usize) -> View<'_> {
+        let mut at = 0;
+        for _ in 0..column {
+            self.next(&mut at);
+        }
+        self.next(&mut at)
+    }
+
+    fn get(&self, column: usize) -> Value {
+        self.view(column).value()
+    }
+
+    fn unpack(&self) -> Vec<Value> {
+        let mut at = 0;
+        let mut row = Vec::new();
+        while at < self.0.len() {
+            row.push(self.next(&mut at).value());
+        }
+        row
     }
 }
 
@@ -92,7 +251,7 @@ pub struct Table {
     pub name: String,
     pub columns: Vec<Column>,
     pub key: usize,
-    rows: BTreeMap<Key, Vec<Value>>,
+    rows: BTreeMap<Key, Packed>,
     /// Column to value to the keys of the rows that have it. Nulls are not in it.
     indexes: HashMap<usize, BTreeMap<Key, BTreeSet<Key>>>,
     next_id: i64,
@@ -128,7 +287,7 @@ impl Table {
                     .insert(key.clone());
             }
         }
-        self.rows.insert(key, row);
+        self.rows.insert(key, Packed::new(&row));
     }
 
     fn take(&mut self, key: &Key) {
@@ -141,7 +300,7 @@ impl Table {
             return;
         };
         for (&column, index) in &mut self.indexes {
-            let value = Key(old[column].clone());
+            let value = Key(old.get(column));
             if let Some(keys) = index.get_mut(&value) {
                 keys.remove(key);
                 if keys.is_empty() {
@@ -158,11 +317,9 @@ impl Table {
         }
         let mut index: BTreeMap<Key, BTreeSet<Key>> = BTreeMap::new();
         for (key, row) in &self.rows {
-            if row[column] != Value::Null {
-                index
-                    .entry(Key(row[column].clone()))
-                    .or_default()
-                    .insert(key.clone());
+            let value = row.get(column);
+            if value != Value::Null {
+                index.entry(Key(value)).or_default().insert(key.clone());
             }
         }
         self.indexes.insert(column, index);
@@ -487,7 +644,9 @@ impl Store {
                         ));
                     }
                     for row in found.rows.values_mut() {
-                        row.push(fill.clone());
+                        let mut values = row.unpack();
+                        values.push(fill.clone());
+                        *row = Packed::new(&values);
                     }
                     found.columns.push(column);
                 }
@@ -639,18 +798,46 @@ impl Store {
                 offset,
             } => {
                 let table = self.find(table)?;
-                let mut rows = matching(table, filter.as_ref(), args)?;
-                if !order.is_empty() {
-                    sort(table, &mut rows, order)?;
-                }
                 let skip = count(*offset, args)?.unwrap_or(0);
                 let take = count(*limit, args)?.unwrap_or(usize::MAX);
                 let indexes = indexes(table, columns)?;
+                let by_key = match &order[..] {
+                    [] => Some(false),
+                    [item] if table.column(&item.col) == Some(table.key) => Some(item.desc),
+                    _ => None,
+                };
+                let rows: Vec<&Packed> = match by_key {
+                    Some(reverse) => {
+                        let (rows, whole) = candidates(table, filter.as_ref(), args, reverse);
+                        let mut kept = Vec::new();
+                        let mut seen = 0;
+                        for row in rows {
+                            if kept.len() == take {
+                                break;
+                            }
+                            let holds = whole
+                                || filter
+                                    .as_ref()
+                                    .map_or(Ok(Some(true)), |f| holds(table, f, row, args))?
+                                    == Some(true);
+                            if holds {
+                                seen += 1;
+                                if seen > skip {
+                                    kept.push(row);
+                                }
+                            }
+                        }
+                        kept
+                    }
+                    None => {
+                        let mut rows = matching(table, filter.as_ref(), args)?;
+                        sort(table, &mut rows, order)?;
+                        rows.into_iter().skip(skip).take(take).collect()
+                    }
+                };
                 Ok(rows
                     .into_iter()
-                    .skip(skip)
-                    .take(take)
-                    .map(|row| indexes.iter().map(|&index| row[index].clone()).collect())
+                    .map(|row| indexes.iter().map(|&index| row.get(index)).collect())
                     .collect())
             }
             Plan::Count { table, filter } => {
@@ -716,7 +903,7 @@ impl Store {
                 let table = self.find_mut(name)?;
                 let targets: Vec<Vec<Value>> = matching(table, filter.as_ref(), args)?
                     .into_iter()
-                    .cloned()
+                    .map(Packed::unpack)
                     .collect();
                 let changed = targets.len() as u64;
                 for old in targets {
@@ -744,7 +931,7 @@ impl Store {
                 let table = self.find_mut(name)?;
                 let targets: Vec<Vec<Value>> = matching(table, filter.as_ref(), args)?
                     .into_iter()
-                    .cloned()
+                    .map(Packed::unpack)
                     .collect();
                 let changed = targets.len() as u64;
                 for old in targets {
@@ -808,7 +995,7 @@ fn count(count: Option<Count>, args: &[Value]) -> Result<Option<usize>, Failure>
     }
 }
 
-fn sort(table: &Table, rows: &mut [&Vec<Value>], order: &[Order]) -> Result<(), Failure> {
+fn sort(table: &Table, rows: &mut [&Packed], order: &[Order]) -> Result<(), Failure> {
     let keys: Vec<(usize, bool)> = order
         .iter()
         .map(|item| {
@@ -818,9 +1005,15 @@ fn sort(table: &Table, rows: &mut [&Vec<Value>], order: &[Order]) -> Result<(), 
                 .ok_or_else(|| Failure::Internal(format!("no column {}", item.col)))
         })
         .collect::<Result<_, _>>()?;
-    rows.sort_by(|a, b| {
-        for &(index, desc) in &keys {
-            let found = a[index].sort_order(&b[index]);
+    let width = keys.len();
+    let flat: Vec<Value> = rows
+        .iter()
+        .flat_map(|row| keys.iter().map(|&(index, _)| row.get(index)))
+        .collect();
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|&a, &b| {
+        for (position, &(_, desc)) in keys.iter().enumerate() {
+            let found = flat[a * width + position].sort_order(&flat[b * width + position]);
             let found = if desc { found.reverse() } else { found };
             if found != Ordering::Equal {
                 return found;
@@ -828,7 +1021,48 @@ fn sort(table: &Table, rows: &mut [&Vec<Value>], order: &[Order]) -> Result<(), 
         }
         Ordering::Equal
     });
+    let sorted: Vec<&Packed> = order.into_iter().map(|index| rows[index]).collect();
+    rows.copy_from_slice(&sorted);
     Ok(())
+}
+
+type Candidates<'a> = Box<dyn DoubleEndedIterator<Item = &'a Packed> + 'a>;
+
+/// Rows that may satisfy the condition, in key order, and whether they all do.
+fn candidates<'a>(
+    table: &'a Table,
+    filter: Option<&Cond>,
+    args: &[Value],
+    reverse: bool,
+) -> (Candidates<'a>, bool) {
+    let Some(filter) = filter else {
+        return (ordered(Box::new(table.rows.values()), reverse), true);
+    };
+    if let Some(arg) = key_condition(table, filter) {
+        let row = table.rows.get(&Key(args[arg].clone()));
+        return (Box::new(row.into_iter()), is_equality(filter, args));
+    }
+    if let Some((index, arg)) = index_condition(table, filter, args) {
+        let rows: Candidates = match index.get(&Key(args[arg].clone())) {
+            Some(keys) => ordered(Box::new(keys.iter().filter_map(|key| table.rows.get(key))), reverse),
+            None => Box::new(std::iter::empty()),
+        };
+        return (rows, is_equality(filter, args));
+    }
+    (ordered(Box::new(table.rows.values()), reverse), false)
+}
+
+fn ordered<'a>(rows: Candidates<'a>, reverse: bool) -> Candidates<'a> {
+    if reverse { Box::new(rows.rev()) } else { rows }
+}
+
+/// Whether the condition is nothing but the comparison that found the rows.
+fn is_equality(filter: &Cond, args: &[Value]) -> bool {
+    match filter {
+        Cond::Cmp { op: Op::Eq, .. } => true,
+        Cond::Or { of } => matches!(&of[..], [Cond::ArgNull { arg }, Cond::Cmp { op: Op::Eq, .. }] if args[*arg] != Value::Null),
+        _ => false,
+    }
 }
 
 /// The rows that satisfy the condition, by key order. A key that is asked for is found directly.
@@ -836,23 +1070,13 @@ fn matching<'a>(
     table: &'a Table,
     filter: Option<&Cond>,
     args: &[Value],
-) -> Result<Vec<&'a Vec<Value>>, Failure> {
-    let Some(filter) = filter else {
-        return Ok(table.rows.values().collect());
+) -> Result<Vec<&'a Packed>, Failure> {
+    let (rows, whole) = candidates(table, filter, args, false);
+    let Some(filter) = filter.filter(|_| !whole) else {
+        return Ok(rows.collect());
     };
-    let candidates: Box<dyn Iterator<Item = &Vec<Value>>> =
-        if let Some(arg) = key_condition(table, filter) {
-            Box::new(table.rows.get(&Key(args[arg].clone())).into_iter())
-        } else if let Some((index, arg)) = index_condition(table, filter, args) {
-            match index.get(&Key(args[arg].clone())) {
-                Some(keys) => Box::new(keys.iter().filter_map(|key| table.rows.get(key))),
-                None => Box::new(std::iter::empty()),
-            }
-        } else {
-            Box::new(table.rows.values())
-        };
     let mut found = Vec::new();
-    for row in candidates {
+    for row in rows {
         if holds(table, filter, row, args)? == Some(true) {
             found.push(row);
         }
@@ -906,13 +1130,13 @@ fn index_condition<'a>(
 fn holds(
     table: &Table,
     filter: &Cond,
-    row: &[Value],
+    row: &Packed,
     args: &[Value],
 ) -> Result<Option<bool>, Failure> {
     let column = |name: &str| {
         table
             .column(name)
-            .map(|index| &row[index])
+            .map(|index| row.view(index))
             .ok_or_else(|| Failure::Internal(format!("no column {name}")))
     };
     Ok(match filter {
@@ -947,9 +1171,11 @@ fn holds(
             Op::Gt => order == Ordering::Greater,
             Op::Ge => order != Ordering::Less,
         }),
-        Cond::Null { col, negated } => Some((*column(col)? == Value::Null) != *negated),
+        Cond::Null { col, negated } => {
+            Some(matches!(column(col)?, View::Other(Value::Null)) != *negated)
+        }
         Cond::Flag { col } => match column(col)? {
-            Value::Bool(value) => Some(*value),
+            View::Other(Value::Bool(value)) => Some(value),
             _ => None,
         },
         Cond::ArgNull { arg } => Some(args[*arg] == Value::Null),
@@ -985,5 +1211,43 @@ fn read(path: &str) -> Result<Vec<u8>, String> {
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(format!("cannot open {path}: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_packed_row_unpacks_to_what_it_was() {
+        let row = vec![
+            Value::Int(-1),
+            Value::Int(i64::MAX),
+            Value::Int(i64::MIN),
+            Value::Null,
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Float(-0.5),
+            Value::Text("héllo".into()),
+            Value::Text("".into()),
+            Value::Date(-40),
+            Value::DateTime(1_700_000_000_000_000),
+            Value::Uuid([7; 16]),
+            Value::Decimal("12.50".into()),
+        ];
+        let packed = Packed::new(&row);
+        assert_eq!(packed.unpack(), row);
+        for (column, value) in row.iter().enumerate() {
+            assert_eq!(&packed.get(column), value);
+        }
+    }
+
+    #[test]
+    fn a_text_is_compared_without_being_copied() {
+        let packed = Packed::new(&[Value::Int(1), Value::Text("python".into())]);
+        let python = Value::Text("python".into());
+        assert_eq!(packed.view(1).compare(&python), Some(Ordering::Equal));
+        assert_eq!(packed.view(1).compare(&Value::Int(1)), None);
+        assert_eq!(packed.view(0).compare(&Value::Int(2)), Some(Ordering::Less));
     }
 }

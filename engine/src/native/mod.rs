@@ -115,7 +115,7 @@ fn table(def: &TableDef) -> Result<Table, String> {
 /// A default from the models, as a value of the column's kind.
 fn literal(kind: Kind, value: &serde_json::Value) -> Option<Value> {
     match (kind, value) {
-        (Kind::Str, serde_json::Value::String(text)) => Some(Value::Text(text.clone())),
+        (Kind::Str, serde_json::Value::String(text)) => Some(Value::Text(text.as_str().into())),
         (Kind::Int, serde_json::Value::Number(number)) => number.as_i64().map(Value::Int),
         (Kind::Float, serde_json::Value::Number(number)) => number.as_f64().map(Value::Float),
         (Kind::Bool, serde_json::Value::Bool(value)) => Some(Value::Bool(*value)),
@@ -403,8 +403,8 @@ fn to_value(data: &Data, kind: Kind) -> Value {
         Data::Date(days) => Value::Date(days),
         Data::DateTime(micros) => Value::DateTime(micros),
         Data::Uuid(bytes) => Value::Uuid(bytes),
-        Data::Decimal(text) => Value::Decimal(text.to_string()),
-        Data::Text(text) => Value::Text(text.to_string()),
+        Data::Decimal(text) => Value::Decimal((*text).into()),
+        Data::Text(text) => Value::Text((*text).into()),
         Data::List(_) | Data::Object(..) => Value::Null,
     }
 }

@@ -3,7 +3,7 @@ import { metrics, results, scenarios, show, value } from './bench';
 
 const everyone = [
   ['FastAPI', 'fastapi'], ['Starlette', 'starlette'], ['Flask', 'flask'], ['Django', 'django'],
-  ['Actix-web (Rust)', 'actix'],
+  ['Actix-web (Rust)', 'actix-web'],
   ['Another + Postgres', 'another'], ['Another + built-in', 'another native'],
 ] as const;
 const servers = [['uvicorn', '#3b6bd4'], ['granian', '#8b5cf6'], ['hypercorn', '#14a39a'], ['gunicorn', '#8a8f98'], ['own', 'var(--rust)']] as const;
