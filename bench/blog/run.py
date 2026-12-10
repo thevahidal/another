@@ -67,7 +67,7 @@ def start(name: str, database: str, command: str, cpus: int, container: str) -> 
     docker("rm", "-f", container, check=False)
     env = ["-e", f"BLOG_DATABASE={database}", "-e", "BLOG_POOL=" + str(max(2, cpus * 2)), "-e", f"BLOG_HOST={DB}", "-e", "PYTHONUNBUFFERED=1"]
     docker("run", "-d", "--name", container, "--network", NETWORK, "--cpus", str(cpus), "--memory", "1g", *env, "blog-app",
-           "sh", "-c", ("python seed.py native /data/blog.data && " if database == NATIVE else "") + command.format(n=cpus))
+           "sh", "-c", ("mkdir -p /data && python seed.py native /data/blog.data && " if database == NATIVE else "") + command.format(n=cpus))
 
 
 def load(container: str, *args) -> str:

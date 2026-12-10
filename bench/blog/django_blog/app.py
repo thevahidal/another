@@ -8,11 +8,9 @@ from django.urls import path
 from django.views.decorators.csrf import csrf_exempt
 
 if not settings.configured:
-    size = int(os.environ.get("BLOG_POOL", "2"))
     settings.configure(
         DEBUG=False, SECRET_KEY="bench", ALLOWED_HOSTS=["*"], ROOT_URLCONF=__name__, MIDDLEWARE=[], INSTALLED_APPS=[],
-        DATABASES={"default": {"ENGINE": "django.db.backends.postgresql", "NAME": "bench", "CONN_MAX_AGE": None,
-                               "OPTIONS": {"pool": {"min_size": size, "max_size": size}}, "USER": "bench", "PASSWORD": "bench", "HOST": os.environ.get("BLOG_HOST", "db")}},
+        DATABASES={"default": {"ENGINE": "django.db.backends.postgresql", "NAME": "bench", "CONN_MAX_AGE": None, "USER": "bench", "PASSWORD": "bench", "HOST": os.environ.get("BLOG_HOST", "db")}},
     )
 
 from django.db import connection  # noqa: E402
