@@ -134,6 +134,16 @@ def conformance(container: str) -> list:
     return answers
 
 
+def cgroup(container: str, file: str) -> int:
+    """A counter of the container's cgroup, v2 first."""
+    for path in (f"/sys/fs/cgroup/{file}", "/sys/fs/cgroup/memory/memory.max_usage_in_bytes"):
+        done = docker("exec", container, "cat", path, check=False)
+        if done.returncode == 0:
+            text = done.stdout.strip()
+            return int(text.split("usage_usec")[1].split()[0]) if file == "cpu.stat" else int(text)
+    raise RuntimeError(f"cannot read {file} of {container}")
+
+
 def measure(container: str, duration: int, connections: int) -> dict:
     rng = random.Random(3)
     urls = "\n".join(f"http://{container}:8000/posts/{rng.randrange(1, data.POSTS + 1)}" for _ in range(5000))
@@ -148,13 +158,17 @@ def measure(container: str, duration: int, connections: int) -> dict:
     out = {}
     for name, target in scenarios.items():
         mounts = ["-v", f"{file.name}:/urls.txt"]
+        used = cgroup(container, "cpu.stat"), cgroup(DB, "cpu.stat")
         raw = docker("run", "--rm", "--network", NETWORK, "--cpus", "1", *mounts, "blog-load", "oha", "-z", f"{duration}s", "-c", str(connections),
                      "--no-tui", "--output-format", "json", *target).stdout
+        used = cgroup(container, "cpu.stat") - used[0], cgroup(DB, "cpu.stat") - used[1]
         report = json.loads(raw)
+        requests = sum(report["statusCodeDistribution"].values())
         ok = report["summary"]["successRate"]
         if ok < 1:
             raise RuntimeError(f"{name}: {1 - ok:.1%} of the requests failed under load")
-        out[name] = {"rps": report["summary"]["requestsPerSec"], "p99_ms": report["latencyPercentiles"]["p99"] * 1000, "ok": ok}
+        out[name] = {"rps": report["summary"]["requestsPerSec"], "p50_ms": report["latencyPercentiles"]["p50"] * 1000,
+                     "p99_ms": report["latencyPercentiles"]["p99"] * 1000, "cpu_us": used[0] / requests, "db_cpu_us": used[1] / requests}
     os.unlink(file.name)
     return out
 
@@ -189,9 +203,11 @@ def main() -> None:
                 continue
             measure(container, 2, args.connections)
             runs = [measure(container, args.duration, args.connections) for _ in range(args.runs)]
-            results[name] = {scenario: {key: statistics.median(run[scenario][key] for run in runs) for key in ("rps", "p99_ms")}
+            results[name] = {scenario: {key: statistics.median(run[scenario][key] for run in runs) for key in runs[0][scenario]}
                              for scenario in runs[0]}
-            print("  ", {scenario: round(value["rps"]) for scenario, value in results[name].items()}, flush=True)
+            results[name]["memory_mb"] = cgroup(container, "memory.peak") / 2**20
+            print("  ", {scenario: round(value["rps"]) for scenario, value in results[name].items() if scenario != "memory_mb"},
+                  f"{results[name]['memory_mb']:.0f} MB", flush=True)
         except Exception as error:
             print(f"   FAILED: {error}", file=sys.stderr)
         finally:
