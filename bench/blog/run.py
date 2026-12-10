@@ -57,9 +57,9 @@ def start_database(cpus: int) -> None:
     docker("rm", "-f", DB, check=False)
     docker("run", "-d", "--name", DB, "--network", NETWORK, "--cpus", str(cpus), "--memory", "2g", "-e", "POSTGRES_USER=bench",
            "-e", "POSTGRES_PASSWORD=bench", "-e", "POSTGRES_DB=bench", "postgres:17", "-c", "max_connections=200")
+    # Over TCP, because the temporary server of the first start only listens on the socket.
     for _ in range(60):
-        if docker("exec", DB, "pg_isready", "-U", "bench", check=False).returncode == 0:
-            time.sleep(1)
+        if docker("exec", DB, "pg_isready", "-h", "127.0.0.1", "-U", "bench", check=False).returncode == 0:
             break
         time.sleep(1)
     seed.postgres(DB)
@@ -162,7 +162,7 @@ def cgroup(container: str, file: str) -> int:
     raise RuntimeError(f"cannot read {file} of {container}")
 
 
-def measure(container: str, duration: int, connections: int) -> dict:
+def measure(container: str, duration: int, connections: int, container_database: str) -> dict:
     rng = random.Random(3)
     urls = "\n".join(f"http://{container}:8000/posts/{rng.randrange(1, data.POSTS + 1)}" for _ in range(5000))
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as file:
@@ -176,12 +176,13 @@ def measure(container: str, duration: int, connections: int) -> dict:
     out = {}
     for name, target in scenarios.items():
         mounts = ["-v", f"{file.name}:/urls.txt"]
-        used = cgroup(container, "cpu.stat"), cgroup(DB, "cpu.stat")
+        native = container_database == NATIVE
+        used = cgroup(container, "cpu.stat"), 0 if native else cgroup(DB, "cpu.stat")
         # Every contender stores the same number of comments, so a faster one does not hold more data.
         length = ["-n", str(COMMENTS)] if name == "comment" else ["-z", f"{duration}s"]
         raw = docker("run", "--rm", "--network", NETWORK, "--cpus", LOAD_CPUS, *mounts, "blog-load", "oha", *length, "-c", str(connections),
                      "--no-tui", "--output-format", "json", *target).stdout
-        used = cgroup(container, "cpu.stat") - used[0], cgroup(DB, "cpu.stat") - used[1]
+        used = cgroup(container, "cpu.stat") - used[0], 0 if native else cgroup(DB, "cpu.stat") - used[1]
         report = json.loads(raw)
         requests = sum(report["statusCodeDistribution"].values())
         ok = report["summary"]["successRate"]
@@ -236,8 +237,8 @@ def main() -> None:
             elif answers != reference:
                 print(f"   DIFFERENT ANSWERS from the first contender:\n   {answers}\n   {reference}", file=sys.stderr)
                 continue
-            measure(container, 2, args.connections)
-            runs = [measure(container, args.duration, args.connections) for _ in range(args.runs)]
+            measure(container, 2, args.connections, database)
+            runs = [measure(container, args.duration, args.connections, database) for _ in range(args.runs)]
             results[name] = {scenario: {key: statistics.median(run[scenario][key] for run in runs) for key in runs[0][scenario]}
                              for scenario in runs[0]}
             results[name]["memory_mb"] = cgroup(container, "memory.current") / 2**20
