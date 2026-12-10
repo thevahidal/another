@@ -1,0 +1,8 @@
+FROM rust:1 AS build
+WORKDIR /src
+COPY actix/Cargo.toml actix/Cargo.lock ./
+COPY actix/src src
+RUN cargo build --release --locked
+
+FROM debian:stable-slim
+COPY --from=build /src/target/release/blog-actix /app/blog-actix

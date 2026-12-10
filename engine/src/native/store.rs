@@ -256,6 +256,10 @@ impl Syncer {
             return Ok(());
         }
         let _turn = self.turn.lock().await;
+        // A flush that failed while we waited may have been followed by one that "succeeds" without the data.
+        if let Some(problem) = stopped() {
+            return Err(problem);
+        }
         if self.synced.load(Atomic::Acquire) >= line {
             return Ok(());
         }
@@ -573,7 +577,11 @@ impl Store {
     /// Adds a line to the log, not yet flushed. If that fails, the file goes back to what it was, so that the
     /// next line does not follow half of this one.
     fn append(&mut self, line: &str) -> Result<u64, String> {
-        if self.damaged {
+        let stopped = self
+            .syncer
+            .as_ref()
+            .is_some_and(|syncer| syncer.failed.load(Atomic::Acquire));
+        if self.damaged || stopped {
             return Err(
                 "an earlier write failed and left the log damaged: restart the server".to_string(),
             );
