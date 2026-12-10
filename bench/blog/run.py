@@ -137,6 +137,18 @@ def conformance(container: str) -> list:
     return answers
 
 
+def build_wheels() -> str:
+    """Linux wheels of this checkout, so a laptop measures the code it has and not what is on PyPI."""
+    repo = os.path.abspath(os.path.join(HERE, "..", ".."))
+    out = os.path.join(repo, "bench", "blog", "wheels-source")
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    subprocess.run(["uv", "build", "--wheel", "--out-dir", out, repo], check=True)
+    subprocess.run(["docker", "run", "--rm", "-v", f"{repo}:/io", "-w", "/io/engine", "ghcr.io/pyo3/maturin", "build", "--release", "--locked",
+                    "-i", "python3.14", "--out", "/io/bench/blog/wheels-source"], check=True)
+    return out
+
+
 def cgroup(container: str, file: str) -> int:
     """A counter of the container's cgroup, v2 first."""
     for path in (f"/sys/fs/cgroup/{file}", "/sys/fs/cgroup/memory/memory.max_usage_in_bytes"):
@@ -185,12 +197,15 @@ def main() -> None:
     parser.add_argument("--only", default="")
     parser.add_argument("--load-cpus", default="1", help="CPUs of the load generator")
     parser.add_argument("--wheels", help="a folder with wheels of another and another-engine, instead of the ones on PyPI")
+    parser.add_argument("--source", action="store_true", help="build another and the engine from this checkout, for Linux, instead of using PyPI")
     args = parser.parse_args()
 
     global LOAD_CPUS
     LOAD_CPUS = args.load_cpus
     only = [item for item in args.only.split(",") if item]
     docker("network", "create", NETWORK, check=False)
+    if args.source:
+        args.wheels = build_wheels()
     wheels = os.path.join(HERE, "wheels")
     shutil.rmtree(wheels, ignore_errors=True)
     shutil.copytree(args.wheels, wheels) if args.wheels else os.makedirs(wheels)
