@@ -7,10 +7,10 @@ from typing import get_args, get_origin
 from .expressions import ARITHMETIC, ExpressionCompiler, Scope, Types, Value, can_join
 from .db import execute, many, maybe, one
 from .errors import HTTPError
-from .orm import TERMINALS, OrmCompiler, parse_chain
+from .orm import TERMINALS, OrmCompiler, parse_chain, quote, selected
 from .source import find_function, find_global, statements
 from .sql import skip_quoted, writes
-from .types import SCALARS, SignatureError, check_type, is_scalar, type_name, without_none
+from .types import fields_of, SCALARS, SignatureError, check_type, is_scalar, type_name, without_none
 
 QUERIES = (one, maybe, many, execute)
 MODES = {one: "maybe", maybe: "maybe", many: "many", execute: "execute"}
@@ -30,6 +30,8 @@ class HandlerCompiler(ExpressionCompiler, OrmCompiler):
         self.locals = {}
         # The last fetch statement, while more queries can join it.
         self.group = None
+        # By local: what a `get` selected, and its key, to select only that when nothing uses the row.
+        self.gets = {}
 
     def compile(self) -> dict:
         function = find_function(self.handler)
@@ -38,6 +40,7 @@ class HandlerCompiler(ExpressionCompiler, OrmCompiler):
             if self.returns is not NoneType:
                 raise self.error(function.body[-1], "every path must end in `return` or `raise`")
             code.append({"return": None})
+        self.trim_unused_gets(code)
         return {
             "status": self.route.status,
             "headers": self.route.headers,
@@ -172,6 +175,10 @@ class HandlerCompiler(ExpressionCompiler, OrmCompiler):
             "local": number, "mode": MODES[function],
             "sql": sql, "args": args, "at": f"{self.handler.__code__.co_filename}:{call.lineno}",
         }
+        if plan and plan["op"] == "select" and function is one:
+            fields = fields_of(row)
+            key = next(field for field in fields if field.name == row.__key__)
+            self.gets[number] = (f"select {', '.join(selected(field) for field in fields)} from ", key)
         if function is not execute:
             fetch["row"] = self.types.type(row)
         if each:
@@ -202,6 +209,16 @@ class HandlerCompiler(ExpressionCompiler, OrmCompiler):
             code = [group]
         self.group = group
         return code, Value(local, hint)
+
+    def trim_unused_gets(self, code: list) -> None:
+        """A `get` whose row is never used is only there to answer a missing row, so it selects the key."""
+        used = {node["local"] for node in parts(code) if node.keys() == {"local"}}
+        for node in parts(code):
+            if "mode" in node and node["local"] in self.gets and node["local"] not in used:
+                prefix, key = self.gets[node["local"]]
+                node["sql"] = f"select {quote(key.sql_name)} from " + node["sql"].removeprefix(prefix)
+                node["row"] = self.types.type(key.type)
+                node["plan"] = {**node["plan"], "columns": [key.sql_name]}
 
     def each(self, node) -> tuple:
         """Compiles `t"..." for item in items`, which runs the statement once for each item."""
